@@ -16,6 +16,7 @@ import type { SlashMenuHandle } from './SlashMenu'
 import { AiDiffHighlightExtension } from './AiDiffHighlightExtension'
 import { ReviewHighlightExtension, reviewHighlightPluginKey } from './ReviewHighlightExtension'
 import { useReviewStore } from '../../stores/reviewStore'
+import { ActiveSelectionExtension } from './ActiveSelectionExtension'
 import { reapplyHarnessHighlight } from '../../lib/applyHarnessResult'
 import {
   importImageFromUrl,
@@ -208,9 +209,18 @@ export function NovelEditor({
       Markdown.configure({ html: false, tightLists: true }),
       AiDiffHighlightExtension,
       ReviewHighlightExtension,
+      ActiveSelectionExtension,
     ],
     // Feed raw markdown — the Markdown extension parses it natively
     content: content || '',
+    onFocus: ({ editor }) => {
+      if (useEditorStore.getState().isProgrammaticSelection) return
+      editor.commands.clearPromptSelectionHighlight()
+      const s = useEditorStore.getState()
+      if (s.pendingEditSelection) {
+        s.setPendingEditSelection(null)
+      }
+    },
     onBlur: ({ editor }) => {
       flushSave()
       if (saveTimerRef.current) {
@@ -254,6 +264,13 @@ export function NovelEditor({
         editor.commands.clearAiHighlight()
         isProgrammaticUpdateRef.current = false
       }
+      if (!useEditorStore.getState().isProgrammaticSelection && editor.isFocused) {
+        editor.commands.clearPromptSelectionHighlight()
+        const s = useEditorStore.getState()
+        if (s.pendingEditSelection) {
+          s.setPendingEditSelection(null)
+        }
+      }
       const markdownStorage = (editor.storage as unknown as MarkdownStorage).markdown
       if (markdownStorage) {
         const newMarkdown = markdownStorage.getMarkdown()
@@ -266,15 +283,25 @@ export function NovelEditor({
       refreshSlash(editor)
     },
     onSelectionUpdate: ({ editor }) => {
+      if (!useEditorStore.getState().isProgrammaticSelection && editor.isFocused) {
+        editor.commands.clearPromptSelectionHighlight()
+        const s = useEditorStore.getState()
+        if (s.pendingEditSelection) {
+          s.setPendingEditSelection(null)
+        }
+      }
       const { from, to, empty } = editor.state.selection
       setAnchorPosition(from)
+      const s = useEditorStore.getState()
       if (empty) {
-        setSelectedText('')
-        setSelectionRange(null)
+        if (s.selectedText !== '') setSelectedText('')
+        if (s.selectionRange !== null) setSelectionRange(null)
       } else {
         const text = editor.state.doc.textBetween(from, to, ' ')
-        setSelectedText(text)
-        setSelectionRange({ from, to })
+        if (s.selectedText !== text) setSelectedText(text)
+        if (!s.selectionRange || s.selectionRange.from !== from || s.selectionRange.to !== to) {
+          setSelectionRange({ from, to })
+        }
       }
       refreshSlash(editor)
     },

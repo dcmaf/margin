@@ -1,8 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
-import { NodeSelection } from '@tiptap/pm/state'
-import type { EditorState } from '@tiptap/pm/state'
+import { NodeSelection, type EditorState } from '@tiptap/pm/state'
 import { ChevronDown, Check, TextIcon, Heading1, Heading2, Heading3, ChevronsUpDown } from 'lucide-react'
 import { useEditorStore } from '../../stores/editorStore'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -326,16 +325,64 @@ export function WritingBubbleMenu() {
     // (TipTap only hides it), so without this a dismissed session
     // would still be showing on the next selection.
     const sessionRangeRef = useRef<{ from: number; to: number } | null>(null)
+    const lastRangeRef = useRef<{ from: number; to: number } | null>(null)
 
-    // ── Cue (hand the selection to the AI as a cue) ─────────────────────────
+    // ── Reset mode on selection change ───────────────────────────────────────
+    useEffect(() => {
+        const prev = lastRangeRef.current
+        const curr = selectionRange
+        if (!curr || !prev || curr.from !== prev.from || curr.to !== prev.to) {
+            setMode('default')
+            setInstruction('')
+        }
+        lastRangeRef.current = curr
+    }, [selectionRange])
+
+    // ── Click outside to exit rewrite mode ────────────────────────────────────
+    useEffect(() => {
+        if (mode !== 'rewrite') return
+        const handleClickOutside = (e: MouseEvent) => {
+            const target = e.target as HTMLElement
+            if (!target.closest('.bubble-menu-wrapper')) {
+                setMode('default')
+                setInstruction('')
+            }
+        }
+        const timer = setTimeout(() => {
+            document.addEventListener('mousedown', handleClickOutside)
+        }, 50)
+        return () => {
+            clearTimeout(timer)
+            document.removeEventListener('mousedown', handleClickOutside)
+        }
+    }, [mode])
+
+    // ── Cue / Add to Margin ───────────────────────────────────────────────────
     const handleCue = useCallback(() => {
-        if (!selectionRange || !selectedText) return
+        if (!selectionRange || !selectedText || !editor) return
+        const from = selectionRange.from
+        const to = selectionRange.to
+        const text = selectedText
+
+        useEditorStore.getState().setIsProgrammaticSelection(true)
         setPendingEditSelection({
-            text: selectedText,
-            from: selectionRange.from,
-            to: selectionRange.to,
+            text,
+            from,
+            to,
         })
-        editor?.commands.setTextSelection(selectionRange.from)
+        editor.commands.setPromptSelectionHighlight(from, to)
+        editor.commands.blur()
+        editor.commands.setTextSelection(to)
+        setMode('default')
+        setInstruction('')
+
+        setTimeout(() => {
+            useEditorStore.getState().setIsProgrammaticSelection(false)
+            const promptInput = document.querySelector<HTMLElement>('[data-placeholder][contenteditable]')
+            if (promptInput) {
+                promptInput.focus()
+            }
+        }, 10)
     }, [selectionRange, selectedText, setPendingEditSelection, editor])
 
     // ── Enter rewrite mode ────────────────────────────────────────────────────
@@ -418,6 +465,22 @@ export function WritingBubbleMenu() {
         }
     }, [mode, isStreaming, imagineBusy, selectionRange])
 
+    // ── Should show condition ────────────────────────────────────────────────
+    const shouldShow = useCallback(
+        ({ editor: currentEditor, state }: { editor: Editor; state: EditorState }) => {
+            if (state.selection instanceof NodeSelection) return false
+            if (!currentEditor.isEditable || state.selection.empty) {
+                return false
+            }
+            const s = useEditorStore.getState()
+            if (s.pendingEditSelection && !currentEditor.isFocused) {
+                return false
+            }
+            return true
+        },
+        []
+    )
+
     // ── Fire rewrite ──────────────────────────────────────────────────────────
     const handleRewriteSubmit = useCallback(async () => {
         if (!selectedText || !selectionRange || isStreaming || !editor) return
@@ -468,7 +531,23 @@ export function WritingBubbleMenu() {
             if (outputText && editor && !harnessDone && !isOnRunFile(run)) {
                 toast.info('Rewrite discarded: the open file changed while it ran.')
             } else if (outputText && editor && !harnessDone) {
+                editor.setEditable(true)
+                const beforeSize = editor.state.doc.content.size
                 editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, outputText).run()
+                const endPos = to + (editor.state.doc.content.size - beforeSize)
+
+                // Same review as an assistant edit: highlighted until accepted or rejected.
+                const { currentFilePath, setAiPendingEdit } = useEditorStore.getState()
+                if (currentFilePath && endPos > from) {
+                    setAiPendingEdit({
+                        filePath: currentFilePath,
+                        previousContent: baseContent,
+                        selectionRange: { from, to },
+                        highlightFrom: from,
+                    })
+                    editor.commands.setAiHighlight(from, endPos)
+                    editor.commands.setTextSelection(endPos)
+                }
             }
         } catch (err) {
             console.error('Rewrite failed:', err)
@@ -553,33 +632,17 @@ export function WritingBubbleMenu() {
             else if (mode === 'imagine') void handleImagineSubmit()
         }
     }
-
-    // Stable identity matters: the BubbleMenu wrapper re-dispatches
-    // updateOptions (a ProseMirror transaction) whenever this reference
-    // changes, so an inline arrow would spam a transaction on every render
-    // — including every selection tick.
-    const shouldShowBubble = useCallback(({ state }: { state: EditorState }) => {
-        if (state.selection instanceof NodeSelection) return false
-        return !state.selection.empty
-    }, [])
-
     if (!editor) return null
 
     return (
         <BubbleMenu
             editor={editor}
+            shouldShow={shouldShow}
             // updateDelay=0 makes the bubble appear instantly on selection,
             // eliminating the "drag from left" positioning artifact
             updateDelay={0}
-            // Selection-relative, boundary-aware: centered horizontally,
-            // clamped inside the editor/card (shift), flipped below when
-            // there is no headroom. Layout itself stays horizontal.
             options={BUBBLE_OPTIONS}
-            // Image nodes have their own selected-state chrome (caption +
-            // source line in MarginImage) — the text/AI bubble is meaningless
-            // on a NodeSelection and would cover the image.
-            shouldShow={shouldShowBubble}
-            className="relative flex items-start gap-2 overflow-visible"
+            className="bubble-menu-wrapper relative flex items-start gap-2 overflow-visible"
         >
             {/* Formatting bubble shows in default mode only — hidden while a
                 prompt is open so users don't split attention between the two.
@@ -622,10 +685,11 @@ export function WritingBubbleMenu() {
                         {/* Cue — hand the selection to the AI */}
                         <button
                             onMouseDown={(e) => { e.preventDefault(); handleCue() }}
+                            title="+ Margin"
                             className="flex items-center gap-1 h-6 px-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-brown)] hover:bg-[var(--bg-hover)] rounded-[5px] transition-colors cursor-pointer leading-none whitespace-nowrap"
                         >
                             <span className="flex items-center justify-center w-4 h-4 shrink-0"><CueIcon className="w-3.5 h-3.5" /></span>
-                            <span>Cue</span>
+                            <span>+ Margin</span>
                         </button>
 
                         <div className="w-px h-4 bg-[var(--border-subtle)] shrink-0" />
