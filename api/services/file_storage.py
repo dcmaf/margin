@@ -446,6 +446,97 @@ def _match_manifest_line_name(line: str, target_name: str) -> Optional[Dict[str,
     return None
 
 
+_MANIFEST_SUMMARY_ITEM_RE = re.compile(
+    r"^[-*]\s+(?:\*\*|)?([a-zA-Z0-9_\.\-]+)(?:\*\*|)?(?:\s*[—–:]\s*|\s+-\s+)(.+)"
+)
+
+
+def _is_manifest_entry_line(line: str) -> bool:
+    return _MANIFEST_SUMMARY_ITEM_RE.match(line) is not None
+
+
+def _is_indented_manifest_line(line: str) -> bool:
+    return bool(line) and line[0] in (" ", "\t") and bool(line.strip())
+
+
+def _manifest_entry_sort_key(entry_line: str) -> Tuple[str, str]:
+    m_entry = _MANIFEST_SUMMARY_ITEM_RE.match(entry_line)
+    if m_entry:
+        entry_name = m_entry.group(1).strip()
+        return (entry_name.lower(), entry_name)
+    return (entry_line.lower(), entry_line)
+
+
+def _manifest_entry_block_end(lines: List[str], start: int) -> int:
+    """Return the index just past an entry's indented notes, starting after its first line."""
+    end = start
+    scan = start
+    while scan < len(lines):
+        if _is_indented_manifest_line(lines[scan]):
+            scan += 1
+            end = scan
+        elif not lines[scan].strip():
+            scan += 1
+        else:
+            break
+    return end
+
+
+def _group_manifest_blocks(lines: List[str]) -> List[List[str]]:
+    """Split lines into blocks: an entry plus its indented notes, or a single other line."""
+    blocks: List[List[str]] = []
+    i = 0
+    while i < len(lines):
+        if not _is_manifest_entry_line(lines[i]):
+            blocks.append([lines[i]])
+            i += 1
+            continue
+        end = _manifest_entry_block_end(lines, i + 1)
+        blocks.append(lines[i:end])
+        i = end
+    return blocks
+
+
+def _is_manifest_section_boundary(block: List[str]) -> bool:
+    line = block[0]
+    return bool(line.strip()) and not line[0].isspace() and not _is_manifest_entry_line(line)
+
+
+def _sort_manifest_chapter_blocks(lines: List[str]) -> List[str]:
+    """Sort entry blocks alphabetically within each section; other lines keep their positions."""
+    blocks = _group_manifest_blocks(lines)
+    sections: List[List[int]] = []
+    current: List[int] = []
+    for idx, block in enumerate(blocks):
+        if _is_manifest_entry_line(block[0]):
+            current.append(idx)
+        elif _is_manifest_section_boundary(block):
+            sections.append(current)
+            current = []
+    sections.append(current)
+
+    for section in sections:
+        if len(section) < 2:
+            continue
+        ordered = sorted((blocks[idx] for idx in section), key=lambda b: _manifest_entry_sort_key(b[0]))
+        for slot, block in zip(section, ordered):
+            blocks[slot] = block
+
+    return [line for block in blocks for line in block]
+
+
+def _insert_manifest_entry(lines: List[str], new_line: str) -> List[str]:
+    """Insert a new entry after the last entry's whole block, with fallbacks when there are none."""
+    blocks = _group_manifest_blocks(lines)
+    entry_indices = [i for i, block in enumerate(blocks) if _is_manifest_entry_line(block[0])]
+    if entry_indices:
+        blocks.insert(entry_indices[-1] + 1, [new_line])
+        return [line for block in blocks for line in block]
+    if lines and not lines[-1].strip():
+        return lines[:-1] + [new_line] + lines[-1:]
+    return lines + [new_line]
+
+
 def _manifest_update_name(manifest_path: Path, old_name: str, new_name: str, baseline_content: str = "") -> bool:
     if not manifest_path.exists():
         return False
@@ -610,6 +701,34 @@ def _cleanup_empty_shadow_dirs(shadow_dir: Path) -> None:
 
 
 
+def _parse_manifest_summary_entry(raw_entry: str) -> Tuple[str, str]:
+    """Parse an existing manifest summary string '<Title>. <Summary>' or '<Title>: <Summary>'
+    into (title, summary_text)."""
+    if not raw_entry:
+        return "", ""
+    clean = raw_entry.strip()
+    m = re.match(r"^([^.]+?)\.\s+(.+)$", clean)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    m = re.match(r"^([^:—–]+?)\s*[:—–]\s*(.+)$", clean)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return "", clean
+
+
+def _detect_title_from_content(content: str, rel_path: str) -> str:
+    """Detect title from the document markdown heading or infer from filename stem."""
+    if content:
+        for line in content.splitlines():
+            line_clean = line.strip()
+            if line_clean.startswith("#"):
+                return re.sub(r"^#+\s*", "", line_clean).strip().rstrip(". :—–-")
+    base_stem = Path(rel_path).stem
+    base_stem = re.sub(r"^\d+[-_]", "", base_stem)
+    return base_stem.replace("_", " ").replace("-", " ").title().strip()
+
+
+
 class FileStorageService:
     def __init__(self, base_dir: str = "."):
         self.base_dir = Path(base_dir)
@@ -754,6 +873,144 @@ class FileStorageService:
                 else:
                     mapping[f"{name}.md"] = desc
         return mapping
+
+    def get_manifest_info_for_file(self, rel_path: str) -> Dict[str, Any]:
+        full_path = self._safe_resolve(rel_path)
+        workspace_root = self.workspace_dir.resolve()
+        safe_rel = _posix_rel(full_path, workspace_root)
+
+        # Manifest documents themselves cannot be summarized
+        if is_manifest_path(safe_rel) or safe_rel.lower() == "manifest.md":
+            return {
+                "manifest_exists": False,
+                "manifest_path": "",
+                "current_summary": "",
+                "current_title": "",
+                "current_summary_text": "",
+                "filename": safe_rel.split("/")[-1],
+            }
+
+        parts = safe_rel.split("/")
+        if len(parts) <= 1:
+            manifest_rel_path = "MANIFEST.md"
+            manifest_file = workspace_root / "MANIFEST.md"
+        else:
+            folder = parts[0]
+            manifest_rel_path = self._get_manifest_rel_path(folder)
+            manifest_file = workspace_root / Path(manifest_rel_path)
+
+        if not manifest_file.exists():
+            return {
+                "manifest_exists": False,
+                "manifest_path": manifest_rel_path,
+                "current_summary": "",
+                "current_title": "",
+                "current_summary_text": "",
+                "filename": parts[-1] if parts else safe_rel,
+            }
+
+        manifest = self._load_manifest(manifest_rel_path)
+        filename = parts[-1]
+        summary = manifest.get(filename, "")
+        if not summary and filename.lower().endswith(".md"):
+            summary = manifest.get(filename[:-3], "")
+
+        parsed_title, parsed_summary = _parse_manifest_summary_entry(summary)
+        if not parsed_title:
+            try:
+                doc_text = self.read_input_file(rel_path)
+                parsed_title = _detect_title_from_content(doc_text, rel_path)
+            except Exception:
+                parsed_title = _detect_title_from_content("", rel_path)
+
+        return {
+            "manifest_exists": True,
+            "manifest_path": manifest_rel_path,
+            "current_summary": summary,
+            "current_title": parsed_title,
+            "current_summary_text": parsed_summary,
+            "filename": filename,
+        }
+
+    def update_manifest_summary(
+        self, rel_path: str, new_summary: str, max_chars: Optional[int] = None
+    ) -> Dict[str, Any]:
+        full_path = self._safe_resolve(rel_path)
+        workspace_root = self.workspace_dir.resolve()
+        safe_rel = _posix_rel(full_path, workspace_root)
+        if is_manifest_path(safe_rel) or safe_rel.lower() == "manifest.md":
+            raise ValueError(f"Cannot update manifest summary for a manifest document: {rel_path}")
+
+        info = self.get_manifest_info_for_file(rel_path)
+        if not info["manifest_exists"]:
+            raise ValueError(f"Manifest file does not exist for {rel_path}")
+
+        # Sanitize summary: collapse newlines and runs of whitespace to prevent markdown row injection
+        sanitized_summary = re.sub(r"[\r\n]+", " ", new_summary or "").strip()
+        sanitized_summary = re.sub(r"\s+", " ", sanitized_summary)
+
+        # Enforce character ceiling: dynamic based on word count with a minimum of 5,000 chars
+        # to comfortably accommodate up to 500+ words (~3,500-4,000 chars) plus titles and formatting,
+        # bounded at 10,000 chars to defend against markdown row bloat / memory injection attacks.
+        if max_chars is not None and max_chars > 0:
+            limit = max_chars
+        else:
+            word_count = len(sanitized_summary.split())
+            limit = min(10000, max(5000, word_count * 12))
+
+        if len(sanitized_summary) > limit:
+            sanitized_summary = sanitized_summary[:limit].strip()
+
+        manifest_rel_path = info["manifest_path"]
+        manifest_path = self._safe_resolve(manifest_rel_path)
+        filename = info["filename"]
+        target_name_no_ext = filename[:-3] if filename.lower().endswith(".md") else filename
+
+        try:
+            content = manifest_path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ValueError(f"Failed to read manifest file: {e}")
+
+        lines = content.splitlines()
+        found = False
+        new_lines = []
+
+        item_regex = _MANIFEST_SUMMARY_ITEM_RE
+        is_chapter_manifest = (
+            manifest_path.name.lower() == "chapters.md"
+            or Path(manifest_rel_path).name.lower() == "chapters.md"
+            or str(manifest_rel_path).replace("\\", "/").lower().startswith("chapters/")
+        )
+
+        for line in lines:
+            m = item_regex.match(line)
+            if m:
+                item_name = m.group(1).strip()
+                item_name_no_ext = item_name[:-3] if item_name.lower().endswith(".md") else item_name
+                if item_name == filename or item_name_no_ext == target_name_no_ext:
+                    new_lines.append(f"- {filename} — {sanitized_summary}")
+                    found = True
+                    continue
+            new_lines.append(line)
+
+        if not found:
+            new_lines = _insert_manifest_entry(new_lines, f"- {filename} — {sanitized_summary}")
+
+        if is_chapter_manifest:
+            new_lines = _sort_manifest_chapter_blocks(new_lines)
+
+        updated_content = "\n".join(new_lines)
+        if not updated_content.endswith("\n"):
+            updated_content += "\n"
+
+        _write_text_lf(manifest_path, updated_content)
+
+        return {
+            "success": True,
+            "manifest_path": manifest_rel_path,
+            "filename": filename,
+            "summary": sanitized_summary,
+        }
 
     def list_input_files(self) -> List[Dict[str, Any]]:
         folders = []
