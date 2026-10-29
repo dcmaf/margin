@@ -1,4 +1,5 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { FileText } from 'lucide-react'
 import { PanelsControl } from '../components/PanelsControl'
 import { ExportModal } from '../components/export/ExportModal'
 import { useExportStore } from '../stores/exportStore'
@@ -12,6 +13,8 @@ import { toast } from '../stores/toastStore'
 import { SettingsModal } from '../components/SettingsModal'
 import { RestoreConfirmModal } from '../components/RestoreConfirmModal'
 import type { RestoreMode } from '../lib/restoreOptions'
+import { ManifestSummaryDialog } from '../components/ManifestSummaryDialog'
+import { parseManifestEntry } from '../lib/manifestSummary'
 import { API_BASE } from '../lib/api'
 import { refuseWhileAiBusy, savableContent } from '../lib/aiRunGuard'
 import { openReviewFor } from '../lib/applyHarnessResult'
@@ -24,6 +27,7 @@ import {
   normalizeMarkdownText,
   syncManifestFile,
 } from '../lib/workspaceStatus'
+import { isManifestPath } from '../lib/manifestValidator'
 
 
 const PANEL_MIN_WIDTH = 220
@@ -149,6 +153,8 @@ export default function SimpleEditor() {
   )
   const isGitWorkspace = useEditorStore((s) => s.isGitWorkspace)
   const openedFiles = useEditorStore((s) => s.openedFiles)
+  const aiPendingEdit = useEditorStore((s) => s.aiPendingEdit)
+  const workspaceDir = useEditorStore((s) => s.workspaceDir)
   const { showSettings, setShowSettings, settings } = useSettingsStore()
 
   const [showRestoreModal, setShowRestoreModal] = useState(false)
@@ -158,6 +164,70 @@ export default function SimpleEditor() {
   const [diffState, setDiffState] = useState<{ filePath: string; baseContent: string; label: string; source: 'head' | 'index' | 'branch' | null; ref?: string | null; loading?: boolean } | null>(null)
   const diffMode = useEditorStore((s) => s.diffMode)
   const setDiffMode = useEditorStore((s) => s.setDiffMode)
+  const [manifestInfo, setManifestInfo] = useState<{
+    manifest_exists: boolean
+    manifest_path: string
+    current_summary: string
+    filename: string
+    current_title?: string
+    current_summary_text?: string
+  } | null>(null)
+  const [showManifestDialog, setShowManifestDialog] = useState(false)
+
+  // Adjust during render (codebase pattern): another document closes the dialog and
+  // drops the summary, so a stale one is never shown for it.
+  const manifestKey = `${workspaceDir ?? ''}::${currentFilePath ?? ''}`
+  const [prevManifestKey, setPrevManifestKey] = useState(manifestKey)
+  if (prevManifestKey !== manifestKey) {
+    setPrevManifestKey(manifestKey)
+    setShowManifestDialog(false)
+    setManifestInfo(null)
+  }
+
+  const isManifest = useMemo(() => {
+    if (!currentFilePath) return false
+    return (
+      isManifestPath(currentFilePath) ||
+      currentFilePath.toLowerCase() === 'manifest.md' ||
+      currentFilePath.toLowerCase().endsWith('/manifest.md')
+    )
+  }, [currentFilePath])
+
+  // Fetch manifest info whenever currentFilePath or workspaceDir changes (skipped for manifest files)
+  useEffect(() => {
+    if (!currentFilePath || isManifest) {
+      return
+    }
+    const targetPath = currentFilePath
+    const controller = new AbortController()
+    fetch(`${API_BASE}/api/workspace/manifest-summary?path=${encodeURIComponent(targetPath)}`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!controller.signal.aborted && data && data.filename === targetPath.split('/').pop()) {
+          setManifestInfo(data)
+        }
+      })
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          console.error('Failed to fetch manifest summary info:', err)
+        }
+      })
+
+    return () => {
+      controller.abort()
+    }
+  }, [currentFilePath, workspaceDir, isManifest])
+
+  const paragraphCount = useMemo(() => {
+    if (!content) return 0
+    const rawBlocks = content.split(/\n\s*\n/)
+    const validParagraphs = rawBlocks
+      .map((b) => b.trim())
+      .filter((b) => b.length > 0 && !b.startsWith('#'))
+    return validParagraphs.length
+  }, [content])
 
   const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0
   const charCount = content.length
@@ -233,6 +303,37 @@ export default function SimpleEditor() {
       isRenamed ||
       (isStaged && hasCommittedVersion) ||
       (diffBaseContent !== null && normalizedContent !== normalizedDiffBase))
+
+  const canSummarize = Boolean(
+    currentFilePath &&
+    !isManifest &&
+    !isDeleted &&
+    !aiPendingEdit &&
+    manifestInfo?.manifest_exists &&
+    manifestInfo?.filename === currentFilePath.split('/').pop() &&
+    paragraphCount >= 2
+  )
+
+  const showSummarize = !isManifest && !isDeleted && Boolean(manifestInfo?.manifest_exists)
+  const showStats = Boolean(settings?.editor_stats && settings.editor_stats !== 'none')
+
+  const summarizeTooltip = useMemo(() => {
+    if (isDeleted) {
+      return 'Cannot summarize a deleted file'
+    }
+    if (aiPendingEdit) {
+      return 'Resolve pending AI edit preview before updating summary'
+    }
+    if (!manifestInfo?.manifest_exists) {
+      return manifestInfo?.manifest_path
+        ? `No manifest exists (${manifestInfo.manifest_path.split('/').pop() || 'manifest'})`
+        : 'Document does not have an associated manifest'
+    }
+    if (paragraphCount < 2) {
+      return 'Document must contain at least 2 paragraphs to update summary'
+    }
+    return `Update summary in ${manifestInfo.manifest_path.split('/').pop() || 'manifest'}`
+  }, [isDeleted, aiPendingEdit, manifestInfo, paragraphCount])
 
   // Initialize event-driven status sync on focus/visibility change
   useEffect(() => {
@@ -929,14 +1030,33 @@ export default function SimpleEditor() {
           <NovelEditor showInlinePopup={true} onSave={handleSave} />
         </div>
 
-        {/* Bottom bar keeps only the stats pill; file actions live in the sidebar footer. */}
-        {Boolean(currentFilePath) && settings?.editor_stats && settings.editor_stats !== 'none' && (
-          <div className="editor-bottom-bar shrink-0 px-4 py-2 flex items-center justify-end gap-4 border-t border-[var(--border-subtle)] bg-[var(--bg)]/90 backdrop-blur-[2px] z-10 select-none">
-            <div className="px-2.5 py-1 bg-[var(--bg)]/80 backdrop-blur-[2px] border border-[var(--border-subtle)] rounded-[6px] text-[10px] text-[var(--text-secondary)] font-medium shadow-sm select-none animate-fade-in">
-              {settings.editor_stats === 'words' && `${wordCount} words`}
-              {settings.editor_stats === 'characters' && `${charCount} characters`}
-              {settings.editor_stats === 'both' && `${wordCount} words · ${charCount} chars`}
-            </div>
+        {/* Bottom bar: Summarize (when a manifest covers the document) and the stats
+            pill. Version actions live in the sidebar footer. */}
+        {Boolean(currentFilePath) && (showSummarize || showStats) && (
+          <div className="editor-bottom-bar shrink-0 px-4 py-2 flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] bg-[var(--bg)]/90 backdrop-blur-[2px] z-10 select-none">
+            {showSummarize ? (
+              <button
+                onClick={() => setShowManifestDialog(true)}
+                disabled={!canSummarize}
+                aria-label="Summarize"
+                className={`flex items-center gap-1.5 h-6 px-2 rounded-[6px] text-[10px] font-medium transition-colors ${
+                  canSummarize
+                    ? 'text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--border-sidebar)]/60 cursor-pointer active:scale-[0.98]'
+                    : 'text-[var(--text-muted)] opacity-60 cursor-not-allowed'
+                }`}
+                title={summarizeTooltip}
+              >
+                <FileText className="w-3.5 h-3.5" strokeWidth={1.75} />
+                {settings?.show_file_action_labels && <span>Summarize</span>}
+              </button>
+            ) : <span />}
+            {showStats && (
+              <div className="px-2.5 py-1 bg-[var(--bg)]/80 backdrop-blur-[2px] border border-[var(--border-subtle)] rounded-[6px] text-[10px] text-[var(--text-secondary)] font-medium shadow-sm select-none animate-fade-in">
+                {settings?.editor_stats === 'words' && `${wordCount} words`}
+                {settings?.editor_stats === 'characters' && `${charCount} characters`}
+                {settings?.editor_stats === 'both' && `${wordCount} words · ${charCount} chars`}
+              </div>
+            )}
           </div>
         )}
 
@@ -1004,6 +1124,29 @@ export default function SimpleEditor() {
       <HoverTooltip />
       {isExportOpen && (
         <ExportModal start={exportStart} onClose={closeExport} onBeforeExport={flushBeforeExport} />
+      )}
+      {/* Manifest Summary Dialog */}
+      {showManifestDialog && !isManifest && manifestInfo?.manifest_exists && manifestInfo?.filename === currentFilePath?.split('/').pop() && currentFilePath && (
+        <ManifestSummaryDialog
+          key={currentFilePath}
+          isOpen={showManifestDialog}
+          onClose={() => setShowManifestDialog(false)}
+          filePath={currentFilePath}
+          manifestPath={manifestInfo.manifest_path}
+          currentSummary={manifestInfo.current_summary}
+          initialTitle={manifestInfo.current_title}
+          initialSummary={manifestInfo.current_summary_text}
+          documentContent={content}
+          onSummaryUpdated={(newSummary) => {
+            const parsed = parseManifestEntry(newSummary)
+            setManifestInfo((prev) => (prev ? {
+              ...prev,
+              current_summary: newSummary,
+              current_title: parsed.title,
+              current_summary_text: parsed.summary,
+            } : null))
+          }}
+        />
       )}
     </div>
   )

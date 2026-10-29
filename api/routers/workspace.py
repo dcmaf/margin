@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from pathlib import Path
 import urllib.parse
@@ -11,6 +11,10 @@ import tempfile
 import os
 import shutil
 import uuid
+import asyncio
+import time
+import re
+import json
 
 from api.services.file_storage import (
     storage,
@@ -60,6 +64,21 @@ class RenameFileRequest(BaseModel):
 
 class UpdateFileRequest(BaseModel):
     content: str
+
+
+class GenerateManifestSummaryRequest(BaseModel):
+    path: str
+    content: Optional[str] = None
+    max_words: int = 50
+    current_title: Optional[str] = None
+    current_summary: Optional[str] = None
+
+
+class UpdateManifestSummaryRequest(BaseModel):
+    path: str
+    summary: str
+    stage: bool = False
+    max_chars: Optional[int] = None
 
 
 class MediaFromUrlRequest(BaseModel):
@@ -690,3 +709,213 @@ def read_media(path: str):
         return FileResponse(str(full), media_type=media_type)
     except Exception as e:
         raise _media_error(e)
+
+
+# ---------------------------------------------------------------------------
+# Manifest summary (CHAPTERS.md, etc.)
+# ---------------------------------------------------------------------------
+
+@router.get("/manifest-summary")
+async def get_manifest_summary(path: str):
+    try:
+        decoded_path = urllib.parse.unquote(path)
+        info = storage.get_manifest_info_for_file(decoded_path)
+        return info
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get manifest summary: {e}")
+
+
+def _truncate_content_cleanly(text: str, max_chars: int) -> str:
+    """Truncate document content cleanly at a line boundary to fit model context."""
+    if not text or len(text) <= max_chars:
+        return text
+    truncated = text[:max_chars]
+    last_nl = truncated.rfind("\n")
+    if last_nl > max_chars // 2:
+        truncated = truncated[:last_nl]
+    return truncated + "\n\n... [document content truncated to fit model context window] ..."
+
+
+@router.post("/generate-manifest-summary")
+async def generate_manifest_summary(req: GenerateManifestSummaryRequest):
+    try:
+        t0 = time.perf_counter()
+        decoded_path = urllib.parse.unquote(req.path)
+        content = req.content
+        if content is None:
+            content = storage.read_input_file(decoded_path)
+
+        max_words = req.max_words if req.max_words in (50, 100, 250, 500) else 50
+
+        from api.routers.assist import resolve_simple_assist_client, get_active_context_window
+        from api.services.assist_helpers import load_simple_prompt
+        client = resolve_simple_assist_client()
+
+        # Dynamic context budget based on active endpoint configuration
+        settings = storage.get_settings()
+        context_window = get_active_context_window(settings)
+        # Scaled max output tokens based on requested word count:
+        # Accounts for thinking block tokens (typically 1000-2000) + target words (~4 chars/word)
+        max_gen_tokens = max(2500, max_words * 4 + 2000)
+        # Allocate tokens for system prompt (~1000), output tokens, and safety margin
+        usable_tokens = max(2000, context_window - max_gen_tokens - 1000)
+        max_content_chars = max(32000, int(usable_tokens * 3.5))
+
+        truncated_content = _truncate_content_cleanly(content or "", max_content_chars)
+
+        loaded_prompt = load_simple_prompt("manifest-summary.md")
+        system_prompt = loaded_prompt or (
+            "You are an expert editorial assistant for writers and narrative planners.\n"
+            "Analyze the provided document and generate a concise title and single-paragraph summary.\n"
+            "Rules:\n"
+            "1. Document Title: Detect the title if given at top of document, otherwise infer from filename.\n"
+            "2. Summary Paragraph: Exactly ONE cohesive paragraph (maximum {max_words} words).\n"
+            "3. Response Format: Return valid JSON with 'title' and 'summary' keys only."
+        )
+        system_prompt = system_prompt.replace("{max_words}", str(max_words))
+
+        filename = Path(decoded_path).name
+        existing_info = storage.get_manifest_info_for_file(decoded_path) if storage.workspace_dir.exists() else {}
+        existing_title = (req.current_title or existing_info.get("current_title") or "").strip()
+        existing_summary = (req.current_summary or existing_info.get("current_summary_text") or existing_info.get("current_summary") or "").strip()
+
+        prompt_lines = [
+            f"FILENAME: {filename}",
+            f"FILE PATH: {decoded_path}",
+        ]
+        if existing_title:
+            prompt_lines.append(f"CURRENT CHAPTER NAME / TITLE: {existing_title}")
+        if existing_summary:
+            prompt_lines.append(f"CURRENT SUMMARY: {existing_summary}")
+        prompt_lines.extend([
+            f"MAX WORDS: {max_words}",
+            "",
+            f"DOCUMENT CONTENT:\n{truncated_content}",
+            "",
+            f"Respond ONLY with a JSON object containing 'title' and 'summary' (maximum {max_words} words):"
+        ])
+        user_prompt = "\n".join(prompt_lines)
+
+        loop = asyncio.get_running_loop()
+        raw_output = await loop.run_in_executor(
+            None,
+            lambda: client.generate(system_prompt, user_prompt, stream=False, temperature=0.3, max_tokens=max_gen_tokens)
+        )
+
+        text = raw_output.strip()
+        text = re.sub(r'<think>[\s\S]*?</think>', '', text).strip()
+        text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.IGNORECASE)
+        text = re.sub(r'\s*```$', '', text).strip()
+
+        title = ""
+        summary = ""
+
+        # 1. Try parsing direct JSON
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                title = str(data.get("title") or "").strip()
+                summary = str(data.get("summary") or "").strip()
+        except Exception:
+            pass
+
+        # 2. Try extracting outermost { ... }
+        if not summary:
+            m = re.search(r'\{[\s\S]*\}', text)
+            if m:
+                try:
+                    data = json.loads(m.group(0))
+                    if isinstance(data, dict):
+                        title = str(data.get("title") or "").strip()
+                        summary = str(data.get("summary") or "").strip()
+                except Exception:
+                    pass
+
+        # 3. Regex field extraction
+        if not summary:
+            t_match = re.search(r'["\']title["\']\s*:\s*["\']([\s\S]*?)(?:["\']\s*(?:,|\})|["\']\s*$)', text, re.IGNORECASE)
+            if t_match:
+                title = t_match.group(1).strip()
+            s_match = re.search(r'["\']summary["\']\s*:\s*["\']([\s\S]*?)(?:["\']\s*(?:,|\})|["\']\s*$)', text, re.IGNORECASE)
+            if s_match:
+                summary = s_match.group(1).strip()
+
+        # Fallback for summary if JSON parsing failed completely
+        if not summary:
+            summary = text.strip(' "“\'”{}')
+
+        # Fallback for title if empty: prioritize existing title, then heading in document content, then filename
+        if not title and existing_title:
+            title = existing_title
+
+        if not title:
+            for line in (content or "").splitlines():
+                line_clean = line.strip()
+                if line_clean.startswith("#"):
+                    title = re.sub(r"^#+\s*", "", line_clean).strip()
+                    break
+
+        if not title:
+            base_stem = Path(decoded_path).stem
+            # Clean numeric prefix e.g. 0010-
+            base_stem = re.sub(r"^\d+[-_]", "", base_stem)
+            title = base_stem.replace("_", " ").replace("-", " ").title()
+
+        title = title.strip(' "“\'”').rstrip(". :—–-")
+        summary = summary.strip(' "“\'”')
+
+        # Clean title duplication if summary already begins with title
+        if title and summary.lower().startswith(title.lower()):
+            summary = summary[len(title):].lstrip(". :—–- ").strip()
+
+        # Application builds the combined formatted summary string: "<Title>. <Summary>"
+        formatted_summary = f"{title}. {summary}" if title else summary
+
+        duration_s = round(time.perf_counter() - t0, 2)
+        model_used = getattr(client, "last_model_used", getattr(client, "model", "default"))
+
+        telemetry = {
+            "model": model_used,
+            "usage": getattr(client, "last_usage", {}),
+            "duration_s": duration_s,
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+            "raw_output": raw_output,
+        }
+        return {
+            "title": title,
+            "summary": formatted_summary,
+            "summary_text": summary,
+            "formatted_summary": formatted_summary,
+            "filename": filename,
+            "max_words": max_words,
+            "telemetry": telemetry,
+        }
+    except HTTPException:
+        raise
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        print(f"[generate-manifest-summary] Error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate manifest summary: {e}")
+
+
+@router.post("/update-manifest-summary")
+async def update_manifest_summary(req: UpdateManifestSummaryRequest):
+    try:
+        decoded_path = urllib.parse.unquote(req.path)
+        result = storage.update_manifest_summary(decoded_path, req.summary, max_chars=req.max_chars)
+        if req.stage and storage.is_git_repo():
+            manifest_rel_path = result.get("manifest_path")
+            if manifest_rel_path:
+                storage.stage_file(manifest_rel_path)
+        return result
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to update manifest summary: {e}")
+
