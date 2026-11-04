@@ -108,8 +108,11 @@ export function Dropdown({ value, onChange, options, rootClassName = '', variant
   const selectAndClose = (v: string) => { onChange(v); setOpen(false); setMenuQuery('') }
 
   const menuMaxH = minimal ? 'max-h-[160px]' : 'max-h-[220px]'
+  // Portal menus open from inside dialogs, so they must stack above the
+  // highest dialog layer (ImageGenerateDialog / ImageDetailPopup at
+  // z-[10002]) while staying under toasts (z-[10010]).
   const menuClass = portal
-    ? `fixed z-[300] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[12px] p-1 shadow-none overflow-y-auto animate-scale-in ${menuMaxH} ${menuContentWidth ? 'w-max' : ''}`
+    ? `fixed z-[10005] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[12px] p-1 shadow-none overflow-y-auto animate-scale-in ${menuMaxH} ${menuContentWidth ? 'w-max' : ''}`
     : `absolute z-50 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[12px] p-1 shadow-none overflow-y-auto animate-scale-in ${menuMaxH} ${menuContentWidth ? 'left-auto right-0 w-max max-w-[240px]' : 'left-0 right-0'} ${openUp ? 'bottom-full mb-1' : 'top-full mt-1'}`
 
   const portalStyle: React.CSSProperties | undefined = portal && anchor ? {

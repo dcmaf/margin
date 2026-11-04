@@ -2,9 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { NodeViewWrapper } from '@tiptap/react'
 import type { NodeViewProps } from '@tiptap/core'
-import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown } from 'lucide-react'
-import { generateImage, toDisplaySrc } from '../../lib/media'
+import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, ChevronLeft, ChevronRight, Images } from 'lucide-react'
+import { generateImage, getImageOrigin, toDisplaySrc } from '../../lib/media'
+import type { ImageOrigin } from '../../lib/media'
+import { useImageGenStore } from '../../stores/imageGenStore'
+import { useImageVariantsStore } from '../../stores/imageVariantsStore'
+import { describeVariant } from '../../lib/imageVariants'
+import { useImageVariants } from './useImageVariants'
+import { ImageVariantStrip, RemoveVariantsDialog } from './ImageVariantStrip'
 import { Dropdown } from '../Dropdown'
+import { editModelLabel, useImageProviderPick } from '../../lib/imageProviderPick'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { imageStyleOptions } from './imageStyleOptions'
 import { toast } from '../../stores/toastStore'
@@ -95,13 +102,25 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
   const [editPrompt, setEditPrompt] = useState('')
   const [editStyle, setEditStyle] = useState('None')
   const [editExpanded, setEditExpanded] = useState(false)
+  // Which provider Imagine again edits with (expanded view only; a
+  // per-browser override that never changes the default provider).
+  const editPick = useImageProviderPick('edit')
   const editInputRef = useRef<HTMLInputElement>(null)
   const editAreaRef = useRef<HTMLTextAreaElement>(null)
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current)
+    }
+  }, [])
 
   // External updates (doc switch, AI edits) flow back into the drafts.
   // A new src gets a fresh chance: retry the load instead of staying broken.
   // Deselecting with no caption collapses the field again so the space
   // below the image stays a plain click-out target next time.
+  // (Adjusted during render, not in an effect, so there is no extra
+  // render pass with stale state.)
   if (!selected && !storedCaption && captionEditing) {
     setCaptionEditing(false)
   }
@@ -157,7 +176,33 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
     )
     setEditing(true)
     setEditExpanded(false)
-    setTimeout(() => editInputRef.current?.focus(), 30)
+    focusTimerRef.current = setTimeout(() => editInputRef.current?.focus(), 30)
+  }
+
+  // ── Re-imagine (dialog, original prompt, fresh generation) ──────
+  // Opens the Imagine dialog pre-filled with the prompt and look this image
+  // was first generated from; Replace swaps in a new text-to-image result
+  // instead of editing the current pixels the way Imagine again does.
+  const [loadingOrigin, setLoadingOrigin] = useState(false)
+  const openReimagine = async () => {
+    if (regenerating || loadingOrigin || typeof src !== 'string' || !src) return
+    setLoadingOrigin(true)
+    let origin: ImageOrigin = { found: false, prompt: '', style: null, edited: false }
+    try {
+      origin = await getImageOrigin(src)
+    } catch (err) {
+      console.warn('Margin: original prompt lookup failed', err)
+    } finally {
+      setLoadingOrigin(false)
+    }
+    if (editor.isDestroyed) return
+    const pos = typeof getPos === 'function' ? getPos() : null
+    useImageGenStore.getState().openDialog({
+      initialPrompt: origin.prompt,
+      anchorPos: typeof pos === 'number' ? pos : null,
+      replaceSrc: src,
+      initialStyle: origin.style,
+    })
   }
 
   const cancelImagineAgain = () => {
@@ -171,11 +216,14 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
     if (regenerating || !prompt) return
     setRegenerating(true)
     try {
-      const { path } = await generateImage({
+      const { path, variants: newGroup } = await generateImage({
         prompt,
         styleName: editStyle === 'None' ? null : editStyle,
         referencePath: src,
+        replaces: src,
+        endpointId: editPick.endpointId,
       })
+      if (newGroup) useImageVariantsStore.getState().put(newGroup)
       if (editor.isDestroyed) return
       const targetSrc = src
       let foundPos: number | null = null
@@ -199,6 +247,11 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
       setRegenerating(false)
     }
   }
+
+  // ── Variants (images that replaced each other in this spot) ─────
+  const srcPath = typeof src === 'string' ? src : ''
+  const variants = useImageVariants({ editor, srcPath, selected, updateAttributes })
+  const { hasVariants, isStripOpen, available, position, currentVariant } = variants
 
   // ── Drag-to-resize ──────────────────────────────────────────────
   // The drag only paints inline styles; the node (and therefore the
@@ -390,6 +443,9 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                 onMouseDown={(e) => e.stopPropagation()}
               />
             ))}
+            {showChrome && isStripOpen && !editing && (
+              <ImageVariantStrip srcPath={srcPath} variants={variants} />
+            )}
             {showChrome && (
               <div
                 className={`margin-image__controls${editing && editExpanded ? ' margin-image__controls--expanded' : ''}`}
@@ -429,7 +485,27 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                         aria-label="Describe image changes"
                         className="w-full bg-transparent text-[11.5px] leading-relaxed text-[var(--text-heading)] placeholder:text-[var(--text-muted)] outline-none px-1 resize-none disabled:opacity-60"
                       />
-                      <div className="margin-image__controls-actions" style={{ alignSelf: 'flex-end' }}>
+                      <p
+                        className="px-1 text-[10.5px] text-[var(--text-muted)] truncate"
+                        title={`Edit model: ${editModelLabel(editPick.entry)}`}
+                      >
+                        Edit model: <span className="text-[var(--text-secondary)]">{editModelLabel(editPick.entry)}</span>
+                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <Dropdown
+                          value={editPick.effectiveProvider ?? ''}
+                          onChange={editPick.choose}
+                          disabled={regenerating || editPick.options.length === 0}
+                          variant="minimal"
+                          freezeSelection
+                          menuContentWidth
+                          options={editPick.options.length ? editPick.options : [{ value: '', label: 'No providers' }]}
+                          rootClassName="min-w-0 max-w-[130px]"
+                          // Fixed-position menu: the in-flow one opens leftward
+                          // and is clipped by the editor column.
+                          portal
+                        />
+                      <div className="margin-image__controls-actions">
                           <Dropdown
                             value={editStyle}
                             onChange={setEditStyle}
@@ -448,7 +524,7 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
                               setEditExpanded(false)
-                              setTimeout(() => editInputRef.current?.focus(), 30)
+                              focusTimerRef.current = setTimeout(() => editInputRef.current?.focus(), 30)
                             }}
                           >
                             <ChevronsUpDown className="margin-image__btn-icon" />
@@ -468,6 +544,7 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                             </svg>
                           </button>
                         </div>
+                      </div>
                     </>
                   ) : (
                     <>
@@ -500,7 +577,7 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
                           setEditExpanded(true)
-                          setTimeout(() => editAreaRef.current?.focus(), 30)
+                          focusTimerRef.current = setTimeout(() => editAreaRef.current?.focus(), 30)
                         }}
                       >
                         <ChevronsUpDown className="margin-image__btn-icon" />
@@ -549,6 +626,56 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                     >
                       <Pencil className={`margin-image__btn-icon${regenerating ? ' opacity-30' : ''}`} />
                     </button>
+                    <button
+                      type="button"
+                      title="Re-imagine from the original prompt (new image, not an edit)"
+                      aria-label="Re-imagine from the original prompt"
+                      disabled={regenerating || loadingOrigin}
+                      className="margin-image__btn disabled:opacity-40"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void openReimagine()}
+                    >
+                      <RefreshCw className={`margin-image__btn-icon${loadingOrigin ? ' animate-spin' : ''}${regenerating ? ' opacity-30' : ''}`} />
+                    </button>
+                    {hasVariants && (
+                      <>
+                        <span className="margin-image__divider" />
+                        <button
+                          type="button"
+                          title="Previous variant ( [ )"
+                          aria-label="Previous variant"
+                          disabled={regenerating}
+                          className="margin-image__btn disabled:opacity-40"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => variants.stepTo(-1)}
+                        >
+                          <ChevronLeft className="margin-image__btn-icon" />
+                        </button>
+                        <button
+                          type="button"
+                          title={`${currentVariant ? describeVariant(currentVariant) : 'Variant'}\n\nClick to see all variants`}
+                          aria-label={`Variant ${position + 1} of ${available.length}, show all`}
+                          aria-expanded={isStripOpen}
+                          className={`margin-image__btn margin-image__variant-count${isStripOpen ? ' margin-image__btn--active' : ''}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={variants.toggleStrip}
+                        >
+                          <Images className="w-3 h-3 mr-1" />
+                          {position + 1}/{available.length}
+                        </button>
+                        <button
+                          type="button"
+                          title="Next variant ( ] )"
+                          aria-label="Next variant"
+                          disabled={regenerating}
+                          className="margin-image__btn disabled:opacity-40"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => variants.stepTo(1)}
+                        >
+                          <ChevronRight className="margin-image__btn-icon" />
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -604,6 +731,7 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
           )}
         </div>
       )}
+      <RemoveVariantsDialog variants={variants} />
     </NodeViewWrapper>
   )
 }

@@ -212,8 +212,10 @@ class LLMClient:
         user_prompt: str,
         temperature: float = None,
         max_tokens: int = None,
+        timeout: float = 300,
     ) -> str:
-        """Get full completion (blocking internally)."""
+        """Get full completion (blocking internally). `timeout` is in
+        seconds; callers with an overall deadline pass what is left of it."""
         url = f"{self.base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if getattr(self, "api_key", None):
@@ -230,7 +232,7 @@ class LLMClient:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        response = requests.post(url, headers=headers, json=payload, timeout=300)
+        response = requests.post(url, headers=headers, json=payload, timeout=timeout)
         response.raise_for_status()
         data = response.json()
         self.last_usage = data.get("usage") or {

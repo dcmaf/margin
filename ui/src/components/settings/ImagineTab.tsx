@@ -7,6 +7,7 @@ import googleLogoRaw from '../../../../assets/imagine/google.svg?raw'
 import comfyuiLogoRaw from '../../../../assets/imagine/comfyui.svg?raw'
 import type { AppSettings } from '../../stores/settingsStore'
 import { API_BASE } from '../../lib/api'
+import { defaultGenerationTimeout, knownPromptLimit, useKnownLimits } from '../../lib/promptLimits'
 import { toast } from '../../stores/toastStore'
 import { Dropdown } from '../Dropdown'
 import { FilterSection, SectionLabel } from './shared'
@@ -391,6 +392,67 @@ function StyleDialogForSave({
   )
 }
 
+type ImageEntryDraft = {
+  id: string
+  provider: string
+  base_url: string
+  api_key: string
+  model: string
+  max_prompt_chars: number | null
+  edit_model: string
+  edit_max_prompt_chars: number | null
+  timeout_seconds: number | null
+}
+
+const INPUT_CLASS = 'w-full border border-[var(--border-subtle)] rounded-[4px] px-3 py-2 text-[12px] bg-[var(--bg-input)] text-[var(--text)] outline-none focus:border-[var(--text-secondary)] disabled:opacity-50'
+
+/** A model name plus its own prompt-length limit. Some hosted models only
+ *  generate or only edit, and their limits differ, so each gets a pair. */
+function ModelLimitFields({
+  heading, hint, modelPlaceholder, model, onModel, limit, onLimit, knownLimit, limitHint, disabledLimit = false,
+}: {
+  heading: string
+  hint: string
+  modelPlaceholder: string
+  model: string
+  onModel: (v: string) => void
+  limit: string
+  onLimit: (v: string) => void
+  knownLimit: number | null
+  limitHint: string
+  disabledLimit?: boolean
+}) {
+  return (
+    <fieldset className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)]/50 pt-3">
+      <legend className="sr-only">{heading}</legend>
+      <div className="flex flex-col">
+        <span className="text-[12px] font-medium text-[var(--text-heading)]">{heading}</span>
+        <span className="text-[11px] text-[var(--text-muted)]">{hint}</span>
+      </div>
+      <input
+        placeholder={modelPlaceholder}
+        value={model}
+        onChange={(e) => onModel(e.target.value)}
+        aria-label={heading}
+        className={INPUT_CLASS}
+      />
+      <input
+        type="number"
+        min="1"
+        disabled={disabledLimit}
+        placeholder={knownLimit ? `Max prompt length — default ${knownLimit} characters` : 'Max prompt length in characters (optional)'}
+        value={disabledLimit ? '' : limit}
+        onChange={(e) => onLimit(e.target.value.replace(/[^0-9]/g, ''))}
+        aria-label={`${heading} max prompt length in characters`}
+        className={INPUT_CLASS}
+      />
+      <span className="text-[11px] text-[var(--text-muted)]">
+        {disabledLimit ? 'Edits use the generation model’s limit.' : limitHint}
+      </span>
+    </fieldset>
+  )
+}
+
 function ImageEndpointDialog({
   mode,
   initial,
@@ -402,12 +464,12 @@ function ImageEndpointDialog({
   testResult,
 }: {
   mode: 'add' | 'edit'
-  initial: { name: string; provider: string; base_url: string; api_key: string; model: string }
+  initial: { name: string; provider: string; base_url: string; api_key: string; model: string; max_prompt_chars?: number | null; edit_model?: string; edit_max_prompt_chars?: number | null; timeout_seconds?: number | null }
   settings: AppSettings
   updateSettings: (u: Partial<AppSettings>) => void
-  onSave: (data: { id: string; provider: string; base_url: string; api_key: string; model: string }) => boolean
+  onSave: (data: ImageEntryDraft) => boolean
   onCancel: () => void
-  onTest: (provider: string, base_url: string, api_key: string, model: string) => void
+  onTest: (provider: string, base_url: string, api_key: string, model: string, edit_model: string) => void
   testResult: { status: 'idle' | 'testing' | 'success' | 'error', msg?: string }
 }) {
   const [name, setName] = useState(initial.name)
@@ -415,8 +477,28 @@ function ImageEndpointDialog({
   const [baseUrl, setBaseUrl] = useState(initial.base_url)
   const [apiKey, setApiKey] = useState(initial.api_key)
   const [model, setModel] = useState(initial.model)
+  const [maxPromptChars, setMaxPromptChars] = useState(initial.max_prompt_chars ? String(initial.max_prompt_chars) : '')
+  const [editModel, setEditModel] = useState(initial.edit_model ?? '')
+  const [editMaxPromptChars, setEditMaxPromptChars] = useState(initial.edit_max_prompt_chars ? String(initial.edit_max_prompt_chars) : '')
+  const [timeoutSeconds, setTimeoutSeconds] = useState(initial.timeout_seconds ? String(initial.timeout_seconds) : '')
+  const limitTable = useKnownLimits()
+  // Local providers can take minutes per image; hosted APIs keep fixed
+  // timeouts and show no field.
+  const defaultTimeout = defaultGenerationTimeout(limitTable, provider)
+  const { min: minTimeout, max: maxTimeout } = limitTable.timeouts
+  const timeoutValue = (): number | null => {
+    const n = positive(timeoutSeconds)
+    return n == null ? null : Math.min(maxTimeout, Math.max(minTimeout, n))
+  }
+  const knownLimit = knownPromptLimit(limitTable, provider, model)
+  const knownEditLimit = knownPromptLimit(limitTable, provider, editModel)
   const isComfy = provider === 'comfyui'
   const isGemini = provider === 'gemini'
+  // ComfyUI picks its model inside each workflow; every other provider
+  // needs a generation model, and may pair it with a separate edit model.
+  const needsModel = !isComfy
+  const hasEditModel = !isComfy && editModel.trim() !== ''
+  const positive = (v: string): number | null => (parseInt(v, 10) > 0 ? parseInt(v, 10) : null)
 
   const handleSave = () => {
     if (onSave({
@@ -424,7 +506,11 @@ function ImageEndpointDialog({
       provider,
       base_url: baseUrl.trim(),
       api_key: apiKey,
-      model: model.trim(),
+      model: isComfy ? '' : model.trim(),
+      max_prompt_chars: positive(maxPromptChars),
+      edit_model: hasEditModel ? editModel.trim() : '',
+      edit_max_prompt_chars: hasEditModel ? positive(editMaxPromptChars) : null,
+      timeout_seconds: defaultTimeout != null ? timeoutValue() : null,
     })) onCancel()
   }
 
@@ -449,6 +535,9 @@ function ImageEndpointDialog({
                 setBaseUrl('')
                 setApiKey('')
                 setModel('')
+                setEditModel('')
+                setEditMaxPromptChars('')
+                setTimeoutSeconds('')
               }}
               options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label, icon: <ProviderLogo provider={p.id} /> }))}
               portal
@@ -482,13 +571,68 @@ function ImageEndpointDialog({
                 onChange={(e) => setApiKey(e.target.value)}
                 className="w-full border border-[var(--border-subtle)] rounded-[4px] px-3 py-2 text-[12px] bg-[var(--bg-input)] text-[var(--text)] outline-none focus:border-[var(--text-secondary)]"
               />
-              <input
-                placeholder={isGemini ? 'Model (e.g. gemini-3.1-flash-lite-image)' : 'Model (e.g. gpt-image-1)'}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                className="w-full border border-[var(--border-subtle)] rounded-[4px] px-3 py-2 text-[12px] bg-[var(--bg-input)] text-[var(--text)] outline-none focus:border-[var(--text-secondary)]"
+            </>
+          )}
+          {needsModel ? (
+            <>
+              <ModelLimitFields
+                heading="Generation model"
+                hint="Required. Creates new images from a prompt (Imagine)."
+                modelPlaceholder={isGemini ? 'Model (e.g. gemini-3.1-flash-lite-image)' : provider === 'stability' ? 'Model (e.g. sd3.5-large)' : 'Model (e.g. gpt-image-1)'}
+                model={model}
+                onModel={setModel}
+                limit={maxPromptChars}
+                onLimit={setMaxPromptChars}
+                knownLimit={knownLimit}
+                limitHint="Drafted prompts are kept within this limit, including the look."
+              />
+              <ModelLimitFields
+                heading="Edit model"
+                hint="Optional. Revises an existing image (Imagine again). Empty = the generation model edits too."
+                modelPlaceholder="Edit model (optional — defaults to the generation model)"
+                model={editModel}
+                onModel={setEditModel}
+                limit={editMaxPromptChars}
+                onLimit={setEditMaxPromptChars}
+                knownLimit={knownEditLimit}
+                limitHint="Edit instructions plus the look must fit this limit."
+                disabledLimit={!hasEditModel}
               />
             </>
+          ) : (
+            /* Used by Imagine's prompt drafting: the drafted prompt plus the
+               look must fit. Empty = no limit. */
+            <label className="flex flex-col gap-1">
+              <input
+                type="number"
+                min="1"
+                placeholder="Max prompt length in characters (optional)"
+                value={maxPromptChars}
+                onChange={(e) => setMaxPromptChars(e.target.value.replace(/[^0-9]/g, ''))}
+                aria-label="Max prompt length in characters"
+                className={INPUT_CLASS}
+              />
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Prompts are kept within this limit, including the look. CLIP-only models (SD 1.5/SDXL) read about 300 characters.
+              </span>
+            </label>
+          )}
+          {defaultTimeout != null && (
+            <label className="flex flex-col gap-1">
+              <input
+                type="number"
+                min={minTimeout}
+                max={maxTimeout}
+                placeholder={`Generation timeout in seconds — default ${defaultTimeout} (${Math.round(defaultTimeout / 60)} min)`}
+                value={timeoutSeconds}
+                onChange={(e) => setTimeoutSeconds(e.target.value.replace(/[^0-9]/g, ''))}
+                aria-label="Generation timeout in seconds"
+                className={INPUT_CLASS}
+              />
+              <span className="text-[11px] text-[var(--text-muted)]">
+                How long to wait for one image ({minTimeout}–{maxTimeout} s). Raise it for slow local GPUs or large workflows.
+              </span>
+            </label>
           )}
         </div>
         {isComfy && (
@@ -498,12 +642,13 @@ function ImageEndpointDialog({
           </div>
         )}
         <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)]/50 pt-3">
-          <button onClick={() => onTest(provider, baseUrl, apiKey, model)} disabled={testResult.status === 'testing'} className="px-3 py-1.5 text-[12px] bg-[var(--bg)] border border-[var(--border-subtle)] rounded-[8px] hover:border-[var(--text-secondary)] transition-colors disabled:opacity-50 cursor-pointer text-[var(--text)]">
+          <button onClick={() => onTest(provider, baseUrl, apiKey, model, editModel)} disabled={testResult.status === 'testing'} className="px-3 py-1.5 text-[12px] bg-[var(--bg)] border border-[var(--border-subtle)] rounded-[8px] hover:border-[var(--text-secondary)] transition-colors disabled:opacity-50 cursor-pointer text-[var(--text)]">
             {testResult.status === 'testing' ? 'Testing...' : 'Test provider'}
           </button>
           <button
             onClick={handleSave}
-            disabled={!name.trim() || (!baseUrl.trim() && !apiKey && !model.trim())}
+            disabled={!name.trim() || (needsModel ? !model.trim() : !baseUrl.trim())}
+            title={needsModel && !model.trim() ? 'A generation model is required' : undefined}
             className="px-3 py-1.5 text-[12px] bg-[var(--accent-brown)] text-[var(--text-inverse)] rounded-[8px] hover:bg-[var(--accent-brown-hover)] transition-colors disabled:opacity-50 cursor-pointer"
           >
             {mode === 'add' ? 'Save Provider' : 'Save'}
@@ -513,6 +658,7 @@ function ImageEndpointDialog({
     </div>
   )
 }
+
 
 export function ImagesSettings({ settings, updateSettings, query }: { settings: AppSettings, updateSettings: (u: Partial<AppSettings>) => void, query: string }) {
   const [builtinPrompts, setBuiltinPrompts] = useState<Record<string, string | null> | null>(null)
@@ -559,13 +705,14 @@ export function ImagesSettings({ settings, updateSettings, query }: { settings: 
   const activeImageId = settings.active_image_endpoint ?? null
   const imageProviderLabel = (id: string) => IMAGE_PROVIDERS.find((p) => p.id === id)?.label ?? id
 
-  const handleProviderTest = async (provider: string, base_url: string, api_key: string, model: string) => {
+  const handleProviderTest = async (provider: string, base_url: string, api_key: string, model: string, edit_model: string) => {
     setProviderTest({ status: 'testing' })
     try {
       const res = await fetch(`${API_BASE}/api/settings/test-image-provider`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider, base_url, api_key, model }),
+        body: JSON.stringify({ provider, base_url, api_key, model, edit_model }),
+        signal: AbortSignal.timeout(30000),
       })
       if (!res.ok) {
         let detail = 'Test failed'
@@ -583,7 +730,7 @@ export function ImagesSettings({ settings, updateSettings, query }: { settings: 
     }
   }
 
-  const handleSaveImageEntry = (data: { id: string; provider: string; base_url: string; api_key: string; model: string }): boolean => {
+  const handleSaveImageEntry = (data: ImageEntryDraft): boolean => {
     const editingId = imageDialog?.mode === 'edit' ? imageDialog.id : null
     if (!data.id) {
       toast.error('Give the provider a name.')
@@ -595,7 +742,12 @@ export function ImagesSettings({ settings, updateSettings, query }: { settings: 
     }
     const next = {
       ...imageEntries,
-      [data.id]: { provider: data.provider, base_url: data.base_url, api_key: data.api_key, model: data.model },
+      [data.id]: {
+        provider: data.provider, base_url: data.base_url, api_key: data.api_key,
+        model: data.model, max_prompt_chars: data.max_prompt_chars,
+        edit_model: data.edit_model, edit_max_prompt_chars: data.edit_max_prompt_chars,
+        timeout_seconds: data.timeout_seconds,
+      },
     }
     if (editingId && editingId !== data.id) delete next[editingId]
     updateSettings({
@@ -684,7 +836,10 @@ export function ImagesSettings({ settings, updateSettings, query }: { settings: 
                   </span>
                 </div>
                 <div className="px-3 py-2.5 min-w-0">
-                  <span className="block text-[12px] text-[var(--text-secondary)] truncate" title={entry.model || '—'}>{entry.model || '—'}</span>
+                  <span className="block text-[12px] text-[var(--text-secondary)] truncate" title={entry.edit_model ? `Generation: ${entry.model || '—'}\nEdit: ${entry.edit_model}` : (entry.model || '—')}>{entry.model || '—'}</span>
+                  {entry.edit_model && (
+                    <span className="block text-[11px] text-[var(--text-muted)] truncate">edit: {entry.edit_model}</span>
+                  )}
                 </div>
                 <div className="px-2 py-2.5">
                   <div className="flex items-center justify-end gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>

@@ -21,6 +21,8 @@ class TestImageProviderRequest(BaseModel):
     base_url: Optional[str] = None
     api_key: Optional[str] = None
     model: Optional[str] = None
+    # Optional separate model for edits (Imagine again); empty = use `model`.
+    edit_model: Optional[str] = None
 
 @router.get("/")
 def get_settings():
@@ -128,6 +130,7 @@ def test_image_provider(req: TestImageProviderRequest):
         base_url = (req.base_url if req.base_url is not None else active_entry.get("base_url") or "").strip()
         api_key = req.api_key if req.api_key is not None else (active_entry.get("api_key") or "")
         model = (req.model if req.model is not None else active_entry.get("model") or "").strip()
+        edit_model = (req.edit_model if req.edit_model is not None else active_entry.get("edit_model") or "").strip()
 
         if provider in ("openai-compatible", "openai", "lmstudio", "local"):
             if not base_url:
@@ -173,9 +176,11 @@ def test_image_provider(req: TestImageProviderRequest):
 
             try:
                 GeminiProvider(api_key=api_key, model=model, base_url=base_url).check_model()
+                if edit_model and edit_model != model:
+                    GeminiProvider(api_key=api_key, model=edit_model, base_url=base_url).check_model()
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
-            return {"success": True, "provider": provider, "model": model}
+            return {"success": True, "provider": provider, "model": model, "edit_model": edit_model or None}
         if provider == "comfyui":
             from api.services.image_providers import (
                 validate_comfy_edit_image_map,

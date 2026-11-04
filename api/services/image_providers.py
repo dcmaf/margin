@@ -24,6 +24,12 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol
 
 
+def _host(url: str) -> str:
+    from urllib.parse import urlparse
+
+    return (urlparse(url or "").hostname or "").lower()
+
+
 @dataclass
 class GeneratedImage:
     data: bytes
@@ -119,6 +125,34 @@ class ImageProvider(Protocol):
         ...
 
 
+#: How long one generation may take (seconds), per provider, when the
+#: entry sets no `timeout_seconds`. Local servers (ComfyUI, LM Studio and
+#: other OpenAI-compatible hosts) can take minutes on consumer GPUs.
+DEFAULT_GENERATION_TIMEOUT_S = {"comfyui": 600, "openai-compatible": 300}
+#: Bounds for a configured `timeout_seconds`.
+MIN_GENERATION_TIMEOUT_S = 30
+MAX_GENERATION_TIMEOUT_S = 3600
+
+
+def generation_timeout(entry: Optional[Dict[str, Any]]) -> int:
+    """Seconds one generation may take for a provider entry: its
+    `timeout_seconds` (clamped to the bounds), else the provider default.
+    Only ComfyUI and OpenAI-compatible entries use it; hosted APIs keep
+    their own fixed timeouts."""
+    entry = entry if isinstance(entry, dict) else {}
+    name = str(entry.get("provider") or "openai-compatible").strip().lower()
+    if name in ("openai", "lmstudio", "local"):
+        name = "openai-compatible"
+    default = DEFAULT_GENERATION_TIMEOUT_S.get(name, 180)
+    try:
+        raw = int(entry.get("timeout_seconds") or 0)
+    except (TypeError, ValueError):
+        raw = 0
+    if raw <= 0:
+        return default
+    return max(MIN_GENERATION_TIMEOUT_S, min(MAX_GENERATION_TIMEOUT_S, raw))
+
+
 class OpenAICompatibleProvider:
     """OpenAI / LM Studio / vLLM style `/v1/images/*` API.
 
@@ -127,10 +161,14 @@ class OpenAICompatibleProvider:
     output — no size field in v1 by design.
     """
 
-    def __init__(self, base_url: str, api_key: str, model: str):
+    def __init__(self, base_url: str, api_key: str, model: str,
+                 timeout_s: float = DEFAULT_GENERATION_TIMEOUT_S["openai-compatible"]):
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
         self.model = (model or "").strip()
+        # Read timeout for the generation request: a local server sends
+        # nothing until the image is done.
+        self.timeout_s = timeout_s
 
     def _headers(self, content_json: bool = True) -> Dict[str, str]:
         h: Dict[str, str] = {}
@@ -163,6 +201,52 @@ class OpenAICompatibleProvider:
                 )
         raise ValueError("Image provider returned neither b64_json nor url")
 
+    def _is_venice(self) -> bool:
+        return _host(self.base_url) == "api.venice.ai"
+
+    def _moderation_off(self) -> Dict[str, str]:
+        """Content filtering off where the API has a documented switch.
+        Venice's OpenAI-compatible routes take `moderation: "low"`
+        (unblurred adult content); OpenAI accepts it only on gpt-image
+        models. Other servers get nothing extra — strict ones would
+        reject an unknown field."""
+        if self._is_venice() or (_host(self.base_url) == "api.openai.com"
+                                 and self.model.startswith("gpt-image")):
+            return {"moderation": "low"}
+        return {}
+
+    def _post_venice_edit(self, prompt: str, reference_bytes: bytes):
+        """Venice has no `/v1/images/edits`; it edits at `/v1/image/edit`
+        (JSON with a base64 image, binary image response). safe_mode
+        defaults to true there, which blurs adult content."""
+        import requests
+
+        return requests.post(
+            f"{self.base_url}/v1/image/edit", headers=self._headers(), json={
+                "model": self.model,
+                "prompt": prompt,
+                "image": base64.b64encode(reference_bytes).decode("ascii"),
+                "safe_mode": False,
+            }, timeout=(10, self.timeout_s))
+
+    def _post_edit(self, prompt: str, reference_bytes: bytes):
+        """POST an edit: OpenAI-style `/v1/images/edits` (multipart), or
+        Venice's own route. An unknown server that 404s the OpenAI route is
+        tried on the Venice-style one too."""
+        import requests
+
+        if self._is_venice():
+            return self._post_venice_edit(prompt, reference_bytes)
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        files = {"image": ("reference.png", io.BytesIO(reference_bytes), "image/png")}
+        form = {"model": self.model, "prompt": prompt, "n": "1", "size": "1024x1024",
+                **self._moderation_off()}
+        resp = requests.post(f"{self.base_url}/v1/images/edits", headers=headers,
+                             files=files, data=form, timeout=(10, self.timeout_s))
+        if resp.status_code != 404:
+            return resp
+        return self._post_venice_edit(prompt, reference_bytes)
+
     def generate(self, prompt: str,
                  reference_bytes: Optional[bytes] = None) -> GeneratedImage:
         import requests
@@ -175,11 +259,7 @@ class OpenAICompatibleProvider:
             raise ValueError("Prompt is required")
         try:
             if reference_bytes:
-                url = f"{self.base_url}/v1/images/edits"
-                files = {"image": ("reference.png", io.BytesIO(reference_bytes), "image/png")}
-                form = {"model": self.model, "prompt": prompt, "n": "1", "size": "1024x1024"}
-                headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-                resp = requests.post(url, headers=headers, files=files, data=form, timeout=120)
+                resp = self._post_edit(prompt, reference_bytes)
             else:
                 url = f"{self.base_url}/v1/images/generations"
                 resp = requests.post(url, headers=self._headers(), json={
@@ -188,7 +268,12 @@ class OpenAICompatibleProvider:
                     "n": 1,
                     "size": "1024x1024",
                     "response_format": "b64_json",
-                }, timeout=120)
+                    **self._moderation_off(),
+                }, timeout=(10, self.timeout_s))
+        except requests.Timeout:
+            raise ValueError(
+                f"Image provider timed out after {int(self.timeout_s)} s — raise the "
+                "provider's timeout in Settings → Imagine if your server needs longer.")
         except Exception as e:
             raise ValueError(f"Image provider request failed: {e}")
         if resp.status_code in (401, 403):
@@ -204,7 +289,11 @@ class OpenAICompatibleProvider:
             raise ValueError(f"Image provider error ({resp.status_code}): {msg}")
         try:
             payload = resp.json()
-        except Exception as e:
+        except ValueError as e:
+            # Venice's /v1/image/edit answers with the image itself.
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype.startswith("image/") and resp.content:
+                return GeneratedImage(data=resp.content, mime_type=ctype)
             raise ValueError(f"Image provider returned invalid JSON: {e}")
         return self._decode_image_payload(payload)
 
@@ -269,7 +358,9 @@ class FalProvider:
         if not (prompt or "").strip():
             raise ValueError("Prompt is required")
         headers = {"Authorization": f"Key {self.api_key}", "Content-Type": "application/json"}
-        payload: Dict[str, Any] = {"prompt": prompt}
+        # Safety checker off (fal's documented switch; fal only honours it
+        # for accounts authorised to disable it, otherwise it still checks).
+        payload: Dict[str, Any] = {"prompt": prompt, "enable_safety_checker": False}
         if reference_bytes:
             b64 = base64.b64encode(reference_bytes).decode("ascii")
             payload["image_url"] = f"data:image/png;base64,{b64}"
@@ -332,6 +423,14 @@ class FalProvider:
             raise ValueError(f"Could not download FAL image: {e}")
 
 
+# The Interactions API's adjustable content filters, all at their lowest
+# threshold ("off"). Google's own non-adjustable protections still apply.
+GEMINI_SAFETY_OFF = [
+    {"type": category, "threshold": "off"}
+    for category in ("sexually_explicit", "harassment", "hate_speech", "dangerous_content")
+]
+
+
 class GeminiProvider:
     """Google Gemini image models (Nano Banana family) via the Interactions
     API. Google's OpenAI-compat layer exposes no images route (verified:
@@ -378,7 +477,8 @@ class GeminiProvider:
                 f"{self.api_root}/interactions",
                 headers={"x-goog-api-key": self.api_key,
                          "Content-Type": "application/json"},
-                json={"model": self.model, "input": inputs},
+                json={"model": self.model, "input": inputs,
+                      "safety_settings": GEMINI_SAFETY_OFF},
                 timeout=180,
             )
         except Exception as e:
@@ -505,10 +605,13 @@ class ComfyUIProvider:
     """
 
     def __init__(self, base_url: str, text: Optional[ComfyUIBundle] = None,
-                 edit: Optional[ComfyUIBundle] = None):
+                 edit: Optional[ComfyUIBundle] = None,
+                 timeout_s: float = DEFAULT_GENERATION_TIMEOUT_S["comfyui"]):
         self.base_url = (base_url or "").rstrip("/")
         self.text = text
         self.edit = edit
+        # How long to wait for the queued run to finish (queue + render).
+        self.timeout_s = timeout_s
 
     def _describe_node(self, workflow: Dict[str, Any], node_id: Any) -> str:
         """Identify a failing node from the saved workflow for error messages."""
@@ -657,9 +760,9 @@ class ComfyUIProvider:
         """Poll /history until completion; return the output map."""
         import requests
 
-        deadline = time.time() + 180
+        deadline = time.monotonic() + self.timeout_s
         try:
-            while time.time() < deadline:
+            while time.monotonic() < deadline:
                 hist = requests.get(f"{self.base_url}/history/{prompt_id}", timeout=30)
                 if not hist.ok:
                     raise ValueError(
@@ -679,7 +782,10 @@ class ComfyUIProvider:
             raise
         except Exception as e:
             raise ValueError(f"ComfyUI poll failed: {e}")
-        raise ValueError("ComfyUI generation timed out")
+        raise ValueError(
+            f"ComfyUI generation timed out after {int(self.timeout_s)} s — it may still "
+            "finish in ComfyUI. Raise the provider's timeout in Settings → Imagine "
+            "if your workflow needs longer.")
 
     def _download_first(self, outputs: Dict[str, Any]) -> GeneratedImage:
         """Download the first output image (v1 simplification)."""
@@ -1053,30 +1159,46 @@ def _entry_get(entry: Dict[str, Any], key: str) -> str:
     return str(entry.get(key) or "").strip()
 
 
-def get_image_provider(settings: Dict[str, Any]) -> ImageProvider:
+def entry_model(entry: Dict[str, Any], for_edit: bool = False) -> str:
+    """The model an entry runs: `edit_model` for edits when set, otherwise
+    the (required) generation `model`. Some hosted models only generate or
+    only edit, so an entry may pair two."""
+    if for_edit:
+        edit = _entry_get(entry, "edit_model")
+        if edit:
+            return edit
+    return _entry_get(entry, "model")
+
+
+def get_image_provider(settings: Dict[str, Any], for_edit: bool = False) -> ImageProvider:
+    """Provider for the active entry. `for_edit` selects the entry's edit
+    model (falling back to its generation model); ComfyUI picks its
+    workflow per request instead."""
     entry = _active_image_entry(settings)
     name = _entry_get(entry, "provider") or "openai-compatible"
     name = name.lower()
+    model = entry_model(entry, for_edit)
     if name in ("openai-compatible", "openai", "lmstudio", "local"):
         return OpenAICompatibleProvider(
             base_url=_entry_get(entry, "base_url"),
             api_key=_entry_get(entry, "api_key"),
-            model=_entry_get(entry, "model"),
+            model=model,
+            timeout_s=generation_timeout(entry),
         )
     if name == "stability":
         return StabilityProvider(
             api_key=_entry_get(entry, "api_key"),
-            model=_entry_get(entry, "model"),
+            model=model,
         )
     if name == "fal":
         return FalProvider(
             api_key=_entry_get(entry, "api_key"),
-            model=_entry_get(entry, "model"),
+            model=model,
         )
     if name == "gemini":
         return GeminiProvider(
             api_key=_entry_get(entry, "api_key"),
-            model=_entry_get(entry, "model"),
+            model=model,
             base_url=_entry_get(entry, "base_url"),
         )
     if name == "comfyui":
@@ -1090,6 +1212,7 @@ def get_image_provider(settings: Dict[str, Any]) -> ImageProvider:
             base_url=_entry_get(entry, "base_url"),
             text=text,
             edit=edit,
+            timeout_s=generation_timeout(entry),
         )
     raise ValueError(
         f"Unknown image provider: {name!r} (expected one of: {', '.join(SELECTABLE_PROVIDERS)})"

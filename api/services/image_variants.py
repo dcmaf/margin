@@ -1,0 +1,257 @@
+"""Variant groups: which generated images replaced each other in one spot.
+
+The manuscript only stores an image's current path, and the image history
+is capped (and records no link for Re-imagine), so the lineage lives in its
+own file beside the assets: ``assets/generated/variants.json``. It is never
+trimmed. A group is found by any member's path, so nothing extra is written
+into the Markdown and copy/paste/undo keep working.
+
+    {"version": 1,
+     "groups": {"g_<hex>": {"variants": [
+         {"path": "assets/generated/a.png", "kind": "generate", "prompt": "…",
+          "style": null, "provider": "local_comfyui", "model": null,
+          "parent": null, "created": "…"}, …]}}}
+
+Order is creation order — what the editor's stepper walks. `parent` keeps
+the image each variant came from for any future branching view.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+FILE_NAME = "variants.json"
+
+#: Kinds of variant: first text-to-image run, an edit of another image
+#: (Imagine again), a fresh generation that replaced one (Re-imagine), or
+#: an image whose origin is unknown (uploaded, or history pruned).
+KINDS = ("generate", "edit", "reimagine", "original")
+
+_META_KEYS = ("prompt", "style", "provider", "model", "seed")
+
+# One lock per process is enough: the API is the only writer.
+_LOCK = threading.Lock()
+
+
+#: File types a variant can be. Anything else (variants.json itself, temp
+#: files) is never recorded as a variant and never deleted as one.
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+#: The only folder whose files a variant removal may delete.
+GENERATED_PREFIX = "assets/generated/"
+
+
+def normalize_path(path: Optional[str]) -> str:
+    return (path or "").replace("\\", "/").strip()
+
+
+def is_image_path(path: Optional[str]) -> bool:
+    """True for a workspace-relative `assets/...` path with an image
+    extension and no traversal or hidden parts. Says nothing about whether
+    the file exists."""
+    p = normalize_path(path)
+    if not p.startswith("assets/") or not p.lower().endswith(IMAGE_EXTENSIONS):
+        return False
+    return not any(part in ("", "..") or part.startswith(".") for part in p.split("/"))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class VariantStore:
+    def __init__(self, file_path: Path):
+        self.file_path = Path(file_path)
+
+    # ── persistence ────────────────────────────────────────────────────
+
+    def _load(self) -> Dict[str, Any]:
+        try:
+            with open(self.file_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return {"version": 1, "groups": {}}
+        except (OSError, ValueError) as e:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+            # A corrupt file must never be silently overwritten — keep it
+            # aside so the lineage can be recovered by hand.
+            backup = self.file_path.with_suffix(f".corrupt-{uuid.uuid4().hex[:8]}.json")
+            try:
+                os.replace(self.file_path, backup)
+                print(f"variants.json was unreadable ({e}); moved to {backup.name}")
+            except OSError as move_err:
+                # Can't set it aside: refuse to continue rather than let the
+                # next save overwrite the only copy.
+                raise RuntimeError("variants.json is unreadable and could not be backed up") from move_err
+            return {"version": 1, "groups": {}}
+        if not isinstance(data, dict) or not isinstance(data.get("groups"), dict):
+            return {"version": 1, "groups": {}}
+        return data
+
+    def _save(self, data: Dict[str, Any]) -> None:
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.file_path.with_name(f".{self.file_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, self.file_path)
+
+    @staticmethod
+    def _find(data: Dict[str, Any], path: str) -> Optional[str]:
+        for gid, group in data["groups"].items():
+            for v in group.get("variants") or []:
+                if v.get("path") == path:
+                    return gid
+        return None
+
+    # ── backfill from the image history ────────────────────────────────
+
+    @staticmethod
+    def _variant_from_log(entry: Dict[str, Any], kind: Optional[str] = None) -> Dict[str, Any]:
+        ref = normalize_path(entry.get("reference_path")) or None
+        v = {
+            "path": normalize_path(entry.get("path")),
+            "kind": kind or ("edit" if ref else "generate"),
+            "parent": ref,
+            "created": entry.get("timestamp") or _now(),
+        }
+        for k in _META_KEYS:
+            if entry.get(k) is not None:
+                v[k] = entry.get(k)
+        return v
+
+    def _backfill(self, data: Dict[str, Any], path: str, logs: Iterable[Dict[str, Any]]) -> Optional[str]:
+        """Build a group from surviving history: every logged run linked to
+        `path` through "edited from" references. Re-imagine replacements
+        made before groups existed recorded no link and can't be found."""
+        by_path: Dict[str, Dict[str, Any]] = {}
+        neighbours: Dict[str, set] = {}
+        for e in logs:
+            if not isinstance(e, dict):
+                continue
+            p = normalize_path(e.get("path"))
+            if not p:
+                continue
+            by_path[p] = e
+            ref = normalize_path(e.get("reference_path"))
+            if ref:
+                neighbours.setdefault(p, set()).add(ref)
+                neighbours.setdefault(ref, set()).add(p)
+        if path not in neighbours:
+            return None
+        seen, stack = set(), [path]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(neighbours.get(cur, ()))
+        # Members already grouped elsewhere stay where they are.
+        members = [p for p in seen if self._find(data, p) is None]
+        if len(members) < 2:
+            return None
+        variants = []
+        for p in members:
+            if p in by_path:
+                variants.append(self._variant_from_log(by_path[p]))
+            else:
+                variants.append({"path": p, "kind": "original", "parent": None, "created": ""})
+        variants.sort(key=lambda v: v.get("created") or "")
+        gid = f"g_{uuid.uuid4().hex}"
+        data["groups"][gid] = {"variants": variants}
+        return gid
+
+    # ── public API ─────────────────────────────────────────────────────
+
+    def group_for(self, path: str, logs: Iterable[Dict[str, Any]] = ()) -> Optional[Dict[str, Any]]:
+        """The group containing `path` (rebuilt from history on first
+        lookup), as {"id", "variants", "index"}; None when it has none."""
+        path = normalize_path(path)
+        if not path:
+            return None
+        with _LOCK:
+            data = self._load()
+            gid = self._find(data, path)
+            if gid is None:
+                gid = self._backfill(data, path, logs)
+                if gid is None:
+                    return None
+                self._save(data)
+            return self._view(data, gid, path)
+
+    def record(self, replaces: str, new_path: str, *, reference_path: Optional[str],
+               meta: Dict[str, Any], logs: Iterable[Dict[str, Any]] = ()) -> Dict[str, Any]:
+        """Add `new_path` to the group of the image it replaces, starting a
+        group (old image first) when there is none."""
+        replaces = normalize_path(replaces)
+        new_path = normalize_path(new_path)
+        if not is_image_path(replaces) or not is_image_path(new_path):
+            raise ValueError("Variants must be image files under assets/")
+        ref = normalize_path(reference_path) or None
+        with _LOCK:
+            data = self._load()
+            gid = self._find(data, replaces)
+            if gid is None:
+                gid = self._backfill(data, replaces, logs)
+            if gid is None:
+                first = None
+                for e in logs:
+                    if isinstance(e, dict) and normalize_path(e.get("path")) == replaces:
+                        first = self._variant_from_log(e)
+                if first is None:
+                    first = {"path": replaces, "kind": "original", "parent": None, "created": _now()}
+                gid = f"g_{uuid.uuid4().hex}"
+                data["groups"][gid] = {"variants": [first]}
+            variant = {
+                "path": new_path,
+                "kind": "edit" if ref else "reimagine",
+                "parent": ref or replaces,
+                "created": _now(),
+            }
+            for k in _META_KEYS:
+                if meta.get(k) is not None:
+                    variant[k] = meta[k]
+            group = data["groups"][gid]
+            group["variants"] = [v for v in group["variants"] if v.get("path") != new_path] + [variant]
+            self._save(data)
+            return self._view(data, gid, new_path)
+
+    def remove(self, paths: Iterable[str]) -> List[str]:
+        """Take paths out of their groups (groups left with one member are
+        dissolved). Returns the paths actually removed."""
+        wanted = {normalize_path(p) for p in paths if normalize_path(p)}
+        removed: List[str] = []
+        with _LOCK:
+            data = self._load()
+            for gid in list(data["groups"].keys()):
+                group = data["groups"][gid]
+                kept = []
+                for v in group.get("variants") or []:
+                    if v.get("path") in wanted:
+                        removed.append(v["path"])
+                    else:
+                        kept.append(v)
+                if len(kept) < 2:
+                    del data["groups"][gid]
+                else:
+                    group["variants"] = kept
+            if removed:
+                self._save(data)
+        return removed
+
+    def members(self, path: str) -> List[str]:
+        path = normalize_path(path)
+        with _LOCK:
+            data = self._load()
+            gid = self._find(data, path)
+            if gid is None:
+                return []
+            return [v["path"] for v in data["groups"][gid]["variants"]]
+
+    def _view(self, data: Dict[str, Any], gid: str, current: str) -> Dict[str, Any]:
+        variants = [dict(v) for v in data["groups"][gid]["variants"]]
+        index = next((i for i, v in enumerate(variants) if v.get("path") == current), -1)
+        return {"id": gid, "variants": variants, "index": index}

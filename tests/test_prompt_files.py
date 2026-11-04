@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from api.main import app
 from api.routers import assist
 from api.services import prompt_files
-from api.services.assist_helpers import _load_simple_prompt
+from api.services.assist_helpers import load_simple_prompt
 
 REPO_PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 
@@ -35,7 +35,7 @@ def test_override_is_used_for_list_read_and_load(prompts):
     client = TestClient(app)
     assert client.get("/api/assist/prompts").json() == [{"name": "simple-chat.md", "path": "simple-chat.md"}]
     assert client.get("/api/assist/prompts/simple-chat.md").json() == {"content": "line one\nline two\n"}
-    assert _load_simple_prompt("simple-chat.md") == "line one\nline two"
+    assert load_simple_prompt("simple-chat.md") == "line one\nline two"
 
 
 def test_save_writes_lf_line_endings(prompts):

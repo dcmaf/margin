@@ -36,6 +36,15 @@ export interface AppSettings {
     base_url: string
     api_key: string
     model: string
+    /** Hard prompt length (characters) for this provider; empty = known default or none. */
+    max_prompt_chars?: number | null
+    /** Separate model for edits (Imagine again); empty = edits use `model`. */
+    edit_model?: string
+    /** Prompt limit for `edit_model`; ignored when no edit model is set. */
+    edit_max_prompt_chars?: number | null
+    /** Seconds one generation may take (ComfyUI and OpenAI-compatible
+     *  only); empty = the provider default. */
+    timeout_seconds?: number | null
   }>
   active_image_endpoint: string | null
   image_default_style?: string | null

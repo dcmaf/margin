@@ -46,7 +46,7 @@ export function ContextSettings({
 
   return (
     <div className="flex flex-col gap-6">
-      <FilterSection query={query} keywords="agent prompt prompts writer planner chat harness">
+      <FilterSection query={query} keywords="agent prompt prompts writer planner chat harness image imagine">
         <section>
           <SectionLabel description="Edit the instructions each agent runs on. Changes apply to the next request.">Agent prompts</SectionLabel>
           <SectionCard className="p-4">
@@ -249,6 +249,8 @@ const PROMPT_ENTRIES = [
   { id: 'writer', file: 'simple-writer.md', label: 'Writer', description: 'Writes the replacement text for panel edits and inline Rewrite — endpoint path only.' },
   { id: 'planner', file: 'simple-planner.md', label: 'Planner', description: 'Picks context files and refines the instruction for the Writer — endpoint path only.' },
   { id: 'chat', file: 'simple-chat.md', label: 'Chat', description: 'Converses and answers — makes no edits, for endpoints and harnesses.' },
+  { id: 'image-prompt', file: 'image-prompt.md', label: 'Image Prompt', description: 'Drafts the Imagine prompt from the scene before the insertion point, the characters and other reference files it mentions, and the selected look — runs on the active endpoint.' },
+  { id: 'image-context', file: 'image-context.md', label: 'Image Context', description: 'Picks which reference files (characters or any other project folder) describe what is visible in the scene, before the Image Prompt runs. Files named in the scene are always included.' },
   { id: 'harness-edit', file: 'harness-edit.md', label: 'Harness Edit', description: 'Standing instructions for agent harnesses in Edit mode (OpenCode, Claude Code, Codex, Antigravity) — including the rule that changes land in files, not in the reply.' },
 ]
 

@@ -57,7 +57,7 @@ def extract_anchor_context(
     return paragraph_before, target_paragraph, paragraph_after, target_idx, replace
 
 
-def _load_simple_prompt(filename: str) -> str:
+def load_simple_prompt(filename: str) -> str:
     try:
         return prompt_files.read_prompt(filename).strip()
     except (OSError, ValueError) as e:

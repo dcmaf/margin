@@ -225,6 +225,63 @@ class TestGenerateEndpoint(unittest.TestCase):
         self.assertNotIn("markdown", body)
 
 
+class TestGenerationTimeouts(unittest.TestCase):
+    """Local providers (ComfyUI, OpenAI-compatible servers) can take minutes."""
+
+    def test_defaults_and_aliases(self):
+        self.assertEqual(ip.generation_timeout({"provider": "comfyui"}), 600)
+        self.assertEqual(ip.generation_timeout({"provider": "lmstudio"}), 300)
+        self.assertEqual(ip.generation_timeout({}), 300)  # openai-compatible default
+
+    def test_configured_value_is_clamped(self):
+        self.assertEqual(ip.generation_timeout({"provider": "comfyui", "timeout_seconds": 1200}), 1200)
+        self.assertEqual(ip.generation_timeout({"provider": "comfyui", "timeout_seconds": 5}),
+                         ip.MIN_GENERATION_TIMEOUT_S)
+        self.assertEqual(ip.generation_timeout({"provider": "comfyui", "timeout_seconds": 99999}),
+                         ip.MAX_GENERATION_TIMEOUT_S)
+        for empty in (None, "", "abc", 0, -3):
+            self.assertEqual(ip.generation_timeout({"provider": "comfyui", "timeout_seconds": empty}), 600)
+
+    def test_factory_passes_entry_timeout(self):
+        settings = _text_settings()
+        entry = settings["image_endpoints"][settings["active_image_endpoint"]]
+        entry["timeout_seconds"] = 900
+        self.assertEqual(ip.get_image_provider(settings).timeout_s, 900)
+        oa = ip.get_image_provider(_entry("openai-compatible", base_url="http://x", model="m"))
+        self.assertEqual(oa.timeout_s, 300)
+
+    def test_comfy_poll_honours_timeout(self):
+        bundle = ip.ComfyUIBundle(workflow=dict(COMFY_WF), prompt_map=dict(PROMPT_MAP))
+        p = ip.ComfyUIProvider(base_url="http://127.0.0.1:8188", text=bundle, timeout_s=0)
+        with patch("requests.post", return_value=_Resp({"prompt_id": "pid-1", "node_errors": {}})),                 patch("requests.get", side_effect=AssertionError("deadline already passed")):
+            with self.assertRaisesRegex(ValueError, "timed out after 0 s"):
+                p.generate("x")
+
+    def test_openai_compatible_uses_read_timeout(self):
+        import requests
+
+        p = ip.OpenAICompatibleProvider(base_url="http://127.0.0.1:1234", api_key="", model="m", timeout_s=420)
+        seen = {}
+
+        def slow_post(url, **kw):
+            seen["timeout"] = kw["timeout"]
+            raise requests.ReadTimeout("slow")
+
+        with patch("requests.post", side_effect=slow_post):
+            with self.assertRaisesRegex(ValueError, "timed out after 420 s"):
+                p.generate("x")
+        self.assertEqual(seen["timeout"], (10, 420))
+
+    def test_timeout_is_504_at_endpoint(self):
+        class SlowProvider(FakeProvider):
+            def generate(self, prompt, reference_bytes=None):
+                raise ValueError("ComfyUI generation timed out after 600 s — it may still finish in ComfyUI.")
+
+        r = _patched_post(_client(), _storage(), {"prompt": "a cabin"}, provider=SlowProvider())
+        self.assertEqual(r.status_code, 504, r.text)
+        self.assertIn("timed out after 600 s", r.json()["detail"])
+
+
 class TestImageEndpointMigration(unittest.TestCase):
     def test_configured_singleton_becomes_entry(self):
         data = {
@@ -320,6 +377,74 @@ class TestProviders(unittest.TestCase):
             {"data": [{"b64_json": base64.b64encode(PNG).decode()}]})
         self.assertEqual(img.data, PNG)
 
+    def _capture(self, responder):
+        calls = []
+
+        def fake_post(url, **kw):
+            calls.append((url, kw))
+            return responder(url)
+        return calls, patch("requests.post", side_effect=fake_post)
+
+    def test_venice_edit_uses_its_own_route_unblurred(self):
+        # Venice has no /v1/images/edits; it edits at /v1/image/edit (JSON,
+        # base64 image) and answers with the image bytes, not JSON.
+        p = ip.OpenAICompatibleProvider(base_url="https://api.venice.ai/api",
+                                        api_key="k", model="qwen-image-2-1-turbo-edit")
+        calls, patcher = self._capture(lambda url: _Resp(content=PNG, content_type="image/png"))
+        with patcher:
+            img = p.generate("make it night", reference_bytes=PNG)
+        self.assertEqual((img.data, img.mime_type), (PNG, "image/png"))
+        self.assertEqual([u for u, _ in calls], ["https://api.venice.ai/api/v1/image/edit"])
+        body = calls[0][1]["json"]
+        self.assertEqual(body["model"], "qwen-image-2-1-turbo-edit")
+        self.assertEqual(body["prompt"], "make it night")
+        self.assertEqual(base64.b64decode(body["image"]), PNG)
+        self.assertIs(body["safe_mode"], False)
+
+    def test_venice_generation_sets_moderation_low(self):
+        p = ip.OpenAICompatibleProvider(base_url="https://api.venice.ai/api",
+                                        api_key="k", model="lustify-v8")
+        ok = {"data": [{"b64_json": base64.b64encode(PNG).decode()}]}
+        calls, patcher = self._capture(lambda url: _Resp(ok, content_type="application/json"))
+        with patcher:
+            p.generate("x")
+        self.assertEqual(calls[0][1]["json"]["moderation"], "low")
+
+    def test_openai_gpt_image_sets_moderation_low_others_do_not(self):
+        ok = {"data": [{"b64_json": base64.b64encode(PNG).decode()}]}
+        cases = [("https://api.openai.com", "gpt-image-1", "low"),
+                 ("https://api.openai.com", "dall-e-3", None),
+                 ("http://127.0.0.1:1234", "gpt-image-1", None)]
+        for base, model, expected in cases:
+            p = ip.OpenAICompatibleProvider(base_url=base, api_key="k", model=model)
+            calls, patcher = self._capture(lambda url: _Resp(ok, content_type="application/json"))
+            with patcher:
+                p.generate("x")
+            self.assertEqual(calls[0][1]["json"].get("moderation"), expected, (base, model))
+
+    def test_unknown_server_edit_404_tries_venice_style_route(self):
+        p = ip.OpenAICompatibleProvider(base_url="http://x", api_key="", model="m")
+
+        def respond(url):
+            if url.endswith("/v1/images/edits"):
+                return _Resp({"error": "Not found"}, ok=False, status=404,
+                             content_type="application/json")
+            return _Resp(content=PNG, content_type="image/png")
+        calls, patcher = self._capture(respond)
+        with patcher:
+            img = p.generate("x", reference_bytes=PNG)
+        self.assertEqual(img.data, PNG)
+        self.assertEqual([u for u, _ in calls], ["http://x/v1/images/edits", "http://x/v1/image/edit"])
+        self.assertNotIn("moderation", calls[0][1]["data"])
+
+    def test_openai_edit_without_any_edit_route_reports_not_found(self):
+        p = ip.OpenAICompatibleProvider(base_url="http://x", api_key="", model="m")
+        nf = _Resp({"error": "Not found"}, ok=False, status=404,
+                   content_type="application/json")
+        with patch("requests.post", return_value=nf):
+            with self.assertRaisesRegex(ValueError, "not found"):
+                p.generate("x", reference_bytes=PNG)
+
     def test_openai_rejects_empty_data(self):
         p = ip.OpenAICompatibleProvider(base_url="http://x", api_key="", model="m")
         with self.assertRaises(ValueError):
@@ -392,9 +517,27 @@ class TestGeminiProvider(unittest.TestCase):
         self.assertEqual(body["model"], "gemini-3.1-flash-lite-image")
         self.assertEqual(body["input"],
                          [{"type": "text", "text": "a cabin"}])
+        # Adjustable content filters all off.
+        self.assertEqual({s["type"]: s["threshold"] for s in body["safety_settings"]},
+                         {"sexually_explicit": "off", "harassment": "off",
+                          "hate_speech": "off", "dangerous_content": "off"})
         self.assertEqual(img.data, PNG)
         self.assertEqual(img.mime_type, "image/png")
         self.assertIsNone(img.seed)
+
+    def test_fal_disables_safety_checker(self):
+        p = ip.FalProvider(api_key="k", model="fal-ai/flux/dev")
+        seen = {}
+
+        def fake_post(url, **kw):
+            seen.update(kw)
+            return _Resp({"detail": "stop here"}, ok=False, status=500,
+                         content_type="application/json")
+
+        with patch("requests.post", side_effect=fake_post):
+            with self.assertRaises(ValueError):
+                p.generate("a cabin")
+        self.assertIs(seen["json"]["enable_safety_checker"], False)
 
     def test_reference_appended_as_image_input(self):
         p = self._provider()
@@ -1087,3 +1230,145 @@ class TestImageLogs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSeparateEditModel(unittest.TestCase):
+    """Entries may pair a generation model with an optional edit model,
+    each with its own prompt limit; edits fall back to the generation model."""
+
+    def _store(self):
+        # Settings live in the user's config dir; never write the real file.
+        # (update_settings also reloads the linked workspace from it, so the
+        # real path would point this storage at the user's manuscript.)
+        svc = _storage()
+        svc.settings_path = Path(tempfile.mkdtemp()) / "settings.json"
+        return svc
+
+    def _settings(self, **entry):
+        base = {"provider": "openai-compatible", "base_url": "http://x", "api_key": "k", "model": "gen-m"}
+        return {"image_endpoints": {"t": {**base, **entry}}, "active_image_endpoint": "t"}
+
+    def test_provider_model_per_request_kind(self):
+        s = self._settings(edit_model="edit-m")
+        self.assertEqual(ip.get_image_provider(s).model, "gen-m")
+        self.assertEqual(ip.get_image_provider(s, for_edit=True).model, "edit-m")
+
+    def test_edit_falls_back_to_generation_model(self):
+        for s in (self._settings(), self._settings(edit_model="  ")):
+            self.assertEqual(ip.get_image_provider(s, for_edit=True).model, "gen-m")
+
+    def test_other_providers_use_edit_model(self):
+        for provider, cls in (("gemini", ip.GeminiProvider), ("fal", ip.FalProvider),
+                              ("stability", ip.StabilityProvider)):
+            s = self._settings(provider=provider, edit_model="edit-m")
+            p = ip.get_image_provider(s, for_edit=True)
+            self.assertIsInstance(p, cls)
+            self.assertEqual(p.model, "edit-m")
+
+    def test_limits_per_model(self):
+        from api.services import image_prompt as ipr
+
+        e = {"provider": "openai-compatible", "model": "dall-e-3", "max_prompt_chars": None,
+             "edit_model": "dall-e-2", "edit_max_prompt_chars": None}
+        self.assertEqual(ipr.prompt_char_limit(e), 4000)
+        self.assertEqual(ipr.prompt_char_limit(e, for_edit=True), 1000)
+        e["edit_max_prompt_chars"] = 500
+        self.assertEqual(ipr.prompt_char_limit(e, for_edit=True), 500)
+        # No edit model: edits use the generation model's limit, and a
+        # leftover edit limit is ignored.
+        e2 = {"provider": "openai-compatible", "model": "x", "max_prompt_chars": 700,
+              "edit_model": "", "edit_max_prompt_chars": 50}
+        self.assertEqual(ipr.prompt_char_limit(e2, for_edit=True), 700)
+
+    def _post(self, svc, payload, provider):
+        import api.routers.images as images_router
+
+        calls = []
+
+        def fake_get(settings, for_edit=False):
+            calls.append(for_edit)
+            return provider
+
+        with patch.object(images_router, "storage", svc), \
+                patch.object(images_router, "get_image_provider", side_effect=fake_get):
+            return _client().post("/api/images/generate", json=payload), calls
+
+    def test_generate_routes_edits_to_edit_model_and_logs_it(self):
+        svc = self._store()
+        svc.update_settings(self._settings(edit_model="edit-m"))
+        ref = svc.save_generated_bytes(PNG)["path"]
+        r, calls = self._post(svc, {"prompt": "make it night", "reference_path": ref}, FakeProvider())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(calls, [True])
+        self.assertEqual(svc.get_image_logs()[-1]["model"], "edit-m")
+        r, calls = self._post(svc, {"prompt": "a cabin"}, FakeProvider())
+        self.assertEqual(calls, [False])
+        self.assertEqual(svc.get_image_logs()[-1]["model"], "gen-m")
+
+    def test_generate_enforces_the_matching_limit(self):
+        svc = self._store()
+        svc.update_settings(self._settings(max_prompt_chars=1000, edit_model="edit-m",
+                                           edit_max_prompt_chars=20))
+        ref = svc.save_generated_bytes(PNG)["path"]
+        long_prompt = "a lighthouse on a cliff at dusk"
+        r, calls = self._post(svc, {"prompt": long_prompt}, FakeProvider())
+        self.assertEqual(r.status_code, 200, r.text)
+        r, calls = self._post(svc, {"prompt": long_prompt, "reference_path": ref}, FakeProvider())
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("edit model accepts 20", r.json()["detail"])
+        self.assertEqual(calls, [])
+
+
+class TestProviderOverride(unittest.TestCase):
+    """The Imagine dialog may pick a provider per request; the saved
+    default is never changed."""
+
+    def _store(self):
+        svc = _storage()
+        svc.settings_path = Path(tempfile.mkdtemp()) / "settings.json"
+        svc.update_settings({
+            "image_endpoints": {
+                "a": {"provider": "openai-compatible", "base_url": "http://a", "api_key": "k", "model": "model-a"},
+                "b": {"provider": "openai-compatible", "base_url": "http://b", "api_key": "k", "model": "model-b",
+                      "max_prompt_chars": 10},
+            },
+            "active_image_endpoint": "a",
+        })
+        return svc
+
+    def _post(self, svc, payload):
+        import api.routers.images as images_router
+
+        seen = []
+
+        def fake_get(settings, for_edit=False):
+            seen.append(ip.get_image_provider(settings, for_edit).model)
+            return FakeProvider()
+
+        with patch.object(images_router, "storage", svc), \
+                patch.object(images_router, "get_image_provider", side_effect=fake_get):
+            return _client().post("/api/images/generate", json=payload), seen
+
+    def test_override_uses_picked_entry_and_keeps_default(self):
+        svc = self._store()
+        r, seen = self._post(svc, {"prompt": "a cabin", "endpoint_id": "b"})
+        # "a cabin" is 7 chars, within b's 10-char limit.
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(seen, ["model-b"])
+        self.assertEqual(svc.get_image_logs()[-1]["provider"], "b")
+        self.assertEqual(svc.get_settings()["active_image_endpoint"], "a")
+
+    def test_override_applies_its_limit(self):
+        svc = self._store()
+        r, _ = self._post(svc, {"prompt": "a long lighthouse prompt", "endpoint_id": "b"})
+        self.assertEqual(r.status_code, 400)
+        r, seen = self._post(svc, {"prompt": "a long lighthouse prompt"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(seen, ["model-a"])
+
+    def test_unknown_override_400(self):
+        svc = self._store()
+        r, seen = self._post(svc, {"prompt": "x", "endpoint_id": "gone"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("no longer exists", r.json()["detail"])
+        self.assertEqual(seen, [])

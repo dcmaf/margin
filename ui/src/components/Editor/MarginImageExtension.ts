@@ -1,3 +1,6 @@
+import { NodeSelection } from '@tiptap/pm/state'
+import { stepVariant } from '../../lib/imageVariants'
+import { useImageVariantsStore } from '../../stores/imageVariantsStore'
 import Image from '@tiptap/extension-image'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import { MarginImageView } from './MarginImage'
@@ -86,7 +89,7 @@ export const MarginImage = Image.extend({
         // attribute (recovered by parseHTML above) and leaves the
         // `{align=…}` trailer as a text sibling (recovered by updateDOM).
         serialize: (
-          state: { write: (text: string) => void },
+          state: { write: (text: string) => void; closeBlock: (node: unknown) => void },
           node: { attrs: Record<string, unknown> },
         ) => {
           const { alt, src, title, width, height, align } = node.attrs
@@ -98,6 +101,11 @@ export const MarginImage = Image.extend({
             numOrNull(height),
             align === 'left' || align === 'center' || align === 'right' ? align : null,
           ))
+          // The image is a block node, but 0.9.0's default spec is the
+          // inline one, which never closes the block. Without this, an image
+          // followed directly by a paragraph saves as `![..](..)Text` on one
+          // line and reloads as an inline image inside that paragraph.
+          state.closeBlock(node)
         },
         parse: {
           updateDOM: (element: HTMLElement) => {
@@ -118,6 +126,28 @@ export const MarginImage = Image.extend({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(MarginImageView)
+    // trackNodeViewPosition: the React node view caches its position and,
+    // by default, only refreshes it when the image node itself changes. An
+    // edit *before* the image (e.g. Shift+Enter in the previous paragraph)
+    // shifts it without changing it, so the stale position made the view's
+    // selection check undo every click: ProseMirror selected the image, and
+    // a frame later the view deselected itself ("the cursor disappears").
+    return ReactNodeViewRenderer(MarginImageView, { trackNodeViewPosition: true })
+  },
+
+  // [ and ] step a selected image through its variants (images that
+  // replaced each other in this spot). Unhandled when the image has no
+  // loaded group, so the keys behave as before.
+  addKeyboardShortcuts() {
+    const step = (dir: 1 | -1) => () => {
+      const { selection } = this.editor.state
+      if (!(selection instanceof NodeSelection) || selection.node.type.name !== this.name) return false
+      const src = selection.node.attrs.src
+      if (typeof src !== 'string' || !src) return false
+      const next = stepVariant(useImageVariantsStore.getState().byPath[src], src, dir)
+      if (!next) return false
+      return this.editor.chain().setNodeSelection(selection.from).updateAttributes(this.name, { src: next.path }).run()
+    }
+    return { '[': step(-1), ']': step(1) }
   },
 })
