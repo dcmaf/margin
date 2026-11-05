@@ -1,6 +1,32 @@
 import type { Editor } from '@tiptap/core'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { API_BASE } from './api'
+import type { TelemetryData } from './telemetry'
+
+/** A failed Imagine request; carries the server's telemetry when it sent one. */
+export class ImagineRequestError extends Error {
+  readonly telemetry: TelemetryData | null
+
+  constructor(message: string, telemetry: TelemetryData | null) {
+    super(message)
+    this.name = 'ImagineRequestError'
+    this.telemetry = telemetry
+  }
+}
+
+const asTelemetry = (value: unknown): TelemetryData | null =>
+  value && typeof value === 'object' ? (value as TelemetryData) : null
+
+/** Error for a failed response: its `detail` (else `fallback`) plus any telemetry. */
+async function imagineError(res: Response, fallback: string): Promise<ImagineRequestError> {
+  try {
+    const data = await res.json()
+    return new ImagineRequestError(data?.detail ? String(data.detail) : fallback, asTelemetry(data?.telemetry))
+  } catch {
+    // Body is not JSON (proxy error page, empty body): use the fallback.
+    return new ImagineRequestError(fallback, null)
+  }
+}
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)(\?.*)?$/i
 
@@ -82,6 +108,9 @@ export interface GenerateImageInput {
   /** Path of the image this generation swaps out (Imagine again,
    *  Re-imagine): the new image joins that image's variant group. */
   replaces?: string | null
+  /** Telemetry of the prompt draft behind this prompt, so the run's record
+   *  covers context → prompt → image. Display-only on the server. */
+  draftTelemetry?: TelemetryData | null
   signal?: AbortSignal
 }
 
@@ -91,6 +120,8 @@ export interface GenerateImageResult {
   seed: number | null
   /** Updated variant group when `replaces` was sent. */
   variants: ImageVariantGroup | null
+  /** How the provider was invoked (also saved with the run in image history). */
+  telemetry: TelemetryData | null
 }
 
 export type ImageVariantKind = 'generate' | 'edit' | 'reimagine' | 'original'
@@ -190,16 +221,18 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       reference_path: input.referencePath ?? null,
       endpoint_id: input.endpointId ?? null,
       replaces: input.replaces ?? null,
+      draft_telemetry: input.draftTelemetry ?? null,
     }),
     signal: withTimeout(input.signal, GENERATE_TIMEOUT_MS),
   })
-  if (!res.ok) throw new Error(await detailOr(res, 'Image generation failed'))
+  if (!res.ok) throw await imagineError(res, 'Image generation failed')
   const data = await res.json()
-  if (!data?.path) throw new Error('Image generation failed')
+  if (!data?.path) throw new ImagineRequestError('Image generation failed', asTelemetry(data?.telemetry))
   return {
     path: data.path as string,
     seed: (data.seed as number | null) ?? null,
     variants: (data.variants as ImageVariantGroup | null) ?? null,
+    telemetry: asTelemetry(data.telemetry),
   }
 }
 
@@ -223,6 +256,8 @@ export interface DraftImagePromptResult {
   /** True when the model overshot and the prompt was trimmed to fit. */
   trimmed: boolean
   contextFiles: string[]
+  /** Prompts, raw output and tokens of the drafting call(s). */
+  telemetry: TelemetryData | null
 }
 
 /** Draft an Imagine prompt from the scene: POST /api/images/prompt. */
@@ -240,15 +275,16 @@ export async function draftImagePrompt(input: DraftImagePromptInput): Promise<Dr
     // _DRAFT_DEADLINE_S), so the server reports a timeout first.
     signal: withTimeout(input.signal, 300000),
   })
-  if (!res.ok) throw new Error(await detailOr(res, 'Prompt drafting failed'))
+  if (!res.ok) throw await imagineError(res, 'Prompt drafting failed')
   const data = await res.json()
-  if (!data?.prompt) throw new Error('Prompt drafting failed')
+  if (!data?.prompt) throw new ImagineRequestError('Prompt drafting failed', asTelemetry(data?.telemetry))
   return {
     prompt: data.prompt as string,
     limit: (data.limit as number | null) ?? null,
     budget: (data.budget as number | null) ?? null,
     trimmed: Boolean(data.trimmed),
     contextFiles: (data.context_files as string[]) ?? [],
+    telemetry: asTelemetry(data.telemetry),
   }
 }
 
@@ -275,6 +311,16 @@ export async function getImageOrigin(path: string): Promise<ImageOrigin> {
     style: (data?.style as string | null) ?? null,
     edited: Boolean(data?.edited),
   }
+}
+
+/** Telemetry recorded for the run that created the image at `path`, or null when none was recorded. */
+export async function getImageTelemetry(path: string): Promise<TelemetryData | null> {
+  const res = await fetch(`${API_BASE}/api/images/telemetry?path=${encodeURIComponent(path)}`, {
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!res.ok) throw new Error('Could not load the image telemetry')
+  const data = await res.json()
+  return data?.found ? asTelemetry(data.telemetry) : null
 }
 
 /** Position of the first image showing `src`, or null when there is none. */

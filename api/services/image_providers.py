@@ -19,9 +19,64 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol
+
+from api.services.invocation_trace import record_manual, redact_text, redact_url, traced_request
+
+
+def _http(method: str, url: str, **kwargs: Any) -> Any:
+    """Send a provider HTTP call, recorded when an invocation trace is active.
+
+    `requests.post` / `requests.get` are looked up per call so tests that
+    patch them keep working."""
+    import requests
+
+    send = requests.post if method == "POST" else requests.get
+    return traced_request(send, method, url, **kwargs)
+
+
+#: Longest provider message quoted in an error (the full body is in the telemetry).
+UPSTREAM_MESSAGE_CHARS = 500
+
+
+def _json_error_text(body: Any) -> str:
+    """The human-readable part of a JSON error body, in the shapes providers use:
+    {"error": {"message"}}, {"error": "..."}, {"message"}, {"detail"}, {"errors": [...]}."""
+    if not isinstance(body, dict):
+        return ""
+    err = body.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("msg") or err)
+    for key in ("error", "message", "detail", "errors", "msg"):
+        value = body.get(key)
+        if value:
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return ""
+
+
+def _upstream_message(resp: Any) -> str:
+    """What the provider said about a failed request, redacted and shortened."""
+    try:
+        text = _json_error_text(resp.json())
+    except Exception:
+        text = ""
+    if not text:
+        raw = getattr(resp, "text", "")
+        text = raw if isinstance(raw, str) else ""
+    text = " ".join(text.split())
+    if len(text) > UPSTREAM_MESSAGE_CHARS:
+        text = text[:UPSTREAM_MESSAGE_CHARS] + "…"
+    return redact_text(text)
+
+
+def _with_upstream(message: str, resp: Any) -> str:
+    """`message`, then the status and the provider's own explanation."""
+    upstream = _upstream_message(resp)
+    status = getattr(resp, "status_code", "?")
+    return f"{message} ({status}): {upstream}" if upstream else f"{message} ({status})"
 
 
 def _host(url: str) -> str:
@@ -193,6 +248,7 @@ class OpenAICompatibleProvider:
                 raise ValueError(f"Could not decode provider image: {e}")
         url = first.get("url")
         if url:
+            record_manual("GET", url, headers={"User-Agent": "margin-writing-app/1.0"}, note="download generated image")
             req = urllib.request.Request(url, headers={"User-Agent": "margin-writing-app/1.0"})
             with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310
                 return GeneratedImage(
@@ -228,7 +284,7 @@ class OpenAICompatibleProvider:
         defaults to true there, which blurs adult content."""
         import requests
 
-        return requests.post(
+        return _http("POST",
             f"{self.base_url}/v1/image/edit", headers=self._headers(), json={
                 "model": self.model,
                 "prompt": prompt,
@@ -249,7 +305,7 @@ class OpenAICompatibleProvider:
         files = {"image": ("reference.png", io.BytesIO(reference_bytes), "image/png")}
         form = {"model": self.model, "prompt": prompt, "n": "1", "size": "1024x1024",
                 **self._moderation_off()}
-        resp = requests.post(f"{self.base_url}/v1/images/edits", headers=headers,
+        resp = _http("POST", f"{self.base_url}/v1/images/edits", headers=headers,
                              files=files, data=form, timeout=(10, self.timeout_s))
         if resp.status_code != 404:
             return resp
@@ -271,7 +327,7 @@ class OpenAICompatibleProvider:
                 resp = self._post_edit(prompt, reference_bytes)
             else:
                 url = f"{self.base_url}/v1/images/generations"
-                resp = requests.post(url, headers=self._headers(), json={
+                resp = _http("POST", url, headers=self._headers(), json={
                     "model": self.model,
                     "prompt": prompt,
                     "n": 1,
@@ -287,18 +343,15 @@ class OpenAICompatibleProvider:
                 f"Image provider timed out after {int(self.timeout_s)} s — raise the "
                 "provider's timeout in Settings → Imagine if your server needs longer.")
         except Exception as e:
-            raise ValueError(f"Image provider request failed: {e}")
+            raise ValueError(f"Image provider request failed: {redact_text(str(e))}")
         if resp.status_code in (401, 403):
-            raise ValueError("Image provider rejected the API key (401/403)")
+            raise ValueError(_with_upstream("Image provider rejected the API key", resp))
         if resp.status_code == 404:
-            raise ValueError("Image endpoint not found — is this base URL image-capable?")
+            url = redact_url(getattr(resp, "url", "") or "") or "the endpoint"
+            raise ValueError(_with_upstream(
+                f"Image endpoint not found — is this base URL image-capable? Tried {url}", resp))
         if not resp.ok:
-            try:
-                detail = resp.json()
-                msg = str(detail.get("error", {}).get("message", detail))[:300]
-            except Exception:
-                msg = resp.text[:300]
-            raise ValueError(f"Image provider error ({resp.status_code}): {msg}")
+            raise ValueError(_with_upstream("Image provider error", resp))
         try:
             payload = resp.json()
         except ValueError as e:
@@ -338,15 +391,15 @@ class StabilityProvider:
             form["strength"] = "0.7"
         try:
             if files:
-                resp = requests.post(url, headers=headers, files=files, data=form, timeout=120)
+                resp = _http("POST", url, headers=headers, files=files, data=form, timeout=120)
             else:
-                resp = requests.post(url, headers=headers, files={}, data=form, timeout=120)
+                resp = _http("POST", url, headers=headers, files={}, data=form, timeout=120)
         except Exception as e:
-            raise ValueError(f"Stability request failed: {e}")
+            raise ValueError(f"Stability request failed: {redact_text(str(e))}")
         if resp.status_code in (401, 403):
-            raise ValueError("Stability rejected the API key (401/403)")
+            raise ValueError(_with_upstream("Stability rejected the API key", resp))
         if not resp.ok:
-            raise ValueError(f"Stability error ({resp.status_code}): {resp.text[:300]}")
+            raise ValueError(_with_upstream("Stability error", resp))
         ctype = resp.headers.get("Content-Type", "image/png")
         return GeneratedImage(data=resp.content, mime_type=ctype)
 
@@ -377,14 +430,14 @@ class FalProvider:
             b64 = base64.b64encode(reference_bytes).decode("ascii")
             payload["image_url"] = f"data:image/png;base64,{b64}"
         try:
-            sub = requests.post(f"https://queue.fal.run/{self.model}",
+            sub = _http("POST", f"https://queue.fal.run/{self.model}",
                                 headers=headers, json=payload, timeout=30)
         except Exception as e:
-            raise ValueError(f"FAL submit failed: {e}")
+            raise ValueError(f"FAL submit failed: {redact_text(str(e))}")
         if sub.status_code in (401, 403):
-            raise ValueError("FAL rejected the API key (401/403)")
+            raise ValueError(_with_upstream("FAL rejected the API key", sub))
         if not sub.ok:
-            raise ValueError(f"FAL submit error ({sub.status_code}): {sub.text[:300]}")
+            raise ValueError(_with_upstream("FAL submit error", sub))
         try:
             request_id = sub.json().get("request_id")
         except Exception:
@@ -395,12 +448,12 @@ class FalProvider:
         result_url: Optional[str] = None
         while time.time() < deadline:
             try:
-                st = requests.get(f"https://queue.fal.run/{self.model}/requests/{request_id}/status",
+                st = _http("GET", f"https://queue.fal.run/{self.model}/requests/{request_id}/status",
                                   headers={"Authorization": f"Key {self.api_key}"}, timeout=30)
             except Exception as e:
-                raise ValueError(f"FAL status check failed: {e}")
+                raise ValueError(f"FAL status check failed: {redact_text(str(e))}")
             if not st.ok:
-                raise ValueError(f"FAL status error ({st.status_code}): {st.text[:300]}")
+                raise ValueError(_with_upstream("FAL status error", st))
             body = st.json()
             status = body.get("status")
             if status == "COMPLETED":
@@ -408,17 +461,17 @@ class FalProvider:
                     f"https://queue.fal.run/{self.model}/requests/{request_id}")
                 break
             if status == "FAILED":
-                raise ValueError(f"FAL generation failed: {str(body)[:300]}")
+                raise ValueError(f"FAL generation failed: {redact_text(str(body)[:UPSTREAM_MESSAGE_CHARS])}")
             time.sleep(2)
         if not result_url:
             raise ValueError("FAL generation timed out")
         try:
-            res = requests.get(result_url, headers={"Authorization": f"Key {self.api_key}"},
+            res = _http("GET", result_url, headers={"Authorization": f"Key {self.api_key}"},
                                timeout=60)
             res.raise_for_status()
             out = res.json()
         except Exception as e:
-            raise ValueError(f"FAL result fetch failed: {e}")
+            raise ValueError(f"FAL result fetch failed: {redact_text(str(e))}")
         images = out.get("images") or out.get("data", {}).get("images") or []
         if not images:
             raise ValueError("FAL returned no images")
@@ -426,8 +479,7 @@ class FalProvider:
         if not img_url:
             raise ValueError("FAL returned an image without a url")
         try:
-            import requests as _rq
-            dl = _rq.get(img_url, timeout=120)
+            dl = _http("GET", img_url, timeout=120)
             dl.raise_for_status()
             return GeneratedImage(data=dl.content,
                                   mime_type=dl.headers.get("Content-Type", "image/png"))
@@ -485,7 +537,7 @@ class GeminiProvider:
                 "mime_type": mime,
             })
         try:
-            resp = requests.post(
+            resp = _http("POST",
                 f"{self.api_root}/interactions",
                 headers={"x-goog-api-key": self.api_key,
                          "Content-Type": "application/json"},
@@ -494,18 +546,14 @@ class GeminiProvider:
                 timeout=180,
             )
         except Exception as e:
-            raise ValueError(f"Gemini request failed: {e}")
+            raise ValueError(f"Gemini request failed: {redact_text(str(e))}")
         if resp.status_code in (401, 403):
-            raise ValueError("Gemini rejected the API key (401/403)")
+            raise ValueError(_with_upstream("Gemini rejected the API key", resp))
         if not resp.ok:
-            try:
-                detail = resp.json()
-                msg = str(detail.get("error", {}).get("message", detail))[:300]
-            except Exception:
-                msg = resp.text[:300]
+            msg = _upstream_message(resp)
             if "SAFETY" in msg.upper():
                 raise ValueError(f"Gemini refused the request on safety grounds: {msg}")
-            raise ValueError(f"Gemini error ({resp.status_code}): {msg}")
+            raise ValueError(_with_upstream("Gemini error", resp))
         try:
             body = resp.json()
         except Exception:
@@ -521,19 +569,19 @@ class GeminiProvider:
         if not self.model:
             raise ValueError("Gemini model is not configured (Settings → Images)")
         try:
-            resp = requests.get(
+            resp = _http("GET",
                 f"{self.api_root}/models/{self.model}",
                 headers={"x-goog-api-key": self.api_key},
                 timeout=30,
             )
         except Exception as e:
-            raise ValueError(f"Could not reach Gemini: {e}")
+            raise ValueError(f"Could not reach Gemini: {redact_text(str(e))}")
         if resp.status_code in (401, 403):
-            raise ValueError("Gemini rejected the API key (401/403)")
+            raise ValueError(_with_upstream("Gemini rejected the API key", resp))
         if resp.status_code == 404:
-            raise ValueError(f"Gemini model not found: {self.model!r}")
+            raise ValueError(_with_upstream(f"Gemini model not found: {self.model!r}", resp))
         if not resp.ok:
-            raise ValueError(f"Gemini test failed ({resp.status_code}): {resp.text[:300]}")
+            raise ValueError(_with_upstream("Gemini test failed", resp))
 
 
 def _extract_gemini_image(body: Any) -> GeneratedImage:
@@ -647,18 +695,16 @@ class ComfyUIProvider:
         mime = {"png": "image/png", "jpg": "image/jpeg",
                 "webp": "image/webp"}[ext]
         try:
-            resp = requests.post(
+            resp = _http("POST",
                 f"{self.base_url}/upload/image",
                 files={"image": (filename, io.BytesIO(reference_bytes), mime)},
                 data={"overwrite": "true", "type": "input"},
                 timeout=60,
             )
         except Exception as e:
-            raise ValueError(f"Could not reach ComfyUI at {self.base_url}: {e}")
+            raise ValueError(f"Could not reach ComfyUI at {self.base_url}: {redact_text(str(e))}")
         if not resp.ok:
-            raise ValueError(
-                f"ComfyUI reference upload failed ({resp.status_code}): "
-                f"{resp.text[:300]}")
+            raise ValueError(_with_upstream("ComfyUI reference upload failed", resp))
         try:
             name = resp.json().get("name")
         except Exception:
@@ -746,12 +792,12 @@ class ComfyUIProvider:
         import requests
 
         try:
-            sub = requests.post(f"{self.base_url}/prompt",
+            sub = _http("POST", f"{self.base_url}/prompt",
                                 json={"prompt": outgoing}, timeout=30)
         except Exception as e:
-            raise ValueError(f"Could not reach ComfyUI at {self.base_url}: {e}")
+            raise ValueError(f"Could not reach ComfyUI at {self.base_url}: {redact_text(str(e))}")
         if not sub.ok:
-            raise ValueError(f"ComfyUI rejected the workflow ({sub.status_code}): {sub.text[:300]}")
+            raise ValueError(_with_upstream("ComfyUI rejected the workflow", sub))
         try:
             body = sub.json()
         except Exception:
@@ -775,10 +821,9 @@ class ComfyUIProvider:
         deadline = time.monotonic() + self.timeout_s
         try:
             while time.monotonic() < deadline:
-                hist = requests.get(f"{self.base_url}/history/{prompt_id}", timeout=30)
+                hist = _http("GET", f"{self.base_url}/history/{prompt_id}", timeout=30)
                 if not hist.ok:
-                    raise ValueError(
-                        f"ComfyUI history error ({hist.status_code}): {hist.text[:300]}")
+                    raise ValueError(_with_upstream("ComfyUI history error", hist))
                 try:
                     entry = hist.json().get(prompt_id) or {}
                 except Exception:
@@ -793,7 +838,7 @@ class ComfyUIProvider:
         except ValueError:
             raise
         except Exception as e:
-            raise ValueError(f"ComfyUI poll failed: {e}")
+            raise ValueError(f"ComfyUI poll failed: {redact_text(str(e))}")
         raise ValueError(
             f"ComfyUI generation timed out after {int(self.timeout_s)} s — it may still "
             "finish in ComfyUI. Raise the provider's timeout in Settings → Imagine "
@@ -807,7 +852,7 @@ class ComfyUIProvider:
         if image_ref is None:
             raise ValueError("ComfyUI finished with no output images")
         try:
-            dl = requests.get(f"{self.base_url}/view", params={
+            dl = _http("GET", f"{self.base_url}/view", params={
                 "filename": image_ref["filename"],
                 "subfolder": image_ref.get("subfolder", ""),
                 "type": image_ref.get("type", "output"),

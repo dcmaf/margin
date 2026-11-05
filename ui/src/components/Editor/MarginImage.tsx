@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { NodeViewWrapper } from '@tiptap/react'
 import type { NodeViewProps } from '@tiptap/core'
-import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, ChevronLeft, ChevronRight, Images, Maximize2 } from 'lucide-react'
-import { findImagePos, generateImage, getImageOrigin, replaceImageSrc, toDisplaySrc } from '../../lib/media'
+import { Activity, AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, ChevronLeft, ChevronRight, Images, Maximize2 } from 'lucide-react'
+import { findImagePos, generateImage, getImageOrigin, getImageTelemetry, replaceImageSrc, toDisplaySrc } from '../../lib/media'
+import { useTelemetryViewerStore, viewTelemetryAction } from '../../stores/telemetryViewerStore'
 import type { ImageOrigin } from '../../lib/media'
 import { useImageGenStore } from '../../stores/imageGenStore'
 import { useImageVariantsStore } from '../../stores/imageVariantsStore'
@@ -229,6 +230,25 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
     })
   }
 
+  // ── Telemetry of the run that created this image ─────────────────
+  // Only generated images have a run; the lookup reads the image history.
+  const isGenerated = typeof src === 'string' && src.replace(/\\/g, '/').startsWith('assets/generated/')
+  const [loadingTelemetry, setLoadingTelemetry] = useState(false)
+  const openTelemetry = async () => {
+    if (loadingTelemetry || typeof src !== 'string' || !src) return
+    setLoadingTelemetry(true)
+    try {
+      const telemetry = await getImageTelemetry(src)
+      if (telemetry) useTelemetryViewerStore.getState().open('Image generation', telemetry)
+      else toast.info('No telemetry was recorded for this image.')
+    } catch (err) {
+      console.warn('Margin: image telemetry lookup failed', err)
+      toast.error('Could not load the image telemetry.')
+    } finally {
+      setLoadingTelemetry(false)
+    }
+  }
+
   const cancelImagineAgain = () => {
     if (regenerating) return
     setEditing(false)
@@ -264,7 +284,10 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return
       console.error('Imagine again failed:', err)
-      toast.error(`Could not imagine another version: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      toast.error(
+        `Could not imagine another version: ${err instanceof Error ? err.message : 'Unknown error'}`,
+        viewTelemetryAction(err, 'Imagine again (failed)'),
+      )
     } finally {
       imagineAgainRef.current = null
       setRegenerating(false)
@@ -693,6 +716,19 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                     >
                       <RefreshCw className={`margin-image__btn-icon${loadingOrigin ? ' animate-spin' : ''}${regenerating ? ' opacity-30' : ''}`} />
                     </button>
+                    {isGenerated && (
+                      <button
+                        type="button"
+                        title="View telemetry: how this image was made (context, prompt, provider call)"
+                        aria-label="View image telemetry"
+                        disabled={loadingTelemetry}
+                        className="margin-image__btn disabled:opacity-40"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => void openTelemetry()}
+                      >
+                        <Activity className={`margin-image__btn-icon${loadingTelemetry ? ' animate-pulse' : ''}`} />
+                      </button>
+                    )}
                     {hasVariants && (
                       <>
                         <span className="margin-image__divider" />

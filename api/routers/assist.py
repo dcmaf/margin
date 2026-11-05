@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -624,6 +625,11 @@ def _log_simple_assist(
     total_tokens: int = 0,
     thinking_output: Optional[str] = None,
     tool_calls: Optional[List[Dict[str, Any]]] = None,
+    duration_s: Optional[float] = None,
+    planner_duration_s: Optional[float] = None,
+    writer_duration_s: Optional[float] = None,
+    planner_tokens: Optional[Dict[str, Any]] = None,
+    planner_model: Optional[str] = None,
 ) -> None:
     log_entry = {
         "id": f"simple_{uuid.uuid4().hex}",
@@ -659,6 +665,16 @@ def _log_simple_assist(
         log_entry["cursor_paragraph_index"] = cursor_paragraph_index
     if model_used is not None:
         log_entry["model_used"] = model_used
+    if duration_s is not None:
+        log_entry["duration_s"] = duration_s
+    if planner_duration_s is not None:
+        log_entry["planner_duration_s"] = planner_duration_s
+    if writer_duration_s is not None:
+        log_entry["writer_duration_s"] = writer_duration_s
+    if planner_tokens is not None:
+        log_entry["planner_tokens"] = planner_tokens
+    if planner_model is not None:
+        log_entry["planner_model"] = planner_model
     storage.save_simple_ai_log(log_entry)
 
 
@@ -901,8 +917,9 @@ def build_generator_prompts(
 
 
 async def _run_planner_turn(payload: SimpleAssistRequest, edit_mode: str, loop):
-    """Run the planner and log the turn. Returns (plan, system, user, raw)."""
+    """Run the planner and log the turn. Returns (plan, system, user, raw, usage, model, duration)."""
     tagged = _tagged_paths(payload)
+    t0 = time.perf_counter()
     plan, planner_system, planner_user, planner_raw, planner_usage, planner_model = await loop.run_in_executor(
         None,
         lambda: run_planner(
@@ -914,6 +931,7 @@ async def _run_planner_turn(payload: SimpleAssistRequest, edit_mode: str, loop):
             tagged,
         )
     )
+    planner_duration_s = round(time.perf_counter() - t0, 2)
 
     await loop.run_in_executor(
         None,
@@ -932,9 +950,11 @@ async def _run_planner_turn(payload: SimpleAssistRequest, edit_mode: str, loop):
             prompt_tokens=planner_usage.get("prompt_tokens", 0) if planner_usage else 0,
             completion_tokens=planner_usage.get("completion_tokens", 0) if planner_usage else 0,
             total_tokens=planner_usage.get("total_tokens", 0) if planner_usage else 0,
+            duration_s=planner_duration_s,
+            planner_duration_s=planner_duration_s,
         )
     )
-    return plan, planner_system, planner_user, planner_raw
+    return plan, planner_system, planner_user, planner_raw, planner_usage, planner_model, planner_duration_s
 
 
 def _compose_chat_prompts(payload: SimpleAssistRequest, message: str,
@@ -1023,6 +1043,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                         except Exception as e:
                             print(f"Harness pre-flush failed for {active_path}: {e}")
                 loop = asyncio.get_running_loop()
+                harness_t0 = time.perf_counter()
                 if mode == "edit":
                     # Harnesses plan and fetch context themselves: the endpoint
                     # planner is SLM plumbing (JSON schema drills, file
@@ -1205,17 +1226,21 @@ async def simple_assist(payload: SimpleAssistRequest):
                         total_tokens=usage_prompt + usage_completion,
                         thinking_output=full_harness_thinking or None,
                         tool_calls=tool_calls or None,
+                        duration_s=round(time.perf_counter() - harness_t0, 2),
                     )
                 )
                 yield {"data": json.dumps({"status": "harness_done", "harness": payload.harness})}
                 return
 
             if mode == "edit":
+                planner_usage = None
+                planner_model = None
+                planner_dur = None
                 if not payload.skip_planner:
                     yield {"data": json.dumps({"status": "planning"})}
 
                     loop = asyncio.get_running_loop()
-                    plan, planner_system, planner_user, planner_raw = await _run_planner_turn(payload, edit_mode, loop)
+                    plan, planner_system, planner_user, planner_raw, planner_usage, planner_model, planner_dur = await _run_planner_turn(payload, edit_mode, loop)
 
                     context_needed = plan.get("context_needed", []) or []
                     query = plan.get("refined_query") or payload.message
@@ -1270,6 +1295,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                         loop.call_soon_threadsafe(queue.put_nowait, ("error", e))
 
                 # Start streaming in executor thread
+                writer_t0 = time.perf_counter()
                 loop.run_in_executor(None, run_writer_stream)
 
                 full_raw = ""
@@ -1305,6 +1331,8 @@ async def simple_assist(payload: SimpleAssistRequest):
 
                 # Belt-and-suspenders: strip any reasoning tags that leaked into the stream
                 writer_output = client._clean_reasoning(clean_raw)
+                writer_dur = round(time.perf_counter() - writer_t0, 2)
+                total_dur = round((planner_dur or 0.0) + writer_dur, 2)
 
                 await loop.run_in_executor(
                     None,
@@ -1330,6 +1358,11 @@ async def simple_assist(payload: SimpleAssistRequest):
                         completion_tokens=writer_usage.get("completion_tokens", 0),
                         total_tokens=writer_usage.get("total_tokens", 0),
                         thinking_output=full_thinking or None,
+                        duration_s=total_dur,
+                        planner_duration_s=planner_dur,
+                        writer_duration_s=writer_dur,
+                        planner_tokens=planner_usage,
+                        planner_model=planner_model,
                     )
                 )
 
@@ -1379,6 +1412,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                         loop.call_soon_threadsafe(queue.put_nowait, ("error", e))
 
                 # Start streaming in executor thread
+                chat_t0 = time.perf_counter()
                 loop.run_in_executor(None, run_chat_stream)
 
                 full_chat = ""
@@ -1402,6 +1436,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                     "completion_tokens": 0,
                     "total_tokens": 0
                 }
+                chat_dur = round(time.perf_counter() - chat_t0, 2)
                 
                 await loop.run_in_executor(
                     None,
@@ -1420,6 +1455,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                         completion_tokens=chat_usage.get("completion_tokens", 0),
                         total_tokens=chat_usage.get("total_tokens", 0),
                         thinking_output=full_thinking or None,
+                        duration_s=chat_dur,
                     )
                 )
 

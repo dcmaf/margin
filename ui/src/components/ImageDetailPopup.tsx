@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { X } from 'lucide-react'
+import { Activity, X } from 'lucide-react'
 import { API_BASE } from '../lib/api'
+import type { TelemetryData } from '../lib/telemetry'
 import { toast } from '../stores/toastStore'
+import { TelemetryViewerModal } from './TelemetryViewerModal'
 
 export interface ImageLogEntry {
   id?: string
@@ -13,6 +15,8 @@ export interface ImageLogEntry {
   reference_path?: string | null
   seed?: number | null
   path?: string
+  /** How the provider was invoked (runs recorded after telemetry was added). */
+  telemetry?: TelemetryData | null
 }
 
 function MetaRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
@@ -27,6 +31,7 @@ function MetaRow({ label, value, mono = false }: { label: string; value: string;
 export function ImageDetailPopup({ log, onClose }: { log: ImageLogEntry; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const [revealMsg, setRevealMsg] = useState<string | null>(null)
+  const [showTelemetry, setShowTelemetry] = useState(false)
 
   const handleCopy = async () => {
     try {
@@ -136,9 +141,25 @@ export function ImageDetailPopup({ log, onClose }: { log: ImageLogEntry; onClose
           >
             Open folder
           </button>
+          {log.telemetry && (
+            <button
+              onClick={() => setShowTelemetry(true)}
+              title="How the image provider was invoked: settings, final prompt, HTTP requests and result"
+              className="px-3 py-1.5 text-[12px] bg-[var(--bg)] border border-[var(--border-subtle)] rounded-[6px] hover:border-[var(--text-secondary)] transition-colors cursor-pointer text-[var(--text)] flex items-center gap-1.5"
+            >
+              <Activity className="w-3.5 h-3.5 text-[var(--accent-brown)]" />
+              Telemetry
+            </button>
+          )}
           {revealMsg && <span className="text-[11px] text-red-500">{revealMsg}</span>}
         </div>
       </div>
+      <TelemetryViewerModal
+        isOpen={showTelemetry}
+        onClose={() => setShowTelemetry(false)}
+        title="Image generation"
+        telemetry={log.telemetry ?? null}
+      />
     </div>
   )
 }

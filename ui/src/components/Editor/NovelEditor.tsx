@@ -10,6 +10,7 @@ import { Markdown } from 'tiptap-markdown'
 import { WritingBubbleMenu } from './WritingBubbleMenu'
 import { MarginImage } from './MarginImageExtension'
 import { ImageGenerateDialogHost } from './ImageGenerateDialog'
+import { TelemetryViewerHost } from '../TelemetryViewerHost'
 import { SlashMenuView } from './SlashMenu'
 import { computeSlash } from './slashQuery'
 import type { SlashMenuHandle } from './SlashMenu'
@@ -468,6 +469,7 @@ export function NovelEditor({
       <EditorContent editor={editor} />
       {!isDeleted && showInlinePopup && <WritingBubbleMenu />}
       <ImageGenerateDialogHost />
+      <TelemetryViewerHost />
       {editor && !isDeleted && slash && createPortal(
         <div
           ref={slashElRef}

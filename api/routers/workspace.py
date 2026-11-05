@@ -660,6 +660,7 @@ def _collect_commit_diff_sections(
 @router.post("/generate-commit-message")
 async def generate_commit_message(req: GenerateCommitMessageRequest):
     try:
+        t0 = time.perf_counter()
         decoded_path = urllib.parse.unquote(req.path)
         base_content = req.base_content
         if base_content is None:
@@ -742,7 +743,17 @@ async def generate_commit_message(req: GenerateCommitMessageRequest):
         )
 
         title, comment = _parse_commit_message_output(raw_output, decoded_path)
-        return {"title": title, "comment": comment}
+        duration_s = round(time.perf_counter() - t0, 2)
+        model_used = getattr(client, "last_model_used", getattr(client, "model", "default"))
+        telemetry = {
+            "model": model_used,
+            "usage": getattr(client, "last_usage", {}),
+            "duration_s": duration_s,
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+            "raw_output": raw_output,
+        }
+        return {"title": title, "comment": comment, "telemetry": telemetry}
     except HTTPException:
         raise
     except ValueError as e:

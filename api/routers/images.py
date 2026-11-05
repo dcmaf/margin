@@ -4,9 +4,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from api.services import image_telemetry
 from api.services.file_storage import storage
+from api.services.invocation_trace import InvocationTrace, tracing
 from api.services.image_variants import normalize_path
 from api.services.image_providers import (
     compose_final_prompt,
@@ -33,6 +36,10 @@ class GenerateImageRequest(BaseModel):
     # Path of the image this generation swaps out (Imagine again,
     # Re-imagine). The new image joins that image's variant group.
     replaces: Optional[str] = None
+    # Telemetry of the prompt draft this generation used (Imagine dialog),
+    # so the history entry shows the whole run: context → prompt → image.
+    # Display-only; reduced to the expected shape before it is stored.
+    draft_telemetry: Optional[Dict[str, Any]] = None
 
 
 class RemoveVariantsRequest(BaseModel):
@@ -144,6 +151,22 @@ def get_image_origin(path: str):
         "style": current.get("style"),
         "edited": edited or bool(current.get("reference_path")),
     }
+
+
+@router.get("/telemetry")
+def get_image_telemetry(path: str):
+    """The recorded telemetry of the run that created the image at `path`
+    (latest run wins). `found` is false for images with no history entry
+    (uploaded, pruned) or entries logged before telemetry was recorded."""
+    wanted = normalize_path(path)
+    entry = None
+    for candidate in storage.get_image_logs():  # oldest first
+        if wanted and normalize_path(candidate.get("path")) == wanted:
+            entry = candidate
+    telemetry = entry.get("telemetry") if entry else None
+    if not isinstance(telemetry, dict):
+        return {"found": False, "telemetry": None, "timestamp": None}
+    return {"found": True, "telemetry": telemetry, "timestamp": entry.get("timestamp")}
 
 
 def _variant_store():
@@ -362,11 +385,13 @@ def _file_summary(f: Dict[str, Any]) -> str:
 
 
 def _pick_more_files(client, files: List[Dict[str, Any]], ignored: set, matched: List[str],
-                     scene_text: str, guidance: str, timeout: float) -> List[str]:
+                     scene_text: str, guidance: str, timeout: float,
+                     calls: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """Selection step. Folders vary by project (lore, locations, items…
     with or without manifests), and scenes often describe a place or person
     without naming them, so the model picks from a one-line index of every
-    remaining candidate. On any failure the name matches stand alone."""
+    remaining candidate. On any failure the name matches stand alone.
+    When `calls` is given, the call is appended to it for telemetry."""
     from api.routers import assist
     from api.services import image_prompt as ipr
 
@@ -374,19 +399,28 @@ def _pick_more_files(client, files: List[Dict[str, Any]], ignored: set, matched:
     if not candidates or timeout < _MIN_CALL_S:
         return []
     index = [(f["path"], _file_summary(f)) for f in candidates[:ipr.MAX_CANDIDATES]]
+    system_prompt = assist.load_simple_prompt(ipr.SELECTION_PROMPT_FILE)
+    user_prompt = ipr.build_selection_prompt(
+        scene_text=scene_text, guidance=guidance, candidates=index, preselected=matched)
+    started = time.perf_counter()
     try:
         raw = client.generate_to_completion(
-            system_prompt=assist.load_simple_prompt(ipr.SELECTION_PROMPT_FILE),
-            user_prompt=ipr.build_selection_prompt(
-                scene_text=scene_text, guidance=guidance,
-                candidates=index, preselected=matched),
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
             temperature=0.1,
             max_tokens=None,
             timeout=timeout,
         )
     except _LLM_ERRORS as e:
-        print(f"Image context selection failed, using name matches only: {e}")
+        error = image_telemetry.call_error(client, e)
+        print(f"Image context selection failed, using name matches only: {error}")
+        if calls is not None:
+            calls.append(image_telemetry.llm_call(client, "Context selection", system_prompt, user_prompt,
+                                                  None, time.perf_counter() - started, error=error))
         return []
+    if calls is not None:
+        calls.append(image_telemetry.llm_call(client, "Context selection", system_prompt, user_prompt,
+                                              raw, time.perf_counter() - started))
     return ipr.cap_selection(ipr.parse_selection(raw, [p for p, _ in index]))
 
 
@@ -425,12 +459,13 @@ def _context_blocks(paths: List[str], budget: int) -> Tuple[List[str], List[str]
 
 
 def _gather_context(client, settings: Dict[str, Any], scene_text: str, guidance: str, excerpt_budget: int,
-                    context_budget: int, deadline: float) -> Tuple[List[str], List[str]]:
+                    context_budget: int, deadline: float) -> Tuple[List[str], List[str], Dict[str, Any]]:
     """Reference context: files named in the current scene (characters first
     by relevance), then model-picked ones, then pinned files — all subject
-    to block rules. Returns (blocks, used_paths)."""
+    to block rules. Returns (blocks, used_paths, telemetry stage)."""
     from api.services import image_prompt as ipr
 
+    started = time.perf_counter()
     ignored = set(settings.get("ignored_ref_files") or [])
     try:
         files = storage.list_input_files()
@@ -438,10 +473,21 @@ def _gather_context(client, settings: Dict[str, Any], scene_text: str, guidance:
         print(f"Could not list workspace files for image context: {e}")
         files = []
     matched = ipr.select_context_files(files, scene_text + "\n\n" + guidance, ignored)
+    calls: List[Dict[str, Any]] = []
     picked = _pick_more_files(client, files, ignored, matched, scene_text[-excerpt_budget:], guidance,
-                              timeout=min(_SELECTION_TIMEOUT_S, deadline - _clock()))
+                              timeout=min(_SELECTION_TIMEOUT_S, deadline - _clock()), calls=calls)
     pinned = _pinned_files(settings, ignored, matched + picked)
-    return _context_blocks(matched + picked + pinned, context_budget)
+    blocks, used = _context_blocks(matched + picked + pinned, context_budget)
+    stage = image_telemetry.context_stage(
+        selection=calls[0] if calls else None, matched=matched, picked=picked, pinned=pinned,
+        used=used, budget=context_budget, duration_s=time.perf_counter() - started)
+    return blocks, used, stage
+
+
+def _draft_failure(status: int, detail: str, context: Dict[str, Any], used: List[str],
+                   prompt: Dict[str, Any]) -> JSONResponse:
+    telemetry = image_telemetry.draft_telemetry([context, prompt], context_files=used)
+    return JSONResponse(status_code=status, content={"detail": detail, "telemetry": telemetry})
 
 
 @router.post("/prompt")
@@ -467,32 +513,49 @@ def draft_image_prompt(req: DraftPromptRequest):
     context_budget = max(2000, int(window_chars * _CONTEXT_SHARE))
     guidance = req.guidance or ""
     immediate, earlier, scene = ipr.build_excerpt(req.text_before or "", excerpt_budget)
-    blocks, used = _gather_context(client, settings, "\n\n".join(scene), guidance,
-                                   excerpt_budget, context_budget, deadline)
+    blocks, used, context = _gather_context(client, settings, "\n\n".join(scene), guidance,
+                                            excerpt_budget, context_budget, deadline)
+
+    def prompt_stage(**kw: Any) -> Dict[str, Any]:
+        return image_telemetry.prompt_stage(look=req.style_name, budget=budget, **kw)
 
     remaining = deadline - _clock()
     if remaining < _MIN_CALL_S:
-        raise HTTPException(status_code=504, detail="Prompt drafting timed out — try again.")
+        return _draft_failure(504, "Prompt drafting timed out — try again.", context, used,
+                              prompt_stage(call=None, error="out of time before the draft call"))
+    system_prompt = "\n\n".join([assist.load_simple_prompt(ipr.PROMPT_FILE), *blocks])
+    user_prompt = ipr.build_user_prompt(
+        guidance=guidance, immediate=immediate, earlier=earlier, look=look, budget=budget)
+    call_started = time.perf_counter()
     try:
         raw = client.generate_to_completion(
-            system_prompt="\n\n".join([assist.load_simple_prompt(ipr.PROMPT_FILE), *blocks]),
-            user_prompt=ipr.build_user_prompt(
-                guidance=guidance, immediate=immediate, earlier=earlier, look=look, budget=budget),
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
             temperature=0.4,
             max_tokens=None,
             timeout=remaining,
         )
-    except requests.Timeout:
-        raise HTTPException(status_code=504, detail="Prompt drafting timed out — try again.")
     except _LLM_ERRORS as e:
-        print(f"Prompt drafting failed: {e}")
-        raise HTTPException(status_code=502, detail="Prompt drafting failed")
+        error = image_telemetry.call_error(client, e)
+        print(f"Prompt drafting failed: {error}")
+        call = image_telemetry.llm_call(client, "Draft", system_prompt, user_prompt, None,
+                                        time.perf_counter() - call_started, error=error)
+        timed_out = isinstance(e, requests.Timeout)
+        return _draft_failure(504 if timed_out else 502,
+                              "Prompt drafting timed out — try again." if timed_out else f"Prompt drafting failed: {error}",
+                              context, used, prompt_stage(call=call, duration_s=call["duration_s"], error=error))
+    call = image_telemetry.llm_call(client, "Draft", system_prompt, user_prompt, raw,
+                                    time.perf_counter() - call_started)
 
     prompt = ipr.strip_look_echo(ipr.clean_model_output(raw), look)
     if not prompt:
-        raise HTTPException(status_code=502, detail="The model returned an empty prompt — try again.")
+        return _draft_failure(502, "The model returned an empty prompt — try again.", context, used,
+                              prompt_stage(call=call, duration_s=call["duration_s"], error="empty prompt"))
     prompt, trimmed = ipr.fit_to_budget(prompt, budget)
-    return {"prompt": prompt, "limit": limit, "budget": budget, "trimmed": trimmed, "context_files": used}
+    stage = prompt_stage(call=call, prompt=prompt, trimmed=trimmed, duration_s=call["duration_s"])
+    telemetry = image_telemetry.draft_telemetry([context, stage], context_files=used)
+    return {"prompt": prompt, "limit": limit, "budget": budget, "trimmed": trimmed,
+            "context_files": used, "telemetry": telemetry}
 
 
 def _check_prompt_limit(entry: Optional[Dict[str, Any]], final_prompt: str,
@@ -512,9 +575,10 @@ def _check_prompt_limit(entry: Optional[Dict[str, Any]], final_prompt: str,
                 "raise the limit in Settings → Imagine."))
 
 
-def _log_run(run: Dict[str, Any], *, final_prompt: str, reference_path: Optional[str], path: str) -> None:
-    """Persist the run (prompt, seed, asset) for the history view. Logging
-    must never fail the generation itself."""
+def _log_run(run: Dict[str, Any], *, final_prompt: str, reference_path: Optional[str], path: str,
+             telemetry: Optional[Dict[str, Any]] = None) -> None:
+    """Persist the run (prompt, seed, asset, invocation telemetry) for the
+    history view. Logging must never fail the generation itself."""
     try:
         storage.save_image_log({
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -523,6 +587,7 @@ def _log_run(run: Dict[str, Any], *, final_prompt: str, reference_path: Optional
             "final_prompt": final_prompt,
             "reference_path": reference_path,
             "path": path,
+            **({"telemetry": image_telemetry.cap_for_log(telemetry)} if telemetry else {}),
         })
     except (OSError, ValueError, TypeError) as e:
         print(f"Could not save image log: {e}")
@@ -557,6 +622,26 @@ def _read_reference(ref_path: str) -> bytes:
     except OSError as e:
         print(f"Could not read reference image: {e}")
         raise HTTPException(status_code=400, detail="Could not read reference image")
+
+
+def _invocation(req: "GenerateImageRequest", settings: Dict[str, Any], entry: Optional[Dict[str, Any]], *,
+                prompt: str, style_prompt: Optional[str], ref_path: Optional[str], replaces: Optional[str],
+                for_edit: bool, model: Optional[str], reference_bytes: Optional[bytes]) -> Dict[str, Any]:
+    """What was asked of the provider, without credentials."""
+    return {
+        "provider_id": str(settings.get("active_image_endpoint") or "") or None,
+        "provider_type": (entry or {}).get("provider"),
+        "model": model,
+        "mode": "edit" if for_edit else "generate",
+        "prompt": prompt,
+        "look": req.style_name,
+        "look_prompt": style_prompt,
+        "reference_path": ref_path,
+        "reference_bytes": len(reference_bytes) if reference_bytes is not None else None,
+        "replaces": replaces,
+        "endpoint_override": req.endpoint_id,
+        "provider_settings": image_telemetry.safe_entry(entry),
+    }
 
 
 def _record_variant(replaces: str, new_path: str, reference_path: Optional[str],
@@ -610,32 +695,64 @@ def generate_image(req: GenerateImageRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    try:
-        result = provider.generate(final_prompt, reference_bytes)
-    except ValueError as e:
-        # Config/auth errors are client errors; upstream failures are 502/504.
-        raise HTTPException(status_code=_provider_error_status(str(e)), detail=str(e))
-    except Exception as e:
-        print(f"Image provider failed: {e}")
-        raise HTTPException(status_code=502, detail="Image provider failed")
+    model = (entry_model(entry, for_edit) if entry else None) or None
+    invocation = _invocation(req, settings, entry, prompt=prompt, style_prompt=style_prompt, ref_path=ref_path,
+                             replaces=replaces, for_edit=for_edit, model=model, reference_bytes=reference_bytes)
+
+    draft_stages = image_telemetry.client_draft_stages(req.draft_telemetry)
+
+    def telemetry_for(trace: InvocationTrace, started: float, result: Optional[Dict[str, Any]] = None,
+                      error: Optional[str] = None) -> Dict[str, Any]:
+        image = image_telemetry.image_stage(
+            invocation=invocation, final_prompt=final_prompt, trace=trace,
+            duration_s=time.perf_counter() - started, model=model, result=result, error=error)
+        return image_telemetry.generation_telemetry(image=image, prompt=prompt, draft_stages=draft_stages)
+
+    started = time.perf_counter()
+    with tracing() as trace:
+        # The entry's own credentials are redacted wherever they turn up
+        # (error messages, echoed request bodies), not just in known fields.
+        trace.add_secrets(image_telemetry.entry_secrets(entry))
+        try:
+            result = provider.generate(final_prompt, reference_bytes)
+        except ValueError as e:
+            msg = trace.redact(str(e))
+            # Config/auth errors are client errors; upstream failures are 502/504.
+            return JSONResponse(status_code=_provider_error_status(msg),
+                                content={"detail": msg, "telemetry": telemetry_for(trace, started, error=msg)})
+        except Exception as e:
+            msg = trace.redact(f"{type(e).__name__}: {e}")[:1000]
+            print(f"Image provider failed: {msg}")
+            return JSONResponse(status_code=502, content={
+                "detail": f"Image provider failed ({type(e).__name__})",
+                "telemetry": telemetry_for(trace, started, error=msg)})
 
     try:
         saved = storage.save_generated_bytes(result.data, result.mime_type)
     except ValueError as e:
         print(f"Provider returned an invalid image: {e}")
-        raise HTTPException(status_code=502, detail="Provider returned an invalid image")
+        # What arrived instead (often an HTML or JSON error page) helps
+        # spot a wrong URL or an unexpected response format.
+        head = trace.redact(result.data[:120].decode("utf-8", errors="replace"))
+        return JSONResponse(status_code=502, content={
+            "detail": "Provider returned an invalid image",
+            "telemetry": telemetry_for(trace, started, error=(
+                f"invalid image data: {e}; {len(result.data)} bytes "
+                f"({result.mime_type or 'no type'}) starting {head!r}"))})
 
+    telemetry = telemetry_for(trace, started, result={
+        "path": saved["path"], "mime_type": result.mime_type, "bytes": len(result.data), "seed": result.seed})
     run = {
         "prompt": prompt,
         "style": req.style_name,
         "provider": str(settings.get("active_image_endpoint") or ""),
-        "model": (entry_model(entry, for_edit) if entry else None) or None,
+        "model": model,
         "seed": result.seed,
     }
-    _log_run(run, final_prompt=final_prompt, reference_path=ref_path, path=saved["path"])
+    _log_run(run, final_prompt=final_prompt, reference_path=ref_path, path=saved["path"], telemetry=telemetry)
     group = _record_variant(replaces, saved["path"], ref_path, run) if replaces else None
 
     # Backend never touches Markdown — it returns the asset path and the
     # editor inserts/swaps the reference. Seed is informational only
     # (ComfyUI mapped runs; cloud providers report None).
-    return {"path": saved["path"], "seed": result.seed, "variants": group}
+    return {"path": saved["path"], "seed": result.seed, "variants": group, "telemetry": telemetry}

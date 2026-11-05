@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react'
-import { X, FileText, Sparkles, Loader2, Save } from 'lucide-react'
+import { X, FileText, Sparkles, Loader2, Save, Activity } from 'lucide-react'
 import { API_BASE } from '../lib/api'
+import { TelemetryViewerModal, type TelemetryData } from './TelemetryViewerModal'
 import { useEditorStore } from '../stores/editorStore'
 import { refreshWorkspaceStatus, syncManifestFile } from '../lib/workspaceStatus'
 import { buildFormattedSummary, detectTitle, parseManifestEntry } from '../lib/manifestSummary'
@@ -48,6 +49,8 @@ export const ManifestSummaryDialog: React.FC<ManifestSummaryDialogProps> = ({
   const [isGenerating, setIsGenerating] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [telemetry, setTelemetry] = useState<TelemetryData | null>(null)
+  const [showTelemetry, setShowTelemetry] = useState(false)
   const hasUserEditedRef = useRef(false)
   const prevIsOpenRef = useRef(false)
   const titleInputRef = useRef<HTMLInputElement>(null)
@@ -78,6 +81,9 @@ export const ManifestSummaryDialog: React.FC<ManifestSummaryDialogProps> = ({
 
         if (res.ok) {
           const data = await res.json()
+          if (data.telemetry) {
+            setTelemetry(data.telemetry)
+          }
           if (!hasUserEditedRef.current || force) {
             if (data.title !== undefined && data.title !== '') {
               setTitle(data.title)
@@ -111,6 +117,8 @@ export const ManifestSummaryDialog: React.FC<ManifestSummaryDialogProps> = ({
       hasUserEditedRef.current = false
       setTitle(defaultTitle)
       setSummary(defaultSummary)
+      setTelemetry(null)
+      setShowTelemetry(false)
       setMaxWords(50)
       setError(null)
       generateSummary(false, 50)
@@ -266,6 +274,23 @@ export const ManifestSummaryDialog: React.FC<ManifestSummaryDialogProps> = ({
               </select>
             </div>
             <div className="flex items-center gap-2">
+              {telemetry && (
+                <button
+                  type="button"
+                  onClick={() => setShowTelemetry(true)}
+                  className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] bg-[var(--bg-hover)] hover:bg-[var(--border-subtle)]/40 px-2 py-0.5 rounded-[4px] border border-[var(--border-subtle)] flex items-center gap-1 transition-all cursor-pointer"
+                  title="View LLM prompts, raw output & token telemetry"
+                >
+                  <Activity className="w-3 h-3 text-[var(--accent-brown)]" />
+                  <span>Telemetry</span>
+                  {telemetry.usage?.total_tokens ? (
+                    <span className="text-[9px] text-[var(--text-muted)] font-mono">
+                      ({telemetry.usage.total_tokens}t)
+                    </span>
+                  ) : null}
+                </button>
+              )}
+
               {isGenerating ? (
                 <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
                   <Loader2 className="w-3 h-3 text-[var(--accent-brown)] animate-spin" />
@@ -399,6 +424,14 @@ export const ManifestSummaryDialog: React.FC<ManifestSummaryDialogProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Telemetry Viewer Modal */}
+      <TelemetryViewerModal
+        isOpen={showTelemetry}
+        onClose={() => setShowTelemetry(false)}
+        title={`Manifest Summary (${manifestFileName})`}
+        telemetry={telemetry}
+      />
     </div>
   )
 }

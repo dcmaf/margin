@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useEffectEvent, useRef, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
-import { AtSign, Check, ChevronDown, ChevronRight, Code2, Eye, Brain, MousePointer2, Settings, Trash2 } from 'lucide-react'
+import { AtSign, Check, ChevronDown, ChevronRight, Code2, Eye, Brain, MousePointer2, Settings, Trash2, Activity } from 'lucide-react'
 import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { toast } from '../stores/toastStore'
@@ -12,6 +12,7 @@ import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { HarnessIcon } from './HarnessIcon'
 import { saveCurrentFile } from '../lib/saveFile'
 import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
+import { AssistTelemetryModal, type AssistLogEntry } from './AssistTelemetryModal'
 import type { AssistMode, FileEntry } from '../stores/editorStore'
 import { getStoredCurrentMode } from '../lib/sessionRestoration'
 
@@ -446,7 +447,7 @@ export function SimpleAssist() {
   const [instructionText, setInstructionText] = useState('')
   const [rawInstructionText, setRawInstructionText] = useState('')
   const [historyLogs, setHistoryLogs] = useState<SimpleLogEntry[]>([])
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [selectedTelemetryLog, setSelectedTelemetryLog] = useState<AssistLogEntry | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const handleCopyPrompt = async (log: SimpleLogEntry) => {
@@ -1735,7 +1736,7 @@ export function SimpleAssist() {
             </div>
 
             {/* Custom Tooltip */}
-            <div className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 opacity-0 group-hover:opacity-100 transition-opacity bg-[var(--bg-elevated)] border border-[var(--border)] shadow-[0_4px_16px_rgba(0,0,0,0.06)] rounded-[8px] p-2.5 z-50 whitespace-nowrap text-[10.5px] font-mono text-[var(--text-secondary)] leading-relaxed flex flex-col gap-0.5 animate-fade-in origin-bottom-right">
+            <div className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 opacity-0 group-hover:opacity-100 invisible group-hover:visible transition-opacity bg-[var(--bg-elevated)] border border-[var(--border)] shadow-[0_4px_16px_rgba(0,0,0,0.06)] rounded-[8px] p-2.5 z-50 whitespace-nowrap text-[10.5px] font-mono text-[var(--text-secondary)] leading-relaxed flex flex-col gap-0.5 animate-fade-in origin-bottom-right">
               <div className="flex justify-between gap-4">
                 <span>Context (last request):</span>
                 <span className="text-[var(--text)]">{contextUsedTokens.toLocaleString()}</span>
@@ -1985,8 +1986,6 @@ export function SimpleAssist() {
         <>
           <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1 pt-2 min-h-0 select-text">
             {displayLogs.map((log) => {
-              const isExpanded = !!expandedIds[log.id]
-
               const plannerContextFiles: string[] = (() => {
                 if (!log.planner_output) return []
                 try {
@@ -2029,79 +2028,21 @@ export function SimpleAssist() {
 
                   {/* AI Assistant Plain Text Response */}
                   <div className="flex flex-col gap-1.5 self-start w-full select-text max-w-full py-1 animate-scale-in">
-                    <div className="flex items-center gap-2.5 select-none text-[var(--text-muted)]">
+                    <div className="flex items-center gap-2 select-none text-[var(--text-muted)]">
                       <button
-                        onClick={() => setExpandedIds(prev => ({ ...prev, [log.id]: !prev[log.id] }))}
-                        className="flex items-center gap-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] transition-colors cursor-pointer"
-                        title="Toggle prompt details"
+                        onClick={() => setSelectedTelemetryLog(log as AssistLogEntry)}
+                        className="flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] transition-colors cursor-pointer shadow-2xs"
+                        title="Open detailed telemetry and context breakdown"
                       >
+                        <Activity className="w-3 h-3 text-[var(--accent-brown)]" />
                         <span>Telemetry</span>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={`w-2.5 h-2.5 transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}>
-                          <path d="m9 18 6-6-6-6" />
-                        </svg>
+                        {(log.total_tokens || log.prompt_tokens) ? (
+                          <span className="font-mono text-[9px] text-[var(--text-muted)]">
+                            · {(log.total_tokens || ((log.prompt_tokens || 0) + (log.completion_tokens || 0))).toLocaleString()} toks
+                          </span>
+                        ) : null}
                       </button>
                     </div>
-                    {isExpanded && (
-                      <div className="text-[10px] font-mono text-[var(--text-secondary)] leading-normal select-text whitespace-pre-wrap mt-1 p-2 bg-[var(--bg-expanded)]/50 border border-[var(--border)] rounded-[6px] animate-fade-in w-full flex flex-col gap-3">
-                        {((log.ref_files && log.ref_files.length > 0) || log.selected_text || plannerContextFiles.length > 0) && (
-                          <div className="flex flex-col gap-1 border-b border-[var(--border)] pb-2 mb-1 select-none">
-                            {log.ref_files?.map((file) => (
-                              <div key={file.path} className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] font-sans">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
-                                  <circle cx="12" cy="12" r="3" />
-                                </svg>
-                                <span>Read {file.name}</span>
-                              </div>
-                            ))}
-                            {plannerContextFiles.map((filepath) => {
-                              return (
-                                <div key={filepath} className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] font-sans">
-                                  <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
-                                    <circle cx="12" cy="12" r="3" />
-                                  </svg>
-                                  <span>{filepath}</span>
-                                </div>
-                              )
-                            })}
-                            {log.selected_text && (
-                              <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] font-sans">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
-                                  <circle cx="12" cy="12" r="3" />
-                                </svg>
-                                <span>Read editor selection ({log.selected_text.length} Ch)</span>
-                              </div>
-                            )}
-                            {log.tool_calls?.map((t, i) => (
-                              <div key={`tool-${i}`} className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] font-sans">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                                </svg>
-                                <span>{t.tool}{t.detail ? ` ${t.detail}` : ''}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {log.planner_system_prompt && (
-                          <div className="flex flex-col gap-1">
-                            <span className="text-[9px] uppercase tracking-widest font-sans text-[var(--text-muted)] font-semibold">① Planner</span>
-                            <div><strong>System:</strong> {log.planner_system_prompt}</div>
-                            <div className="mt-1"><strong>User:</strong> {log.planner_user_prompt}</div>
-                            <div className="mt-1"><strong>Output:</strong> {log.planner_output}</div>
-                          </div>
-                        )}
-                        {log.planner_system_prompt && (
-                          <div className="border-t border-[var(--border)] pt-2 mt-1" />
-                        )}
-                        <div className="flex flex-col gap-1">
-                          <span className="text-[9px] uppercase tracking-widest font-sans text-[var(--text-muted)] font-semibold">{log.planner_system_prompt ? '② Generator' : 'Prompt'}</span>
-                          <div><strong>System:</strong> {log.system_prompt}</div>
-                          <div className="mt-1"><strong>User:</strong> {log.user_prompt}</div>
-                        </div>
-                      </div>
-                    )}
                     {/* Thinking dropdown — visible when thinking output exists */}
                     {log.thinking_output && (
                       <div className="mt-0.5">
@@ -2277,6 +2218,14 @@ export function SimpleAssist() {
       {selectedImage && (
         <ImageDetailPopup log={selectedImage} onClose={() => setSelectedImage(null)} />
       )}
+
+      {/* Assist Telemetry & Context Inspector Dialog */}
+      <AssistTelemetryModal
+        key={selectedTelemetryLog?.id ?? 'none'} // a fresh modal, on its first tab, per log
+        isOpen={Boolean(selectedTelemetryLog)}
+        onClose={() => setSelectedTelemetryLog(null)}
+        log={selectedTelemetryLog}
+      />
     </div>
   )
 }
