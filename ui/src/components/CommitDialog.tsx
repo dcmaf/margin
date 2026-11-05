@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import { X, GitCommit, Sparkles, Loader2, AlertTriangle, FileText, Image as ImageIcon } from 'lucide-react'
+import { X, GitCommit, Sparkles, Loader2, Activity, AlertTriangle, FileText, Image as ImageIcon } from 'lucide-react'
 import { API_BASE } from '../lib/api'
+import { TelemetryViewerModal, type TelemetryData } from './TelemetryViewerModal'
 import { useEditorStore } from '../stores/editorStore'
 import {
   buildCommitFiles,
@@ -239,6 +240,8 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
   const [isAiGenerating, setIsAiGenerating] = useState(false)
   const [hasGenerated, setHasGenerated] = useState(false)
   const [aiError, setAiError] = useState<string | null>(null)
+  const [telemetry, setTelemetry] = useState<TelemetryData | null>(null)
+  const [showTelemetry, setShowTelemetry] = useState(false)
   const [openCount, setOpenCount] = useState(0)
   const titleInputRef = useRef<HTMLInputElement>(null)
   const { preview, show: showPreview, hide: hidePreview } = useThumbnailPreview()
@@ -299,6 +302,7 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
         return
       }
       const data = await res.json()
+      if (data.telemetry) setTelemetry(data.telemetry)
       const cleaned = cleanGeneratedMessage(data.title || '', data.comment || '')
       if (cleaned.title) {
         setTitle(cleaned.title)
@@ -327,6 +331,8 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
       setOverrides(new Map())
       setHasGenerated(false)
       setAiError(null)
+      setTelemetry(null)
+      setShowTelemetry(false)
       setOpenCount((n) => n + 1)
     }
   }
@@ -345,12 +351,14 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
   useEffect(() => {
     if (!isOpen) return
     const handleKeyDown = (e: KeyboardEvent) => {
+      // While the telemetry viewer is open, Escape belongs to it (one level back per press).
+      if (showTelemetry) return
       if (e.key === 'Escape' && !isCommitting) onClose()
       else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') submit()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onClose, isCommitting, submit])
+  }, [isOpen, onClose, isCommitting, submit, showTelemetry])
 
   if (!isOpen) return null
 
@@ -412,16 +420,32 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={generateCommitMessage}
-                disabled={isAiGenerating || isCommitting || noneSelected}
-                title={noneSelected ? 'Select at least one file' : 'Generate a commit message from the selected files'}
-                className="text-[10px] text-[var(--accent-brown)] hover:text-[var(--accent-brown-hover)] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:underline"
-              >
-                <Sparkles className="w-2.5 h-2.5" />
-                <span>{hasGenerated ? 'Regenerate' : 'Generate'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {telemetry && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTelemetry(true)}
+                    className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] bg-[var(--bg-hover)] hover:bg-[var(--border-subtle)]/40 px-2 py-0.5 rounded-[4px] border border-[var(--border-subtle)] flex items-center gap-1 transition-all cursor-pointer"
+                    title="View LLM prompts, raw output & token telemetry"
+                  >
+                    <Activity className="w-3 h-3 text-[var(--accent-brown)]" />
+                    <span>Telemetry</span>
+                    {telemetry.usage?.total_tokens ? (
+                      <span className="text-[9px] text-[var(--text-muted)] font-mono">({telemetry.usage.total_tokens}t)</span>
+                    ) : null}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={generateCommitMessage}
+                  disabled={isAiGenerating || isCommitting || noneSelected}
+                  title={noneSelected ? 'Select at least one file' : 'Generate a commit message from the selected files'}
+                  className="text-[10px] text-[var(--accent-brown)] hover:text-[var(--accent-brown-hover)] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:underline"
+                >
+                  <Sparkles className="w-2.5 h-2.5" />
+                  <span>{hasGenerated ? 'Regenerate' : 'Generate'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Commit Title Input */}
@@ -565,6 +589,13 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
           </div>
         </form>
       </div>
+
+      <TelemetryViewerModal
+        isOpen={showTelemetry}
+        onClose={() => setShowTelemetry(false)}
+        title={`Git Commit (${fileName})`}
+        telemetry={telemetry}
+      />
     </div>
   )
 }

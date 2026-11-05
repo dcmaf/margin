@@ -310,6 +310,57 @@ describe('CommitDialog', () => {
     expect(container.textContent).toContain('Regenerate')
   })
 
+  it('shows a telemetry badge after generating and opens the telemetry viewer', async () => {
+    const telemetry = {
+      model: 'gpt-4o-mini',
+      usage: { prompt_tokens: 100, completion_tokens: 25, total_tokens: 125 },
+      duration_s: 0.95,
+      system_prompt: 'You are a git commit assistant',
+      user_prompt: 'Diff to summarize',
+      raw_output: '{"title": "feat(ch01): introduce character"}',
+    }
+    fetchMock.mockImplementation((url: string) =>
+      String(url).includes('/generate-commit-message')
+        ? Promise.resolve(jsonResponse({ title: 'feat(ch01): introduce character', comment: 'Added dialogue', telemetry }))
+        : routeFetch(url)
+    )
+    const onClose = vi.fn()
+    await act(async () => {
+      root.render(
+        <CommitDialog
+          isOpen={true}
+          onClose={onClose}
+          onCommit={async () => {}}
+          filePath="chapters/chapter-1.md"
+          baseContent=""
+          currentContent="Content"
+        />
+      )
+    })
+
+    // No telemetry before a generation has run
+    expect(container.textContent).not.toContain('Telemetry')
+    await clickButton('Generate')
+    expect(container.textContent).toContain('Telemetry')
+    expect(container.textContent).toContain('(125t)')
+
+    const telemetryBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Telemetry'))
+    act(() => {
+      telemetryBtn?.click()
+    })
+    expect(document.body.textContent).toContain('Telemetry — Git Commit (chapter-1.md)')
+    expect(document.body.textContent).toContain('Prompt: 100')
+    expect(document.body.textContent).toContain('Output: 25')
+    expect(document.body.textContent).toContain('Total: 125')
+
+    // Escape closes the viewer only, not the commit dialog
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    expect(document.body.textContent).not.toContain('Telemetry — Git Commit')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('disables generation when nothing is selected', async () => {
     await renderDialog()
     await act(async () => {

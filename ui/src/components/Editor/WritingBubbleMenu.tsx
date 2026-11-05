@@ -6,6 +6,7 @@ import { ChevronDown, Check, TextIcon, Heading1, Heading2, Heading3, ChevronsUpD
 import { useEditorStore } from '../../stores/editorStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { toast } from '../../stores/toastStore'
+import { viewTelemetryAction } from '../../stores/telemetryViewerStore'
 import { API_BASE } from '../../lib/api'
 import { streamSSE } from '../../lib/stream-sse'
 import { applyHarnessResult, type HarnessApplyResult } from '../../lib/applyHarnessResult'
@@ -605,7 +606,10 @@ export function WritingBubbleMenu() {
             sessionRangeRef.current = null
         } catch (err) {
             console.error('Imagine failed:', err)
-            toast.error(`Imagine failed: ${err instanceof Error ? err.message : 'Unknown error'}`)
+            toast.error(
+                `Imagine failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+                viewTelemetryAction(err, 'Image generation (failed)'),
+            )
         } finally {
             setImagineBusy(false)
         }

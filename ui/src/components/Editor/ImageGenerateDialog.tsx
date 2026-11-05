@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Maximize2, Sparkles } from 'lucide-react'
+import { Activity, Loader2, Maximize2, Sparkles } from 'lucide-react'
 import { useEditorStore } from '../../stores/editorStore'
 import { useImageGenStore } from '../../stores/imageGenStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useImageVariantsStore } from '../../stores/imageVariantsStore'
 import { toast } from '../../stores/toastStore'
-import { draftImagePrompt, generateImage, insertStoredImageAt, replaceImageSrc } from '../../lib/media'
+import { ImagineRequestError, draftImagePrompt, generateImage, insertStoredImageAt, replaceImageSrc } from '../../lib/media'
 import type { DraftImagePromptResult } from '../../lib/media'
+import type { TelemetryData } from '../../lib/telemetry'
+import { TelemetryViewerModal } from '../TelemetryViewerModal'
 import { imageStyleOptions } from './imageStyleOptions'
 import { Dropdown } from '../Dropdown'
 import { generationModelLabel, useImageProviderPick } from '../../lib/imageProviderPick'
@@ -53,11 +55,18 @@ function ImageGenerateDialog() {
   }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Telemetry of the failed request behind `error`, when the server sent it.
+  const [errorTelemetry, setErrorTelemetry] = useState<{ title: string; data: TelemetryData } | null>(null)
+  const [viewing, setViewing] = useState<{ title: string; data: TelemetryData } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const cancelledRef = useRef(false)
   const [drafting, setDrafting] = useState(false)
   const [draft, setDraft] = useState<Omit<DraftImagePromptResult, 'prompt'> | null>(null)
   const draftAbortRef = useRef<AbortController | null>(null)
+  // The last successful draft's telemetry, sent with the generation so the
+  // run's record covers context → prompt → image. Kept apart from `draft`,
+  // which a provider switch clears (its length info no longer applies).
+  const [draftTelemetry, setDraftTelemetry] = useState<TelemetryData | null>(null)
   // What the draft should focus on. Its own field (not the prompt box) so
   // the option is visible and a redraft never feeds on the last draft.
   const [guidance, setGuidance] = useState('')
@@ -99,6 +108,7 @@ function ImageGenerateDialog() {
       node.type.name === 'horizontalRule' ? '***' : '')
     setDrafting(true)
     setError(null)
+    setErrorTelemetry(null)
     const ctrl = new AbortController()
     draftAbortRef.current = ctrl
     try {
@@ -113,11 +123,15 @@ function ImageGenerateDialog() {
       const { prompt: drafted, ...info } = result
       setPrompt(drafted)
       setDraft(info)
+      setDraftTelemetry(info.telemetry)
       textareaRef.current?.focus()
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
       const msg = err instanceof Error ? err.message : 'Prompt drafting failed'
       setError(msg)
+      if (err instanceof ImagineRequestError && err.telemetry) {
+        setErrorTelemetry({ title: 'Imagine prompt draft (failed)', data: err.telemetry })
+      }
       toast.error(msg)
     } finally {
       if (draftAbortRef.current === ctrl) {
@@ -144,6 +158,7 @@ function ImageGenerateDialog() {
     if (!prompt.trim() || overLimit) return
     setBusy(true)
     setError(null)
+    setErrorTelemetry(null)
     cancelledRef.current = false
     const ctrl = new AbortController()
     abortRef.current = ctrl
@@ -155,6 +170,7 @@ function ImageGenerateDialog() {
         endpointId,
         // Re-imagine: the new image joins the replaced one's variant group.
         replaces: dialog.replaceSrc ?? null,
+        draftTelemetry,
         signal: ctrl.signal,
       })
       // Recorded server-side even if the swap below is dropped, so the
@@ -180,13 +196,16 @@ function ImageGenerateDialog() {
         // cuts, newlines, Markdown-significant chars) into the image markup.
         insertStoredImageAt(editor, anchor, path, 'generated image')
       }
-      // Runs are recorded server-side (prompt, seed, asset) and viewable in
-      // Settings → Images → Recent generations — the dialog stays minimal.
+      // Runs are recorded server-side (prompt, seed, asset, telemetry):
+      // the image's pill and the history view open the run's telemetry.
       closeDialog()
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
       const msg = err instanceof Error ? err.message : 'Image generation failed'
       setError(msg)
+      if (err instanceof ImagineRequestError && err.telemetry) {
+        setErrorTelemetry({ title: 'Image generation (failed)', data: err.telemetry })
+      }
       toast.error(msg)
     } finally {
       if (!cancelledRef.current) setBusy(false)
@@ -291,7 +310,23 @@ function ImageGenerateDialog() {
               : 'No character or reference files matched this scene')}
             {draft?.trimmed && ' · trimmed to fit'}
           </span>
-          <PromptCount prompt={prompt} budget={budget} className="shrink-0" />
+          <span className="flex shrink-0 items-center gap-2">
+            {draft?.telemetry && (
+              <button
+                type="button"
+                onClick={() => setViewing({ title: 'Imagine prompt draft', data: draft.telemetry! })}
+                title="View how the context and prompt were built: prompts, raw output, files and tokens"
+                className="flex items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] cursor-pointer"
+              >
+                <Activity className="w-3 h-3 text-[var(--accent-brown)]" />
+                <span>Telemetry</span>
+                {draft.telemetry.usage?.total_tokens ? (
+                  <span className="font-mono text-[9px] text-[var(--text-muted)]">({draft.telemetry.usage.total_tokens}t)</span>
+                ) : null}
+              </button>
+            )}
+            <PromptCount prompt={prompt} budget={budget} />
+          </span>
         </p>
         <PromptLimitWarning prompt={prompt} budget={budget} className="mt-1" />
         {bigEditor && (
@@ -347,7 +382,19 @@ function ImageGenerateDialog() {
           Manage looks in Settings
         </button>
         {error && (
-          <p className="mt-3 text-[12px] leading-relaxed text-[var(--danger)]">{error}</p>
+          <p className="mt-3 text-[12px] leading-relaxed text-[var(--danger)]">
+            {error}
+            {errorTelemetry && (
+              <button
+                type="button"
+                onClick={() => setViewing(errorTelemetry)}
+                className="ml-2 inline-flex items-center gap-1 align-middle text-[11px] text-[var(--text-secondary)] underline underline-offset-2 hover:text-[var(--text-heading)] cursor-pointer"
+              >
+                <Activity className="w-3 h-3" />
+                View telemetry
+              </button>
+            )}
+          </p>
         )}
         <div className="mt-4 flex justify-end gap-2">
           <button
@@ -367,6 +414,12 @@ function ImageGenerateDialog() {
           </button>
         </div>
       </div>
+      <TelemetryViewerModal
+        isOpen={viewing !== null}
+        onClose={() => setViewing(null)}
+        title={viewing?.title ?? ''}
+        telemetry={viewing?.data ?? null}
+      />
     </div>
   )
 }

@@ -30,10 +30,28 @@ export function Toaster() {
                 ? <X size={13} className={GLYPH_STYLES[t.kind]} />
                 : <Check size={13} className={GLYPH_STYLES[t.kind]} />}
             </span>
-            <span className={`text-[12.5px] leading-snug ${t.kind === 'error' ? 'text-red-500' : 'text-[var(--text-heading)]'}`}>
+            {/* Provider errors can be long: clamp here, the full text is in the title and the telemetry. */}
+            <span
+              title={t.message}
+              className={`text-[12.5px] leading-snug line-clamp-4 break-words ${t.kind === 'error' ? 'text-red-500' : 'text-[var(--text-heading)]'}`}
+            >
               {t.message}
             </span>
           </button>
+          {t.action && (
+            <div className="flex justify-end px-3 pb-2 -mt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  t.action!.run()
+                  dismiss(t.id)
+                }}
+                className="text-[11.5px] font-medium text-[var(--accent-brown)] hover:text-[var(--accent-brown-hover)] underline underline-offset-2 cursor-pointer"
+              >
+                {t.action.label}
+              </button>
+            </div>
+          )}
           <button
             type="button"
             aria-label="Dismiss notification"
