@@ -30,6 +30,7 @@ export default {
                         ]
                     },
                     { text: 'Writing Guide', link: '/writing-guide' },
+                    { text: 'Exporting', link: '/export' },
                     { text: 'Debugging', link: '/debugging' }
                 ]
             }
