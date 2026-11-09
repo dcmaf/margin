@@ -13,6 +13,7 @@ import {
   Trash2,
   Plus,
   AlertTriangle,
+  Download,
   ArrowUp,
   GitCommitHorizontal,
   RotateCcw,
@@ -21,6 +22,8 @@ import {
   X,
 } from 'lucide-react'
 import { useEditorStore, type FileEntry, type ApiFileItem, type FileStatus } from '../stores/editorStore'
+import { useExportStore } from '../stores/exportStore'
+import { workspaceDisplayName } from '../lib/workspaceName'
 import { useSettingsStore } from '../stores/settingsStore'
 import { PanelsControl } from './PanelsControl'
 import { toast } from '../stores/toastStore'
@@ -1263,14 +1266,7 @@ export function FileSidebar({
   }, [currentFilePath, commitMessage, commitScope, isCommitting, onSaveCurrentFile, setShowCommitModal, setCommitMessage])
 
   const profiles = settings?.workspace_profiles || []
-  const activeName = (() => {
-    const linked = settings?.linked_workspace_dir
-    if (!linked) return 'sample-workspace'
-    const match = profiles.find((p) => p.path === linked)
-    if (match) return match.name
-    const base = linked.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
-    return base || linked
-  })()
+  const activeName = workspaceDisplayName(settings)
 
   const handleSwitchWorkspace = useCallback(async (path: string | null) => {
     setShowSwitcher(false)
@@ -1433,6 +1429,14 @@ export function FileSidebar({
                 </div>
               )}
             </div>
+            <button
+              onClick={() => useExportStore.getState().openProjectExport()}
+              className={`${diffMode ? 'hidden' : 'flex'} items-center justify-center w-7 h-7 shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--border-sidebar)]/60 rounded-[6px] transition-all cursor-pointer active:scale-[0.95]`}
+              data-tip="Export… (Ctrl/⌘+Shift+E)"
+              aria-label="Export project"
+            >
+              <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
             {/* Diff toggle: baseline selection lives in the pill under the
                 search row (diff mode only) — no button pops in beside this. */}
             <button
@@ -1700,6 +1704,24 @@ export function FileSidebar({
                   handleRenameFile(ctxMenu.file as string)
                 }}
               />
+              {(() => {
+                const filePath = ctxMenu.file as string
+                const fileEntry = openedFiles.find((f) => f.path === filePath)
+                const isExportable =
+                  !fileEntry?.deleted &&
+                  filePath.toLowerCase().endsWith('.md') &&
+                  !filePath.startsWith('prompts/')
+                return isExportable ? (
+                  <CtxItem
+                    icon={<Download className="w-3.5 h-3.5" strokeWidth={2} />}
+                    label="Export…"
+                    onClick={() => {
+                      setCtxMenu(null)
+                      useExportStore.getState().openExport(filePath)
+                    }}
+                  />
+                ) : null
+              })()}
               <CtxItem
                 icon={<Trash2 className="w-3.5 h-3.5" strokeWidth={2} />}
                 label="Delete"

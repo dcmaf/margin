@@ -1,5 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { PanelsControl } from '../components/PanelsControl'
+import { ExportModal } from '../components/export/ExportModal'
+import { useExportStore } from '../stores/exportStore'
 import { NovelEditor } from '../components/Editor/NovelEditor'
 import { SimpleAssist } from '../components/SimpleAssist'
 import { FileSidebar } from '../components/FileSidebar'
@@ -441,6 +443,23 @@ export default function SimpleEditor() {
     useEditorStore.getState().setSaveActiveFile(() => handleSave())
     return () => useEditorStore.getState().setSaveActiveFile(null)
   }, [handleSave])
+
+  const isExportOpen = useExportStore((s) => s.isOpen)
+  const exportStart = useExportStore((s) => s.start)
+  const closeExport = useExportStore((s) => s.closeExport)
+  const flushBeforeExport = useCallback(() => handleSave(), [handleSave])
+
+  // Mod+Shift+E opens a whole-project Export (same as the files panel button).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== 'e') return
+      e.preventDefault()
+      if (useExportStore.getState().isOpen) return
+      useExportStore.getState().openProjectExport()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const handleStageOrSnapshot = async () => {
     if (!currentFilePath) return
@@ -973,6 +992,9 @@ export default function SimpleEditor() {
       )}
 
       <HoverTooltip />
+      {isExportOpen && (
+        <ExportModal start={exportStart} onClose={closeExport} onBeforeExport={flushBeforeExport} />
+      )}
     </div>
   )
 }

@@ -29,7 +29,8 @@ export interface ParsedImageMarkdown {
   align: ImageAlign | null
 }
 
-const IMAGE_MD_RE = /^!\[([^\]]*)\]\((\S+?)(?:\s+"((?:[^"\\]|\\.)*)")?\)$/
+const DEST_PAT = '(<[^<>\\r\\n]+>|(?:[^\\s()]+|\\([^\\s()]*\\))+)'
+const IMAGE_MD_RE = new RegExp(`^!\\[([^\\]]*)\\]\\(${DEST_PAT}(?:\\s+"((?:[^"\\\\]|\\\\.)*)")?\\)$`)
 const DIMS_SUFFIX_RE = /^(.*)\|(?:(\d+)x(\d+)|(\d+)|x(\d+))$/
 const ALIGN_SUFFIX_RE = /\{align=(left|center|right)\}$/
 
@@ -55,9 +56,11 @@ export function parseImageMarkdown(text: string): ParsedImageMarkdown | null {
   const m = IMAGE_MD_RE.exec(core)
   if (!m) return null
   const { alt, width, height } = splitAltDims(m[1])
+  const rawSrc = m[2]
+  const src = rawSrc.startsWith('<') && rawSrc.endsWith('>') ? rawSrc.slice(1, -1) : rawSrc
   return {
     alt,
-    src: m[2],
+    src,
     title: m[3] ? m[3].replace(/\\"/g, '"') : null,
     width,
     height,
