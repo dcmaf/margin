@@ -40,6 +40,15 @@ describe('parseImageMarkdown', () => {
     })
   })
 
+  it('parses parenthesized and angle-bracketed destinations', () => {
+    expect(parseImageMarkdown('![chart](assets/diagram(1).png "my chart"){align=right}')).toMatchObject({
+      alt: 'chart', src: 'assets/diagram(1).png', title: 'my chart', align: 'right',
+    })
+    expect(parseImageMarkdown('![alt](<assets/diagram (1).png>)')).toMatchObject({
+      alt: 'alt', src: 'assets/diagram (1).png',
+    })
+  })
+
   it('returns null for malformed syntax', () => {
     expect(parseImageMarkdown('not markdown')).toBeNull()
     expect(parseImageMarkdown('')).toBeNull()

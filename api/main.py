@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from api.routers import assist, workspace, settings, harnesses, images, git
+from api.routers import assist, workspace, settings, harnesses, images, git, export
 
 app = FastAPI(title="SLM Writing Engine API")
 
@@ -14,6 +14,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Export downloads carry their filename and warnings in headers.
+    expose_headers=["Content-Disposition", "X-Export-Warnings"],
 )
 
 app.include_router(assist.router)
@@ -22,6 +24,7 @@ app.include_router(git.router)
 app.include_router(settings.router)
 app.include_router(harnesses.router)
 app.include_router(images.router)
+app.include_router(export.router)
 
 @app.get("/")
 def root():
