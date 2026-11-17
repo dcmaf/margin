@@ -1,8 +1,26 @@
 import React, { useState, useEffect, useEffectEvent, useRef, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
-import { AtSign, Check, ChevronDown, ChevronRight, Code2, Eye, Brain, MousePointer2, Settings, Trash2, Activity } from 'lucide-react'
+import {
+  Activity,
+  AlertTriangle,
+  AtSign,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Code2,
+  Eye,
+  MessageSquare,
+  MousePointer2,
+  Settings,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
+import { useReviewIssueStore, withReviewAlternatives, type ReviewIssue } from '../stores/reviewIssueStore'
 import { toast } from '../stores/toastStore'
 import { API_BASE } from '../lib/api'
 import { streamSSE } from '../lib/stream-sse'
@@ -13,13 +31,16 @@ import { HarnessIcon } from './HarnessIcon'
 import { saveCurrentFile } from '../lib/saveFile'
 import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
 import { AssistTelemetryModal, type AssistLogEntry } from './AssistTelemetryModal'
+import { ReviewPanel } from './Review/ReviewPanel'
+import { StartReviewConfirmModal } from './Review/StartReviewConfirmModal'
+import { ThinkingDropdown } from './ThinkingDropdown'
 import type { AssistMode, FileEntry } from '../stores/editorStore'
 import { getStoredCurrentMode } from '../lib/sessionRestoration'
 
 interface SimpleLogEntry {
   id: string
   timestamp: string
-  mode: 'chat' | 'edit_plan' | 'edit_write'
+  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review'
   session_id?: string
   system_prompt: string
   user_prompt: string
@@ -264,7 +285,7 @@ function getInputData(el: HTMLElement): {
   rawClone.querySelectorAll<HTMLElement>('.inline-chip').forEach((chip) => {
     chip.remove()
   })
-  const rawText = rawClone.textContent?.replace(/[\u200B\s]/g, '').trim() ?? ''
+  const rawText = rawClone.textContent?.replace(/\u200B/g, '').trim() ?? ''
 
   const clone = el.cloneNode(true) as HTMLElement
   clone.querySelectorAll<HTMLElement>('.inline-chip').forEach((chip) => {
@@ -401,32 +422,6 @@ function inlineMarkdown(text: string): React.ReactNode[] {
   return parts
 }
 
-function ThinkingDropdown({ text, defaultOpen = false }: { text: string; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen)
-
-  return (
-    <div className="flex flex-col gap-0 self-start w-full mb-0">
-      <button
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] font-sans hover:text-[var(--text-secondary)] transition-colors select-none py-0.5 w-fit"
-      >
-        <svg
-          className={`w-2.5 h-2.5 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
-          viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-        >
-          <path d="m9 18 6-6-6-6" />
-        </svg>
-        {text && !open ? 'Thought Process' : open ? 'Thought Process' : 'Thinking'}
-      </button>
-      {open && (
-        <div className="font-mono text-[10px] text-[var(--text-muted)] leading-relaxed max-h-[120px] overflow-y-auto whitespace-pre-wrap pl-4 border-l border-[var(--border-subtle)] mt-1">
-          {text}
-        </div>
-      )}
-    </div>
-  )
-}
 
 export function SimpleAssist() {
   const {
@@ -439,10 +434,48 @@ export function SimpleAssist() {
   const currentFilePath = useEditorStore((s) => s.currentFilePath)
   const updateFileContent = useEditorStore((s) => s.updateFileContent)
   const [isWorking, setIsWorking] = useState(false)
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  useEffect(() => {
+    if (isWorking) {
+      setElapsedSeconds(0)
+      elapsedTimerRef.current = setInterval(() => {
+        setElapsedSeconds(prev => prev + 1)
+      }, 1000)
+    } else {
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current)
+        elapsedTimerRef.current = null
+      }
+    }
+    return () => {
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current)
+        elapsedTimerRef.current = null
+      }
+    }
+  }, [isWorking])
+
+  const formatElapsed = (seconds: number): string => {
+    const mins = Math.floor(seconds / 60)
+    const secs = seconds % 60
+    return `${mins}:${secs.toString().padStart(2, '0')}`
+  }
   const [isPlanning, setIsPlanning] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
   const [plannerContextFiles, setPlannerContextFiles] = useState<string[]>([])
-  const [streamingThinkingText, setStreamingThinkingText] = useState('')
+  const [streamingThinkingText, setStreamingThinkingState] = useState('')
+  // Updates are computed here, from a ref, instead of in a React updater function. The
+  // callers mirror the text into the review store, and React runs updater functions
+  // during render, where a store update triggers "Cannot update a component while
+  // rendering a different component".
+  const streamingThinkingRef = useRef('')
+  const setStreamingThinkingText = useCallback((next: string | ((prev: string) => string)) => {
+    const value = typeof next === 'function' ? next(streamingThinkingRef.current) : next
+    streamingThinkingRef.current = value
+    setStreamingThinkingState(value)
+  }, [])
   const [streamingChatText, setStreamingChatText] = useState('')
   const [instructionText, setInstructionText] = useState('')
   const [rawInstructionText, setRawInstructionText] = useState('')
@@ -479,6 +512,75 @@ export function SimpleAssist() {
   const [noticeText, setNoticeText] = useState('')
   const [showHarnessDropdown, setShowHarnessDropdown] = useState(false)
   const harnessDropdownRef = useRef<HTMLDivElement>(null)
+  const [showModeDropdown, setShowModeDropdown] = useState(false)
+  const modeDropdownRef = useRef<HTMLDivElement>(null)
+
+  const {
+    issues: reviewIssues,
+    isReviewing,
+    reviewProgress,
+    reviewError,
+    maxIssues,
+    setMaxIssues,
+    addIssues: addReviewIssues,
+    clearAllIssues,
+    setIsReviewing,
+    setReviewProgress,
+    setReviewError,
+    setReviewThinkingText,
+    reviewPrompt,
+    setReviewPrompt,
+    reviewLogId,
+    setReviewLogId,
+    setReviewSessionId,
+    setReviewAuthorGoal,
+    setReviewContextFiles,
+    setReviewReferenceChapters,
+    reanchorActiveIssues,
+  } = useReviewIssueStore()
+
+  const thinkingBufferRef = useRef<string>('')
+  const thinkingFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const reviewStageHeadersRef = useRef<Set<string>>(new Set())
+
+  const flushThinkingBuffer = useCallback((isReview = false) => {
+    if (thinkingFlushTimerRef.current) {
+      clearTimeout(thinkingFlushTimerRef.current)
+      thinkingFlushTimerRef.current = null
+    }
+    const pending = thinkingBufferRef.current
+    if (!pending) return
+    thinkingBufferRef.current = ''
+
+    setStreamingThinkingText(prev => {
+      const updated = prev ? prev + pending : pending
+      if (isReview) {
+        setReviewThinkingText(updated)
+      }
+      return updated
+    })
+  }, [setReviewThinkingText, setStreamingThinkingText])
+
+  const appendThinkingChunk = useCallback((chunk: string, isReview = false) => {
+    if (!chunk) return
+    thinkingBufferRef.current += chunk
+
+    if (!thinkingFlushTimerRef.current) {
+      thinkingFlushTimerRef.current = setTimeout(() => {
+        thinkingFlushTimerRef.current = null
+        flushThinkingBuffer(isReview)
+      }, 50)
+    }
+  }, [flushThinkingBuffer])
+
+  useEffect(() => {
+    return () => {
+      if (thinkingFlushTimerRef.current) {
+        clearTimeout(thinkingFlushTimerRef.current)
+      }
+    }
+  }, [])
+
   // Endpoint flyout: nested beside the harness menu, positioned left/right
   // by measured space. Selection funnels through the same settings fields
   // the Settings → Endpoints tab writes — one selection model, not two.
@@ -486,6 +588,8 @@ export function SimpleAssist() {
   // Portaled to body: the assist panel clips absolutely-positioned children.
   const [endpointFlyoutPos, setEndpointFlyoutPos] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
   const endpointFlyoutRef = useRef<HTMLDivElement>(null)
+  const [showStartReviewModal, setShowStartReviewModal] = useState(false)
+  const [suggestionProgress, setSuggestionProgress] = useState<{ ready: number; total: number } | null>(null)
   const harnessMenuRef = useRef<HTMLDivElement>(null)
   const [activeToolRows, setActiveToolRows] = useState<Array<{ tool: string; detail: string }>>([])
   const harnessBaseRef = useRef('')
@@ -563,9 +667,19 @@ export function SimpleAssist() {
       abortRef.current.abort()
       abortRef.current = null
     }
+    if (isReviewing) {
+      setIsReviewing(false)
+      setIsWorking(false)
+      setIsPlanning(false)
+      setIsGenerating(false)
+      setReviewProgress(null)
+    }
     if (activeSessionId) {
       try {
-        await fetch(`${API_BASE}/api/assist/simple/stop/${activeSessionId}`, { method: 'POST' })
+        await fetch(`${API_BASE}/api/assist/simple/stop/${activeSessionId}`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(10000),
+        })
       } catch (err) {
         console.error('Failed to call stop endpoint', err)
       }
@@ -726,6 +840,18 @@ export function SimpleAssist() {
     return Math.max(0, 100 - percentUsed)
   }, [percentUsed])
 
+  const latestReviewLog = useMemo(() => {
+    // The previous run's telemetry is not this run's; show none until the new run logs
+    if (isReviewing && !reviewLogId) return null
+    if (reviewLogId) {
+      const match = historyLogs.find(l => l.id === reviewLogId)
+      if (match) return match
+    }
+    const sessionMatch = filteredLogs.slice().reverse().find(l => l.mode === 'review')
+    if (sessionMatch) return sessionMatch
+    return historyLogs.slice().reverse().find(l => l.mode === 'review') || null
+  }, [historyLogs, filteredLogs, reviewLogId, isReviewing])
+
   const loadInitialData = useEffectEvent(() => {
     fetchLogs()
     fetch(`${API_BASE}/api/harnesses`)
@@ -755,12 +881,17 @@ export function SimpleAssist() {
     setHistoryView('chats')
     setActiveSessionId(crypto.randomUUID())
     setPlannerContextFiles([])
-    setStreamingThinkingText('')
+    // The state setter, not setStreamingThinkingText: this runs during render, where the
+    // ref must not be written. The effect below resets the ref.
+    setStreamingThinkingState('')
     setStreamingChatText('')
     setActiveToolRows([])
     setActiveHarness('none')
     setNoticeText('')
   }
+  useEffect(() => {
+    streamingThinkingRef.current = ''
+  }, [linkedWorkspaceDir])
 
   useEffect(() => {
     if (historyLogs.length > 0 || isWorking || errorText) {
@@ -780,12 +911,15 @@ export function SimpleAssist() {
           setShowEndpointFlyout(false)
         }
       }
+      if (modeDropdownRef.current && !modeDropdownRef.current.contains(e.target as Node)) {
+        setShowModeDropdown(false)
+      }
     }
-    if (showFileDropdown || showHarnessDropdown || showEndpointFlyout) {
+    if (showFileDropdown || showHarnessDropdown || showEndpointFlyout || showModeDropdown) {
       document.addEventListener('mousedown', handleClickOutside)
     }
     return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [showFileDropdown, showHarnessDropdown, showEndpointFlyout])
+  }, [showFileDropdown, showHarnessDropdown, showEndpointFlyout, showModeDropdown])
 
   // Portaled menus are position snapshots — dismiss on scroll/resize.
   useEffect(() => {
@@ -989,8 +1123,9 @@ export function SimpleAssist() {
             setIsPlanning(false)
             setIsGenerating(true)
           } else if (status === 'thinking_chunk') {
-            setStreamingThinkingText(prev => prev + (data.chunk as string))
+            appendThinkingChunk(data.chunk as string, false)
           } else if (status === 'chunk') {
+            flushThinkingBuffer(false)
             setIsPlanning(false)
             setIsGenerating(true)
             if (harness !== 'none') {
@@ -1127,6 +1262,7 @@ export function SimpleAssist() {
       }
     } finally {
       endAiRun(run)
+      flushThinkingBuffer(false)
       setIsWorking(false)
       setIsPlanning(false)
       setIsGenerating(false)
@@ -1221,12 +1357,14 @@ export function SimpleAssist() {
             setIsPlanning(false)
             setIsGenerating(true)
           } else if (status === 'thinking_chunk') {
-            setStreamingThinkingText(prev => prev + (data.chunk as string))
+            appendThinkingChunk(data.chunk as string, false)
           } else if (status === 'chunk') {
+            flushThinkingBuffer(false)
             setIsPlanning(false)
             setIsGenerating(true)
             setStreamingChatText(prev => prev + (data.chunk as string))
           } else if (status === 'tool') {
+            flushThinkingBuffer(false)
             // All four harnesses stream structured events and emit tool rows.
             setIsPlanning(false)
             setIsGenerating(true)
@@ -1236,10 +1374,12 @@ export function SimpleAssist() {
             // merge-at-done path, this syncs added and deleted files).
             if (data.path && !['read', 'glob', 'grep'].includes(String(data.tool).toLowerCase())) scheduleFileRefresh()
           } else if (status === 'chat') {
+            flushThinkingBuffer(false)
             if (data.model_used) {
               useEditorStore.getState().setActiveModel(data.model_used as string)
             }
           } else if (status === 'harness_done') {
+            flushThinkingBuffer(false)
             setIsPlanning(false)
             setIsGenerating(false)
             scheduleFileRefresh(0)
@@ -1269,6 +1409,7 @@ export function SimpleAssist() {
       }
     } finally {
       if (run) endAiRun(run)
+      flushThinkingBuffer(false)
       setIsWorking(false)
       setIsPlanning(false)
       setIsGenerating(false)
@@ -1283,12 +1424,278 @@ export function SimpleAssist() {
     }
   }
 
+  const handleReview = async () => {
+    if (!currentFilePath) {
+      toast.error('No chapter open to review.')
+      return
+    }
+
+    if (isWorking || isReviewing) {
+      handleStop()
+      return
+    }
+
+    // A new review replaces the triage queue, so confirm in-app when one exists
+    if (reviewIssues.length > 0) {
+      setShowStartReviewModal(true)
+      return
+    }
+
+    await startReviewExecution()
+  }
+
+  const startReviewExecution = async () => {
+    if (!currentFilePath) return
+
+    // Start from a clean slate: drop the previous queue, its highlights, analysis text and log link
+    clearAllIssues()
+    const liveEditor = useEditorStore.getState().editor || editor
+    liveEditor?.commands.syncReviewDecorations?.()
+    setSelectedTelemetryLog(null)
+    setSuggestionProgress(null)
+
+    setReviewError(null)
+    setIsWorking(true)
+    setIsPlanning(true)
+    setIsGenerating(false)
+    setIsReviewing(true)
+    setReviewProgress('Initializing review pipeline...')
+    setErrorText('')
+    setNoticeText('')
+    setStreamingThinkingText('')
+    setReviewThinkingText('')
+    thinkingBufferRef.current = ''
+    reviewStageHeadersRef.current = new Set()
+
+    abortRef.current = new AbortController()
+
+    // Section header in the analysis pane, written once per stage
+    const appendStageHeader = (title: string) => {
+      if (reviewStageHeadersRef.current.has(title)) return
+      reviewStageHeadersRef.current.add(title)
+      flushThinkingBuffer(true)
+      setStreamingThinkingText(prev => {
+        const updated = `${prev ? prev.replace(/\s*$/, '') + '\n\n---\n\n' : ''}### ${title}\n\n`
+        setReviewThinkingText(updated)
+        return updated
+      })
+    }
+
+    try {
+      const activeFilename = currentFilePath.split('/').pop() || currentFilePath
+      const inputEl = inputRef.current
+      let promptText = ''
+      if (inputEl) {
+        const { text, rawText } = getInputData(inputEl)
+        promptText = text.trim() || rawText.trim()
+      } else {
+        promptText = instructionText.trim() || rawInstructionText.trim()
+      }
+      const message = promptText || 'Review chapter for continuity, pacing, character voice, and style.'
+      setActiveInstruction(message)
+      setReviewPrompt(message)
+      setReviewAuthorGoal(message)
+      setReviewSessionId(activeSessionId)
+      setPlannerContextFiles([])
+      setReviewContextFiles([])
+      setReviewReferenceChapters([])
+      const body = {
+        active_file: currentFilePath,
+        active_filename: activeFilename,
+        message,
+        max_issues: maxIssues,
+        session_id: activeSessionId,
+      }
+
+      if (inputRef.current) {
+        inputRef.current.textContent = ''
+        setInstructionText('')
+        setRawInstructionText('')
+      }
+
+      let issuesReceived = 0
+      let streamFinished = false
+      let streamErrorMessage: string | null = null
+
+      await streamSSE(
+        `${API_BASE}/api/assist/review`,
+        body,
+        (status, data) => {
+          if (status === 'planning') {
+            setIsPlanning(true)
+            setIsGenerating(false)
+            setReviewProgress('Stage 1: Analyzing context and manifests...')
+            appendStageHeader('Stage 1: Planning')
+          } else if (status === 'plan_resolved') {
+            const chNeeded = Array.isArray(data.chapters_needed) ? data.chapters_needed.length : 1
+            const ctxNeeded = Array.isArray(data.context_needed) ? data.context_needed.length : 0
+            if (Array.isArray(data.context_needed)) {
+              setPlannerContextFiles(data.context_needed)
+              setReviewContextFiles(data.context_needed)
+            }
+            if (Array.isArray(data.chapters_needed)) {
+              // The first entry is the chapter under review; the rest are reference chapters
+              setReviewReferenceChapters(data.chapters_needed.slice(1))
+            }
+            if (data.reasoning) {
+              const reasonStr = String(data.reasoning)
+              // Only fall back to the plan's reasoning if the planner streamed no thinking
+              setStreamingThinkingText(prev => {
+                if (/^### Stage 1: Planning\s*$/.test(prev)) {
+                  const updated = prev + reasonStr
+                  setReviewThinkingText(updated)
+                  return updated
+                }
+                return prev
+              })
+            }
+            setReviewProgress(`Stage 2: Reviewing across ${chNeeded} chapters & ${ctxNeeded} ref files...`)
+          } else if (status === 'generating') {
+            flushThinkingBuffer(true)
+            setIsPlanning(false)
+            setIsGenerating(true)
+            setReviewProgress('Stage 2: Generating structured editorial feedback...')
+            appendStageHeader('Stage 2: Finding issues')
+          } else if (status === 'progress') {
+            if (data?.message) {
+              const message = String(data.message)
+              setReviewProgress(message)
+              if (message.startsWith('Stage 3')) {
+                appendStageHeader('Stage 3: Writing suggestions')
+              }
+            }
+          } else if (status === 'findings') {
+            const total = Number(data.total || 0)
+            setSuggestionProgress(total > 0 ? { ready: issuesReceived, total } : null)
+          } else if (status === 'thinking_chunk') {
+            const chunk = String(data.chunk || '')
+            if (chunk) {
+              appendThinkingChunk(chunk, true)
+            }
+          } else if (status === 'chunk') {
+            flushThinkingBuffer(true)
+            setIsPlanning(false)
+            setIsGenerating(true)
+            const approxTokens = Math.round(Number(data.char_count || 0) / 4)
+            const hundreds = Math.floor(approxTokens / 100) * 100
+            const nextProgress =
+              hundreds > 0
+                ? `Stage 3: Writing suggestions (~${hundreds.toLocaleString()} tokens)...`
+                : 'Stage 3: Writing suggestions...'
+            if (useReviewIssueStore.getState().reviewProgress !== nextProgress) {
+              setReviewProgress(nextProgress)
+            }
+          } else if (status === 'issues' && Array.isArray(data.issues)) {
+            flushThinkingBuffer(true)
+            // Each compose batch lands in the queue as it arrives, so a later failure keeps it
+            // The other options the review kept become browsable suggestions, so no regenerate is needed
+            const batch: ReviewIssue[] = data.issues.map((iss: any) =>
+              withReviewAlternatives(
+                {
+                  id: iss.id || `issue-${crypto.randomUUID()}`,
+                  chapter: iss.chapter || currentFilePath,
+                  category: iss.category || 'general',
+                  diagnosis: iss.diagnosis || '',
+                  prefix: iss.prefix || '',
+                  exact_quote: iss.exact_quote || '',
+                  suffix: iss.suffix || '',
+                  suggested_replacement: iss.suggested_replacement || '',
+                  status: 'pending',
+                },
+                iss.alternatives
+              )
+            )
+            issuesReceived += batch.length
+            setSuggestionProgress(prev => (prev ? { ...prev, ready: issuesReceived } : prev))
+            addReviewIssues(batch)
+            const batchEditor = useEditorStore.getState().editor || editor
+            if (batchEditor && currentFilePath) {
+              reanchorActiveIssues(batchEditor, currentFilePath)
+              batchEditor.commands.syncReviewDecorations?.()
+            }
+          } else if (status === 'complete') {
+            streamFinished = true
+            flushThinkingBuffer(true)
+            if (data?.log_id) {
+              setReviewLogId(String(data.log_id))
+            }
+            setReviewProgress(null)
+          } else if (status === 'error') {
+            streamFinished = true
+            flushThinkingBuffer(true)
+            if (data?.log_id) {
+              setReviewLogId(String(data.log_id))
+            }
+            const detailMsg = String(data.detail || 'Review failed')
+            streamErrorMessage = detailMsg
+            throw new Error(detailMsg)
+          }
+        },
+        abortRef.current.signal
+      )
+
+      if (streamErrorMessage) {
+        throw new Error(streamErrorMessage)
+      }
+      if (!streamFinished) {
+        throw new Error(
+          'The review stopped before finishing: the connection to the server closed (it may have restarted).' +
+            (issuesReceived > 0 ? ` The ${issuesReceived} suggestion(s) received so far are kept.` : '')
+        )
+      }
+
+      if (issuesReceived > 0) {
+        toast.success(`Review complete: ${issuesReceived} issue(s) identified.`)
+      } else {
+        toast.info('Review complete: no issues discovered.')
+      }
+
+      await fetchLogs()
+      await fetchSettings()
+    } catch (err: any) {
+      flushThinkingBuffer(true)
+      if (err.name === 'AbortError') {
+        toast.info('Review aborted.')
+      } else {
+        const errorMsg = err.message || 'Review failed'
+        setReviewError(errorMsg)
+        setErrorText(errorMsg)
+        toast.error(errorMsg)
+      }
+      try {
+        await fetchLogs()
+      } catch {
+        // ignore fetch logs error
+      }
+    } finally {
+      flushThinkingBuffer(true)
+      setIsWorking(false)
+      setIsPlanning(false)
+      setIsGenerating(false)
+      setIsReviewing(false)
+      setPlannerContextFiles([])
+      setActiveInstruction('')
+      setStreamingThinkingText('')
+      setReviewProgress(null)
+      setSuggestionProgress(null)
+    }
+  }
+
   const userClearedSelectionRef = useRef(false)
 
   // Reset userClearedSelectionRef whenever the user changes cursor or selection in the document
   useEffect(() => {
     userClearedSelectionRef.current = false
   }, [anchorPosition, selectedText])
+
+  // Disable active selection auto-targeting in review mode and clear any lingering selection
+  useEffect(() => {
+    if (mode === 'review' && pendingEditSelection) {
+      setPendingEditSelection(null)
+      const liveEditor = useEditorStore.getState().editor || editor
+      liveEditor?.commands.clearPromptSelectionHighlight()
+    }
+  }, [mode, pendingEditSelection, setPendingEditSelection, editor])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const rawTyped = inputRef.current ? getInputData(inputRef.current).rawText : rawInstructionText
@@ -1335,11 +1742,13 @@ export function SimpleAssist() {
       if (e.shiftKey) {
         document.execCommand('insertText', false, '\n')
       } else {
-        if (instructionText && !isWorking) {
+        if (!isWorking) {
           if (mode === 'chat') {
-            handleChat()
+            if (instructionText) handleChat()
+          } else if (mode === 'review') {
+            handleReview()
           } else {
-            handleEdit()
+            if (instructionText) handleEdit()
           }
         }
       }
@@ -1385,6 +1794,7 @@ export function SimpleAssist() {
     harness === 'none' && mode === 'edit' && isPromptEmpty()
 
   const handlePromptFocus = () => {
+    if (mode === 'review') return
     if (userClearedSelectionRef.current) return
     if (useEditorStore.getState().pendingEditSelection) return
     const liveEditor = useEditorStore.getState().editor || editor
@@ -1540,7 +1950,14 @@ export function SimpleAssist() {
             handleContentMouseDown(e)
             handlePromptFocus()
           }}
-          data-placeholder={mode === 'chat' ? 'Ask a question...' : 'Describe changes...'}
+          data-placeholder={
+            mode === 'chat'
+              ? 'Ask a question...'
+              : mode === 'review'
+              ? 'Audit chapter continuity, character voice, pacing...'
+              : 'Describe changes...'
+          }
+          data-testid={mode === 'review' ? 'review-prompt-textarea' : undefined}
           data-show-placeholder={!rawInstructionText.trim() ? 'true' : undefined}
           className="prompt-input flex-1 min-w-0 bg-transparent border-0 p-0 text-xs focus:ring-0 focus:outline-none resize-none text-[var(--text)] min-h-[44px] font-sans leading-relaxed whitespace-pre-wrap"
         />
@@ -1582,18 +1999,71 @@ export function SimpleAssist() {
 
       {/* Input Action Bar */}
       <div className="flex items-center justify-between select-none">
-        {/* Mode Toggle */}
+        {/* Left Controls Group */}
         <div className="flex items-center">
-          <button
-            onClick={() => setMode(mode === 'edit' ? 'chat' : 'edit')}
-            className={`flex items-center justify-center w-6 h-6 rounded-full transition-all duration-200 cursor-pointer -ml-1.5 ${mode === 'edit'
-              ? 'text-[var(--accent-brown)]'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]'
-              }`}
-            title={mode === 'edit' ? 'Switch to Chat mode' : 'Switch to Plan mode'}
-          >
-            <PlanModeIcon />
-          </button>
+          {/* Mode Switcher */}
+          <div className="relative flex items-center" ref={modeDropdownRef}>
+            <button
+              data-testid="mode-switcher-button"
+              onClick={() => {
+                setMode(m => (m === 'edit' ? 'chat' : m === 'chat' ? 'review' : 'edit'))
+              }}
+              className="p-1 rounded-full transition-all duration-200 cursor-pointer -ml-1 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
+              title={
+                mode === 'edit'
+                  ? 'Mode: Edit (click to switch to Chat)'
+                  : mode === 'chat'
+                  ? 'Mode: Chat (click to switch to Review)'
+                  : 'Mode: Review (click to switch to Edit)'
+              }
+            >
+              {mode === 'edit' && <span className="text-[var(--accent-brown)] flex items-center"><PlanModeIcon /></span>}
+              {mode === 'chat' && <MessageSquare size={13} className="text-[var(--accent-brown)] shrink-0" />}
+              {mode === 'review' && <Sparkles size={13} className="text-[var(--accent-brown)] shrink-0" />}
+            </button>
+            <button
+              onClick={() => setShowModeDropdown(v => !v)}
+              className="p-0.5 text-[var(--text-secondary)] hover:text-[var(--text-heading)] transition-colors cursor-pointer"
+              title="Select mode"
+            >
+              <ChevronDown className={`w-2.5 h-2.5 opacity-60 shrink-0 transition-transform duration-150 ${showModeDropdown ? 'rotate-180' : ''}`} />
+            </button>
+            {showModeDropdown && (
+              <div className="absolute left-0 bottom-full mb-1 z-50 min-w-[150px] bg-[var(--bg-elevated)] border border-[var(--border-sidebar)]/70 rounded-[12px] p-1 shadow-lg animate-scale-in flex flex-col gap-0.5">
+                <button
+                  onClick={() => { setMode('edit'); setShowModeDropdown(false) }}
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-left text-[11px] font-sans cursor-pointer transition-colors ${
+                    mode === 'edit' ? 'bg-[var(--bg-hover)] text-[var(--text-heading)] font-medium' : 'text-[var(--text-secondary)] hover:bg-[var(--border-sidebar)]/40'
+                  }`}
+                >
+                  <PlanModeIcon />
+                  <span className="flex-1">Edit</span>
+                  {mode === 'edit' && <Check size={12} className="text-[var(--accent-brown)]" />}
+                </button>
+                <button
+                  onClick={() => { setMode('chat'); setShowModeDropdown(false) }}
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-left text-[11px] font-sans cursor-pointer transition-colors ${
+                    mode === 'chat' ? 'bg-[var(--bg-hover)] text-[var(--text-heading)] font-medium' : 'text-[var(--text-secondary)] hover:bg-[var(--border-sidebar)]/40'
+                  }`}
+                >
+                  <MessageSquare size={13} />
+                  <span className="flex-1">Chat</span>
+                  {mode === 'chat' && <Check size={12} className="text-[var(--accent-brown)]" />}
+                </button>
+                <button
+                  onClick={() => { setMode('review'); setShowModeDropdown(false) }}
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-left text-[11px] font-sans cursor-pointer transition-colors ${
+                    mode === 'review' ? 'bg-[var(--bg-hover)] text-[var(--text-heading)] font-medium' : 'text-[var(--text-secondary)] hover:bg-[var(--border-sidebar)]/40'
+                  }`}
+                >
+                  <Sparkles size={13} className="text-[var(--accent-brown)]" />
+                  <span className="flex-1">Review</span>
+                  {mode === 'review' && <Check size={12} className="text-[var(--accent-brown)]" />}
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Harness selector: logo only, name in tooltip + dropdown */}
           <div
             className="relative"
@@ -1705,6 +2175,26 @@ export function SimpleAssist() {
               </div>
             )}
           </div>
+
+          {/* Max issues selector when in Review mode */}
+          {mode === 'review' && (
+            <div className="flex items-center gap-1 ml-1.5 text-[10px] text-[var(--text-secondary)] select-none">
+              <span>Max:</span>
+              <select
+                id="max-issues-select"
+                data-testid="max-issues-select"
+                value={maxIssues}
+                onChange={e => setMaxIssues(Number(e.target.value))}
+                disabled={isWorking}
+                className="bg-transparent border border-[var(--border-subtle)] rounded px-1 py-0 text-[10px] text-[var(--text)] focus:outline-none cursor-pointer"
+              >
+                <option value={5}>5</option>
+                <option value={10}>10</option>
+                <option value={15}>15</option>
+                <option value={20}>20</option>
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Context Ring and Action Button Group */}
@@ -1764,16 +2254,19 @@ export function SimpleAssist() {
 
           {/* Action Button: Stop when working, Send/Submit otherwise */}
           <button
+            data-testid={mode === 'review' ? 'run-review-button' : undefined}
             onClick={() => {
               if (isWorking) {
                 handleStop()
               } else if (mode === 'chat') {
                 handleChat()
+              } else if (mode === 'review') {
+                handleReview()
               } else {
                 handleEdit()
               }
             }}
-            disabled={!isWorking && !instructionText}
+            disabled={!isWorking && mode !== 'review' && !instructionText}
             className={`
               flex items-center justify-center transition-[background-color,transform,opacity] duration-150 cursor-pointer select-none border rounded-full w-6 h-6 shrink-0 active:scale-[0.9] 
               ${isWorking
@@ -1781,7 +2274,17 @@ export function SimpleAssist() {
                 : 'bg-[var(--accent-brown)] hover:bg-[var(--accent-brown-hover)] text-[var(--text-inverse)] disabled:bg-[var(--bg-disabled)] disabled:text-[var(--text-disabled)] disabled:border-transparent border-transparent'
               }
             `}
-            title={isWorking ? 'Stop generation' : mode === 'chat' ? 'Send Message' : hasSelection ? 'Replace Selection' : 'Insert Content'}
+            title={
+              isWorking
+                ? 'Stop generation'
+                : mode === 'chat'
+                ? 'Send Message'
+                : mode === 'review'
+                ? 'Run Review'
+                : hasSelection
+                ? 'Replace Selection'
+                : 'Insert Content'
+            }
           >
             {isWorking ? (
               <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="currentColor">
@@ -1800,7 +2303,7 @@ export function SimpleAssist() {
   )
 
   return (
-    <div ref={containerRef} className="flex flex-col w-full h-full select-none animate-fade-in">
+    <div ref={containerRef} className="flex flex-col w-full h-full select-none animate-fade-in overflow-hidden">
       {/* Header: tokens on left, actions on right */}
       <div className="flex items-center justify-between gap-1.5 pb-1.5 select-none shrink-0 w-full animate-fade-in">
         {/* Header Title */}
@@ -1980,8 +2483,102 @@ export function SimpleAssist() {
         </div>
       </div>
 
-      {/* History area (scrollable). Hunk decisions live in the editor's diff
-          pane now, so this panel stays purely a chat. */}
+      {mode === 'review' ? (
+        <div className="flex-1 overflow-y-auto flex flex-col gap-3 pr-1 pt-2 min-h-0 select-text">
+          {(activeInstruction || reviewPrompt) && (
+            <div className="flex flex-col gap-2.5 animate-fade-in shrink-0">
+              {/* User Prompt */}
+              <div className="self-end max-w-[85%] bg-[var(--bg-bubble)] border border-[var(--border)] rounded-[16px] rounded-tr-[4px] px-3.5 py-2.5 font-sans text-xs text-[var(--text)] shadow-none leading-relaxed select-text flex flex-wrap items-center gap-1 opacity-70">
+                <span>{renderUserPrompt(activeInstruction || reviewPrompt || '')}</span>
+              </div>
+              {/* Context Readings Logs */}
+              {isWorking && activeRefFiles.map((file) => (
+                <div key={file.path} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
+                  <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                  <span>Reading {file.name}</span>
+                </div>
+              ))}
+              {/* Planner context files */}
+              {isWorking && plannerContextFiles
+                .filter(filepath => {
+                  const name = filepath.split('/').pop() || filepath
+                  return !activeRefFiles.some(f => f.name === name)
+                })
+                .map((filepath) => {
+                  const name = filepath.split('/').pop() || filepath
+                  return (
+                    <div key={filepath} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                      <span>Reading {name}</span>
+                    </div>
+                  )
+                })}
+            </div>
+          )}
+
+          {/* Phase-aware review status indicator */}
+          {isWorking && (
+            <div className="flex items-center gap-2 text-xs font-serif italic py-1 px-1 select-none">
+              <div className={`status-indicator-square ${isPlanning ? 'animate-planning' : isGenerating ? 'animate-generating-pulse' : ''}`}>
+                <div className={`status-indicator-inner ${isGenerating ? 'animate-orbit' : ''}`} />
+              </div>
+              <span className="animate-shimmer">
+                {reviewProgress || (isPlanning ? 'Planning review context...' : isGenerating ? 'Generating editorial feedback...' : 'Reviewing chapter...')}
+              </span>
+              <span className="font-mono text-[10.5px] not-italic text-[var(--accent-brown)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[4px] ml-auto tabular-nums flex items-center gap-1 shadow-2xs">
+                <Clock className="w-3 h-3 text-[var(--accent-brown)]" />
+                <span>{formatElapsed(elapsedSeconds)}</span>
+              </span>
+            </div>
+          )}
+
+          {reviewError && (
+            <div className="flex items-start gap-2 p-2.5 bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 rounded-[8px] text-[11.5px] leading-relaxed">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              <div className="flex-1 min-w-0">
+                <span className="font-semibold block mb-0.5">Review Failed:</span>
+                <span className="block mb-2">{reviewError}</span>
+                {latestReviewLog && (
+                  <button
+                    data-testid="inspect-review-failure-telemetry-btn"
+                    onClick={() => setSelectedTelemetryLog(latestReviewLog as AssistLogEntry)}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[4px] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] transition-colors cursor-pointer shadow-2xs"
+                    title="Inspect failure context, prompts, and thinking trace"
+                  >
+                    <Activity className="w-3 h-3 text-[var(--accent-brown)]" />
+                    <span>Inspect Failure Telemetry</span>
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => setReviewError(null)}
+                className="text-red-500 hover:text-red-700 p-0.5 rounded cursor-pointer"
+                title="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <ReviewPanel
+            latestReviewLog={latestReviewLog}
+            onOpenTelemetry={log => setSelectedTelemetryLog(log as AssistLogEntry)}
+            thinkingText={streamingThinkingText}
+            isWorking={isWorking}
+            elapsedSeconds={elapsedSeconds}
+            suggestionProgress={suggestionProgress}
+          />
+        </div>
+      ) : (
+        <>
+          {/* History area (scrollable). Hunk decisions live in the editor's diff
+              pane now, so this panel stays purely a chat. */}
       {hasHistory && (
         <>
           <div className="flex-1 overflow-y-auto flex flex-col gap-4 pr-1 pt-2 min-h-0 select-text">
@@ -2140,7 +2737,12 @@ export function SimpleAssist() {
 
                 {streamingThinkingText && (
                   <div className="self-start w-full">
-                    <ThinkingDropdown text={streamingThinkingText} defaultOpen={true} />
+                    <ThinkingDropdown
+                      text={streamingThinkingText}
+                      defaultOpen={true}
+                      isStreaming={isWorking}
+                      elapsedSeconds={elapsedSeconds}
+                    />
                   </div>
                 )}
 
@@ -2160,6 +2762,10 @@ export function SimpleAssist() {
                   </div>
                   <span className="animate-shimmer">
                     {activeHarness !== 'none' && isWorking ? `${harnessLabel(activeHarness)} working…` : isPlanning ? 'Planning...' : isGenerating ? 'Generating...' : 'Thinking about the edit...'}
+                  </span>
+                  <span className="font-mono text-[10.5px] not-italic text-[var(--accent-brown)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[4px] ml-auto tabular-nums flex items-center gap-1 shadow-2xs">
+                    <Clock className="w-3 h-3 text-[var(--accent-brown)]" />
+                    <span>{formatElapsed(elapsedSeconds)}</span>
                   </span>
                 </div>
               </div>
@@ -2210,6 +2816,9 @@ export function SimpleAssist() {
         </div>
       )}
 
+        </>
+      )}
+
       {/* Input Card always anchored cleanly at the bottom */}
       <div className="shrink-0 mt-auto pt-2">
         {renderInputCard()}
@@ -2225,6 +2834,17 @@ export function SimpleAssist() {
         isOpen={Boolean(selectedTelemetryLog)}
         onClose={() => setSelectedTelemetryLog(null)}
         log={selectedTelemetryLog}
+      />
+
+      <StartReviewConfirmModal
+        isOpen={showStartReviewModal}
+        onClose={() => setShowStartReviewModal(false)}
+        onConfirm={() => {
+          setShowStartReviewModal(false)
+          void startReviewExecution()
+        }}
+        pendingCount={reviewIssues.filter(i => i.status === 'pending').length}
+        totalCount={reviewIssues.length}
       />
     </div>
   )

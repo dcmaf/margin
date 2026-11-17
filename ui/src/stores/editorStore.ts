@@ -124,7 +124,7 @@ interface EditorState {
   saveActiveFile: (() => Promise<boolean>) | null
   setSaveActiveFile: (save: (() => Promise<boolean>) | null) => void
   mode: AssistMode
-  setMode: (mode: AssistMode, workspaceDir?: string | null) => void
+  setMode: (mode: AssistMode | ((prev: AssistMode) => AssistMode), workspaceDir?: string | null) => void
   activeModel: string | null
   setActiveModel: (model: string | null) => void
   isDocumentLoading: boolean
@@ -360,13 +360,16 @@ export const useEditorStore = create<EditorState>((set) => ({
   saveActiveFile: null,
   setSaveActiveFile: (saveActiveFile) => set({ saveActiveFile }),
   mode: getStoredCurrentMode() ?? 'edit',
-  setMode: (mode, workspaceDir) => {
-    const wsDir =
-      workspaceDir !== undefined
-        ? workspaceDir
-        : useSettingsStore.getState().settings?.linked_workspace_dir
-    setStoredCurrentMode(mode, wsDir)
-    set({ mode })
+  setMode: (modeOrFn, workspaceDir) => {
+    set((state) => {
+      const nextMode = typeof modeOrFn === 'function' ? modeOrFn(state.mode) : modeOrFn
+      const wsDir =
+        workspaceDir !== undefined
+          ? workspaceDir
+          : useSettingsStore.getState().settings?.linked_workspace_dir
+      setStoredCurrentMode(nextMode, wsDir)
+      return { mode: nextMode }
+    })
   },
   activeModel: null,
   setActiveModel: (activeModel) => set({ activeModel }),

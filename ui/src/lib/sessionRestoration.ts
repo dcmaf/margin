@@ -14,7 +14,7 @@ export interface AiPendingEdit {
   aiChangedIdx?: number[]
 }
 
-export type AssistMode = 'edit' | 'chat'
+export type AssistMode = 'edit' | 'chat' | 'review'
 
 const CURRENT_FILE_KEY = 'margin-current-file-path'
 const WORKSPACE_CURRENT_FILES_KEY = 'margin-workspace-current-files'
@@ -43,13 +43,13 @@ export function getStoredCurrentMode(workspaceDir?: string | null): AssistMode |
       const wsKey = normalizeWorkspaceKey(workspaceDir)
       const map = getStoredWorkspaceCurrentModes()
       const val = map[wsKey]
-      if (val === 'edit' || val === 'chat') {
+      if (val === 'edit' || val === 'chat' || val === 'review') {
         return val
       }
       return null
     }
     const val = localStorage.getItem(CURRENT_MODE_KEY)
-    if (val === 'edit' || val === 'chat') {
+    if (val === 'edit' || val === 'chat' || val === 'review') {
       return val
     }
     return null
@@ -240,6 +240,47 @@ export function restoreScrollPosition(
   }
 }
 
+export function compareChapterPaths(pathA: string, pathB: string): number {
+  const normA = pathA.replace(/\\/g, '/').toLowerCase()
+  const normB = pathB.replace(/\\/g, '/').toLowerCase()
+
+  const getTier = (path: string): number => {
+    const parts = path.split('/')
+    const folder = parts.length > 1 ? parts[0] : ''
+    const fileName = parts[parts.length - 1]
+
+    if (folder === 'chapters' || folder === 'manuscript' || folder.startsWith('chapter')) {
+      return 1
+    }
+    if (/^(?:chapter|ch|prologue|scene)[-_ ]*\d*/i.test(fileName)) {
+      return 2
+    }
+    if (folder !== 'characters' && folder !== 'styles') {
+      return 3
+    }
+    return 4
+  }
+
+  const tierA = getTier(normA)
+  const tierB = getTier(normB)
+  if (tierA !== tierB) {
+    return tierA - tierB
+  }
+
+  const getSortKey = (path: string): string => {
+    const parts = path.split('/')
+    const fileName = parts[parts.length - 1]
+    if (fileName.startsWith('prologue')) {
+      return `000000_${path}`
+    }
+    return `000001_${path}`
+  }
+
+  const keyA = getSortKey(normA)
+  const keyB = getSortKey(normB)
+  return keyA.localeCompare(keyB, undefined, { numeric: true, sensitivity: 'base' })
+}
+
 /**
  * Detects the first chapter file in a workspace file list.
  * Prioritizes chapters/ or manuscript/ directory, natural numbering, and prologues.
@@ -262,43 +303,7 @@ export function findFirstChapter(files: Array<{ path: string; deleted?: boolean 
 
   if (candidates.length === 0) return null
 
-  const getTier = (path: string): number => {
-    const lower = path.toLowerCase()
-    const parts = lower.split('/')
-    const folder = parts.length > 1 ? parts[0] : ''
-    const fileName = parts[parts.length - 1]
-
-    if (folder === 'chapters' || folder === 'manuscript' || folder.startsWith('chapter')) {
-      return 1
-    }
-    if (/^(?:chapter|ch|prologue|scene)[-_ ]*\d*/i.test(fileName)) {
-      return 2
-    }
-    if (folder !== 'characters' && folder !== 'styles') {
-      return 3
-    }
-    return 4
-  }
-
-  const getSortKey = (path: string): string => {
-    const parts = path.toLowerCase().split('/')
-    const fileName = parts[parts.length - 1]
-    if (fileName.startsWith('prologue')) {
-      return `000000_${path}`
-    }
-    return `000001_${path}`
-  }
-
-  candidates.sort((a, b) => {
-    const tierA = getTier(a.path)
-    const tierB = getTier(b.path)
-    if (tierA !== tierB) {
-      return tierA - tierB
-    }
-    const keyA = getSortKey(a.path)
-    const keyB = getSortKey(b.path)
-    return keyA.localeCompare(keyB, undefined, { numeric: true, sensitivity: 'base' })
-  })
+  candidates.sort((a, b) => compareChapterPaths(a.path, b.path))
 
   return candidates[0].path
 }

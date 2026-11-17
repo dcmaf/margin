@@ -1,0 +1,134 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { Editor } from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import { Markdown } from 'tiptap-markdown'
+import { resolveIssueAnchor } from '../anchorResolver'
+
+describe('anchorResolver (4-Tier Matching Engine)', () => {
+  let editor: Editor
+
+  beforeEach(() => {
+    editor = new Editor({
+      extensions: [StarterKit, Markdown.configure({ html: false })],
+      content: `The clock in the hall struck nine times. Elena entered the room slowly.
+
+She looked at Miller with hesitation. "I arrived at nine sharp," she said calmly.
+
+Miller did not answer immediately. The clock in the hall struck nine times. It happened again later.`,
+    })
+  })
+
+  afterEach(() => {
+    editor.destroy()
+  })
+
+  it('Tier 1: resolves exact compound match (prefix + quote + suffix)', () => {
+    const prefix = 'hesitation. "'
+    const quote = 'I arrived at nine sharp,'
+    const suffix = '" she said'
+
+    const match = resolveIssueAnchor(editor, prefix, quote, suffix)
+    expect(match).not.toBeNull()
+    if (match) {
+      const matchedText = editor.state.doc.textBetween(match.from, match.to)
+      expect(matchedText).toBe(quote)
+    }
+  })
+
+  it('Tier 2: resolves unique quote match without prefix or suffix', () => {
+    const quote = 'Miller did not answer immediately.'
+    const match = resolveIssueAnchor(editor, '', quote, '')
+    expect(match).not.toBeNull()
+    if (match) {
+      const matchedText = editor.state.doc.textBetween(match.from, match.to)
+      expect(matchedText).toBe(quote)
+    }
+  })
+
+  it('Tier 3: resolves ambiguous quote using prefix candidate matching', () => {
+    // "The clock in the hall struck nine times." appears in paragraph 1 and paragraph 3
+    const quote = 'The clock in the hall struck nine times.'
+    const prefix = 'immediately. ' // appears before the second occurrence
+
+    const match = resolveIssueAnchor(editor, prefix, quote, '')
+    expect(match).not.toBeNull()
+    if (match) {
+      const matchedText = editor.state.doc.textBetween(match.from, match.to)
+      expect(matchedText).toBe(quote)
+      // The match should be near the end of the document (paragraph 3)
+      expect(match.from).toBeGreaterThan(100)
+    }
+  })
+
+  it('Tier 4: resolves ambiguous quote using suffix candidate matching', () => {
+    // "The clock in the hall struck nine times." appears twice
+    const quote = 'The clock in the hall struck nine times.'
+    const suffix = ' It happened' // appears after the second occurrence
+
+    const match = resolveIssueAnchor(editor, '', quote, suffix)
+    expect(match).not.toBeNull()
+    if (match) {
+      const matchedText = editor.state.doc.textBetween(match.from, match.to)
+      expect(matchedText).toBe(quote)
+      expect(match.from).toBeGreaterThan(100)
+    }
+  })
+
+  it('Normalizes CRLF and LF newlines seamlessly', () => {
+    const quote = 'I arrived at nine sharp,'
+    const prefix = 'She looked at Miller with hesitation.\r\n"'
+    const suffix = '" she said calmly.'
+
+    const match = resolveIssueAnchor(editor, prefix, quote, suffix)
+    expect(match).not.toBeNull()
+    if (match) {
+      expect(editor.state.doc.textBetween(match.from, match.to)).toBe(quote)
+    }
+  })
+
+  it('Returns null safely for non-existent quotes', () => {
+    const match = resolveIssueAnchor(editor, 'prefix', 'This text does not exist anywhere.', 'suffix')
+    expect(match).toBeNull()
+  })
+
+  it('Returns null safely when quote is empty', () => {
+    const match = resolveIssueAnchor(editor, 'prefix', '', 'suffix')
+    expect(match).toBeNull()
+  })
+
+  it('Matches curly/smart quotes in document against straight quotes in quote/prefix', () => {
+    const curlyEditor = new Editor({
+      extensions: [StarterKit, Markdown.configure({ html: false })],
+      content: 'Elena entered the room slowly. She said, “I arrived at nine sharp.” Miller frowned.',
+    })
+
+    const prefix = 'She said, "'
+    const quote = 'I arrived at nine sharp.'
+    const suffix = '" Miller'
+
+    const match = resolveIssueAnchor(curlyEditor, prefix, quote, suffix)
+    expect(match).not.toBeNull()
+    if (match) {
+      const matched = curlyEditor.state.doc.textBetween(match.from, match.to)
+      expect(matched).toBe('I arrived at nine sharp.')
+      // Ensure prefix is NOT included in the range
+      expect(matched).not.toContain('She said')
+    }
+    curlyEditor.destroy()
+  })
+
+  it('Ensures prefix is never included in matched anchor range', () => {
+    const prefix = 'hesitation. "'
+    const quote = 'I arrived at nine sharp,'
+    const suffix = '" she said'
+
+    const match = resolveIssueAnchor(editor, prefix, quote, suffix)
+    expect(match).not.toBeNull()
+    if (match) {
+      const matchedText = editor.state.doc.textBetween(match.from, match.to)
+      expect(matchedText).toBe(quote)
+      expect(matchedText).not.toContain('hesitation')
+      expect(matchedText).not.toContain(prefix)
+    }
+  })
+})

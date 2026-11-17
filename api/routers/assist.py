@@ -630,7 +630,8 @@ def _log_simple_assist(
     writer_duration_s: Optional[float] = None,
     planner_tokens: Optional[Dict[str, Any]] = None,
     planner_model: Optional[str] = None,
-) -> None:
+    planner_thinking_output: Optional[str] = None,
+) -> Dict[str, Any]:
     log_entry = {
         "id": f"simple_{uuid.uuid4().hex}",
         "timestamp": datetime.utcnow().isoformat(),
@@ -651,6 +652,8 @@ def _log_simple_assist(
     }
     if thinking_output is not None:
         log_entry["thinking_output"] = thinking_output
+    if planner_thinking_output is not None:
+        log_entry["planner_thinking_output"] = planner_thinking_output
     if tool_calls:
         log_entry["tool_calls"] = tool_calls
     if edit_mode is not None:
@@ -676,6 +679,7 @@ def _log_simple_assist(
     if planner_model is not None:
         log_entry["planner_model"] = planner_model
     storage.save_simple_ai_log(log_entry)
+    return log_entry
 
 
 

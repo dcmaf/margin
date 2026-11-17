@@ -8,6 +8,14 @@ import json
 import config
 
 
+class EndpointTimeout(RuntimeError):
+    """The endpoint stopped sending data; retrying the same request blocking would only wait longer."""
+
+
+# Seconds allowed to open the connection to a streaming endpoint.
+STREAM_CONNECT_TIMEOUT_SECONDS = 15
+
+
 class LLMClient:
     """Client for LMStudio's OpenAI-compatible API."""
 
@@ -20,6 +28,7 @@ class LLMClient:
         is_thinking: bool = True,
         custom_opening_tags: list[str] = None,
         custom_closing_tags: list[str] = None,
+        timeout: int = None,
     ):
         base_url = base_url or config.LMSTUDIO["base_url"]
         if base_url:
@@ -33,7 +42,100 @@ class LLMClient:
         self.is_thinking = is_thinking
         self.custom_opening_tags = custom_opening_tags or []
         self.custom_closing_tags = custom_closing_tags or []
+        self.timeout = timeout if timeout is not None else getattr(config, "LLM_TIMEOUT_SECONDS", 900)
         self.last_usage = None
+        self.last_thinking_output = None
+        self.last_raw_content = None
+        self.last_finish_reason = None
+        self.last_model_used = self.model
+        # Set once an endpoint rejects reasoning-control params so later calls skip them
+        self.reasoning_params_unsupported = False
+
+    def _is_venice(self) -> bool:
+        return bool(getattr(self, "base_url", None)) and "venice" in str(self.base_url).lower()
+
+    def _apply_reasoning(self, payload: dict, reasoning: str = None) -> bool:
+        """Add provider-specific reasoning controls to payload.
+
+        reasoning: None (model default), "low" (reduced effort) or "off" (disable thinking).
+        Returns True when params were added, so callers can retry without them on a 400.
+        """
+        if not reasoning or self.reasoning_params_unsupported:
+            return False
+        if self._is_venice():
+            vp = payload.setdefault("venice_parameters", {})
+            if reasoning == "off":
+                vp["disable_thinking"] = True
+            else:
+                payload["reasoning_effort"] = "low"
+            return True
+        if reasoning == "off":
+            # Honoured by vLLM, SGLang, llama.cpp and LM Studio chat templates (Qwen3, GLM, DeepSeek)
+            payload["chat_template_kwargs"] = {"enable_thinking": False, "thinking": False}
+        else:
+            payload["reasoning_effort"] = "low"
+        return True
+
+    def _strip_reasoning(self, payload: dict) -> None:
+        payload.pop("reasoning_effort", None)
+        payload.pop("chat_template_kwargs", None)
+        vp = payload.get("venice_parameters")
+        if isinstance(vp, dict):
+            vp.pop("disable_thinking", None)
+
+    def _stream_idle_limit(self) -> int:
+        """Longest allowed silence in a streamed reply, capped by the client timeout when set."""
+        limit = getattr(config, "LLM_STREAM_IDLE_TIMEOUT_SECONDS", 180)
+        if isinstance(self.timeout, (int, float)) and self.timeout > 0:
+            return min(limit, self.timeout)
+        return limit
+
+    def _inactivity_message(self, e: Exception) -> str:
+        return f"AI endpoint timed out after {self._stream_idle_limit()}s of inactivity: {e}"
+
+    def _post(self, url: str, headers: dict, payload: dict, reasoning_added: bool, **kwargs):
+        """POST, retrying once without reasoning params if the endpoint rejects them."""
+        response = requests.post(url, headers=headers, json=payload, **kwargs)
+        if reasoning_added and response.status_code in (400, 422):
+            response.close()
+            self.reasoning_params_unsupported = True
+            self._strip_reasoning(payload)
+            response = requests.post(url, headers=headers, json=payload, **kwargs)
+        return response
+
+    def _extract_and_save_thinking(self, message_obj: dict) -> None:
+        """Extract thinking/reasoning content and store in self.last_thinking_output and self.last_raw_content."""
+        content = message_obj.get("content", "") or ""
+        self.last_raw_content = content
+        
+        reasoning_content = message_obj.get("reasoning_content")
+        if reasoning_content:
+            self.last_thinking_output = str(reasoning_content)
+            return
+
+        import re
+        m = re.search(r'<think>([\s\S]*?)</think>', content)
+        if m:
+            self.last_thinking_output = m.group(1).strip()
+            return
+            
+        m_channel = re.search(r'<\|?channel\|?>([\s\S]*?)<[\|/]?channel[\|>]', content)
+        if m_channel:
+            self.last_thinking_output = m_channel.group(1).strip()
+            return
+
+        for op, cl in zip(self.custom_opening_tags, self.custom_closing_tags):
+            m_custom = re.search(rf'{re.escape(op)}([\s\S]*?){re.escape(cl)}', content)
+            if m_custom:
+                self.last_thinking_output = m_custom.group(1).strip()
+                return
+
+        m_unclosed = re.search(r'<think>([\s\S]*)$', content)
+        if m_unclosed:
+            self.last_thinking_output = m_unclosed.group(1).strip()
+            return
+
+        self.last_thinking_output = None
 
     def generate(
         self,
@@ -43,6 +145,7 @@ class LLMClient:
         temperature: float = None,
         max_tokens: int = None,
         stop_event=None,
+        reasoning: str = None,
     ) -> str:
         """Generate text with the LLM. Use streaming=True for real-time output."""
         url = f"{self.base_url}/chat/completions"
@@ -64,16 +167,22 @@ class LLMClient:
             payload["stream_options"] = {"include_usage": True}
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+            payload["max_completion_tokens"] = max_tokens
+        if self._is_venice():
+            payload["venice_parameters"] = {
+                "include_venice_system_prompt": False,
+            }
+        reasoning_added = self._apply_reasoning(payload, reasoning)
 
         if stream:
-            return self._stream_generate(url, headers, payload, stop_event=stop_event)
+            return self._stream_generate(url, headers, payload, stop_event=stop_event, reasoning_added=reasoning_added)
         else:
-            return self._blocking_generate(url, headers, payload)
+            return self._blocking_generate(url, headers, payload, reasoning_added=reasoning_added)
 
-    def _blocking_generate(self, url: str, headers: dict, payload: dict) -> str:
+    def _blocking_generate(self, url: str, headers: dict, payload: dict, reasoning_added: bool = False) -> str:
         """Blocking (non-streaming) generation."""
         payload["stream"] = False
-        response = requests.post(url, headers=headers, json=payload, timeout=300)
+        response = self._post(url, headers, payload, reasoning_added, timeout=self.timeout)
         response.raise_for_status()
         data = response.json()
         self.last_usage = data.get("usage") or {
@@ -81,16 +190,24 @@ class LLMClient:
             "completion_tokens": 0,
             "total_tokens": 0
         }
-        content = data["choices"][0]["message"]["content"]
+        self.last_model_used = data.get("model", self.model)
+        choice = data["choices"][0]
+        self.last_finish_reason = choice.get("finish_reason")
+        msg_obj = choice["message"]
+        self._extract_and_save_thinking(msg_obj)
+        content = msg_obj.get("content", "")
         return self._clean_reasoning(content)
 
-    def _stream_generate(self, url: str, headers: dict, payload: dict, stop_event=None) -> Generator[tuple[str, str], None, None]:
+    def _stream_generate(self, url: str, headers: dict, payload: dict, stop_event=None, reasoning_added: bool = False) -> Generator[tuple[str, str], None, None]:
         """Streaming generation — yields content as it arrives.
 
         Handles both DeepSeek <|channel|> and Granite/standard <think>...</think>
         reasoning block styles. Supports auto/on/off thinking modes and custom tag pairs.
         """
         full_content = ""
+        self.last_thinking_output = ""
+        self.last_raw_content = ""
+        self.last_finish_reason = None
         
         in_thinking = False
             
@@ -110,9 +227,19 @@ class LLMClient:
         all_tags = OPENING_TAGS + CLOSING_TAGS
         MAX_TAG_LEN = max(len(tag) for tag in all_tags) if all_tags else 12
 
+        def emit_thinking(t: str):
+            self.last_thinking_output = (self.last_thinking_output or "") + t
+            return ("thinking", t)
+
+        def emit_chunk(c: str):
+            self.last_raw_content = (self.last_raw_content or "") + c
+            return ("chunk", c)
+
+        response = None
         try:
-            response = requests.post(
-                url, headers=headers, json=payload, stream=True, timeout=180
+            stream_timeout = (STREAM_CONNECT_TIMEOUT_SECONDS, self._stream_idle_limit())
+            response = self._post(
+                url, headers, payload, reasoning_added, stream=True, timeout=stream_timeout
             )
             response.raise_for_status()
 
@@ -122,89 +249,127 @@ class LLMClient:
                     return
                 if chunk:
                     chunk_str = chunk.decode("utf-8")
-                    if chunk_str.startswith("data: "):
-                        data_str = chunk_str[6:]
+                    if not chunk_str.startswith("data: "):
+                        # A keep-alive comment: tell the caller the stream is alive so its own
+                        # time limits still run while the endpoint shows nothing
+                        yield ("idle", "")
+                    else:
+                        data_str = chunk_str[6:].strip()
                         if data_str == "[DONE]":
                             break
                         try:
                             data = json.loads(data_str)
                             if "usage" in data and data["usage"]:
                                 self.last_usage = data["usage"]
+                            if "model" in data and data["model"]:
+                                self.last_model_used = data["model"]
                             if "choices" in data and len(data["choices"]) > 0:
-                                delta = data["choices"][0].get("delta", {})
-                                
-                                reasoning_content = delta.get("reasoning_content", "")
+                                choice = data["choices"][0]
+                                finish_reason = choice.get("finish_reason")
+                                if finish_reason:
+                                    self.last_finish_reason = finish_reason
+                                delta = choice.get("delta", {})
+
+                                # vLLM/LM Studio send reasoning_content; OpenRouter-style endpoints send reasoning
+                                reasoning_content = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                                if not isinstance(reasoning_content, str):
+                                    reasoning_content = ""
+                                if not reasoning_content and not delta.get("content"):
+                                    yield ("idle", "")
                                 if reasoning_content:
                                     if self.is_thinking:
-                                        yield ("thinking", reasoning_content)
+                                        yield emit_thinking(reasoning_content)
                                     else:
                                         full_content += reasoning_content
-                                        yield ("chunk", reasoning_content)
+                                        yield emit_chunk(reasoning_content)
 
                                 content = delta.get("content", "")
                                 if content:
                                     if not self.is_thinking:
                                         full_content += content
-                                        yield ("chunk", content)
-                                    elif in_thinking:
-                                        thinking_buffer += content
-                                        found_close = False
-                                        for close_tag in CLOSING_TAGS:
-                                            if close_tag in thinking_buffer:
-                                                idx = thinking_buffer.find(close_tag)
-                                                prev_len = len(thinking_buffer) - len(content)
-                                                thinking_text = thinking_buffer[prev_len:idx]
-                                                if thinking_text:
-                                                    yield ("thinking", thinking_text)
-                                                
-                                                remaining = thinking_buffer[idx + len(close_tag):]
-                                                in_thinking = False
-                                                found_close = True
-                                                thinking_buffer = ""
-                                                if remaining:
-                                                    full_content += remaining
-                                                    yield ("chunk", remaining)
-                                                break
-                                        if not found_close:
-                                            yield ("thinking", content)
-                                            if len(thinking_buffer) > 6000:
-                                                # Fail-safe: reasoning block too long, flush and continue
-                                                in_thinking = False
-                                                thinking_buffer = ""
+                                        yield emit_chunk(content)
                                     else:
-                                        # Accumulate in lookahead buffer to detect opening tags
-                                        pending += content
-                                        found_open = False
-                                        for open_tag in OPENING_TAGS:
-                                            if open_tag in pending:
-                                                idx = pending.find(open_tag)
-                                                before = pending[:idx]
-                                                if before:
-                                                    full_content += before
-                                                    yield ("chunk", before)
-                                                in_thinking = True
-                                                thinking_buffer = pending[idx + len(open_tag):]
-                                                pending = ""
-                                                found_open = True
-                                                break
+                                        text_to_process = content
+                                        while text_to_process:
+                                            if not in_thinking:
+                                                pending += text_to_process
+                                                text_to_process = ""
+                                                earliest_idx = -1
+                                                matched_open = None
+                                                for open_tag in OPENING_TAGS:
+                                                    idx = pending.find(open_tag)
+                                                    if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
+                                                        earliest_idx = idx
+                                                        matched_open = open_tag
 
-                                        if not found_open and len(pending) > MAX_TAG_LEN:
-                                            # Safe to flush: retain only the tail that could
-                                            # be the start of an opening tag spanning chunks.
-                                            safe = pending[:-MAX_TAG_LEN]
-                                            full_content += safe
-                                            yield ("chunk", safe)
-                                            pending = pending[-MAX_TAG_LEN:]
+                                                if matched_open:
+                                                    before = pending[:earliest_idx]
+                                                    if before:
+                                                        full_content += before
+                                                        yield emit_chunk(before)
+                                                    in_thinking = True
+                                                    text_to_process = pending[earliest_idx + len(matched_open):]
+                                                    pending = ""
+                                                elif len(pending) > MAX_TAG_LEN:
+                                                    safe = pending[:-MAX_TAG_LEN]
+                                                    full_content += safe
+                                                    yield emit_chunk(safe)
+                                                    pending = pending[-MAX_TAG_LEN:]
+                                            else:
+                                                curr = thinking_buffer + text_to_process
+                                                text_to_process = ""
+                                                earliest_idx = -1
+                                                matched_close = None
+                                                for close_tag in CLOSING_TAGS:
+                                                    idx = curr.find(close_tag)
+                                                    if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
+                                                        earliest_idx = idx
+                                                        matched_close = close_tag
+
+                                                if matched_close:
+                                                    think_part = curr[:earliest_idx]
+                                                    if think_part:
+                                                        yield emit_thinking(think_part)
+                                                    in_thinking = False
+                                                    thinking_buffer = ""
+                                                    text_to_process = curr[earliest_idx + len(matched_close):]
+                                                elif len(curr) > MAX_TAG_LEN:
+                                                    safe = curr[:-MAX_TAG_LEN]
+                                                    yield emit_thinking(safe)
+                                                    thinking_buffer = curr[-MAX_TAG_LEN:]
+                                                else:
+                                                    thinking_buffer = curr
+
+                                if finish_reason in ("stop", "length", "content_filter"):
+                                    break
                         except json.JSONDecodeError:
                             continue
 
-            # Flush any remaining lookahead buffer
+            # Flush any remaining lookahead or thinking buffer
+            if in_thinking and thinking_buffer:
+                yield emit_thinking(thinking_buffer)
+                thinking_buffer = ""
             if pending and not in_thinking:
                 full_content += pending
-                yield ("chunk", pending)
+                yield emit_chunk(pending)
+                pending = ""
 
+        except requests.exceptions.ConnectTimeout as e:
+            raise EndpointTimeout(
+                f"AI endpoint could not connect within {STREAM_CONNECT_TIMEOUT_SECONDS}s: {e}"
+            )
+        except requests.exceptions.Timeout as e:
+            raise EndpointTimeout(self._inactivity_message(e))
         except requests.exceptions.RequestException as e:
+            # A read timeout mid-stream surfaces as a ConnectionError wrapping urllib3's ReadTimeoutError
+            if "timed out" in str(e).lower():
+                raise EndpointTimeout(self._inactivity_message(e))
             raise RuntimeError(f"LMStudio API error: {e}")
+        finally:
+            # Closing the generator early (e.g. a thinking circuit breaker) must also
+            # drop the HTTP stream so the endpoint stops generating tokens.
+            if response is not None:
+                response.close()
 
     def generate_to_completion(
         self,
@@ -212,10 +377,12 @@ class LLMClient:
         user_prompt: str,
         temperature: float = None,
         max_tokens: int = None,
-        timeout: float = 300,
+        reasoning: str = None,
+        timeout: float = None,
     ) -> str:
-        """Get full completion (blocking internally). `timeout` is in
-        seconds; callers with an overall deadline pass what is left of it."""
+        """Get full completion (blocking internally). `timeout` is in seconds
+        and overrides the client default; callers with an overall deadline
+        pass what is left of it."""
         url = f"{self.base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if getattr(self, "api_key", None):
@@ -232,7 +399,8 @@ class LLMClient:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        reasoning_added = self._apply_reasoning(payload, reasoning)
+        response = self._post(url, headers, payload, reasoning_added, timeout=timeout or self.timeout)
         response.raise_for_status()
         data = response.json()
         self.last_usage = data.get("usage") or {
@@ -242,8 +410,11 @@ class LLMClient:
         }
         
         self.last_model_used = data.get("model", self.model)
-        
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        self.last_finish_reason = choice.get("finish_reason")
+        msg_obj = choice["message"]
+        self._extract_and_save_thinking(msg_obj)
+        content = msg_obj.get("content", "")
         return self._clean_reasoning(content)
 
     def generate_to_completion_with_history(
@@ -266,7 +437,7 @@ class LLMClient:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        response = requests.post(url, headers=headers, json=payload, timeout=300)
+        response = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
         response.raise_for_status()
         data = response.json()
         self.last_usage = data.get("usage") or {
@@ -276,8 +447,11 @@ class LLMClient:
         }
         
         self.last_model_used = data.get("model", self.model)
-        
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        self.last_finish_reason = choice.get("finish_reason")
+        msg_obj = choice["message"]
+        self._extract_and_save_thinking(msg_obj)
+        content = msg_obj.get("content", "")
         return self._clean_reasoning(content)
 
     def generate_stream_with_history(

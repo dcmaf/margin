@@ -111,3 +111,29 @@ export function formatLocalTimestamp(isoString?: string): string {
   const date = new Date(normalized)
   return isNaN(date.getTime()) ? isoString : date.toLocaleString()
 }
+
+/** Why a failed run failed, as a short badge. */
+export function getFailureBadgeInfo(log: { output?: string; response?: string }): { label: string; tooltip: string } {
+  const text = `${log.output || ''} ${log.response || ''}`.toLowerCase()
+  if (
+    text.includes('exhausted token limits') ||
+    text.includes('thinking character limit') ||
+    text.includes('thinking duration exceeded') ||
+    text.includes('thinking budget')
+  ) {
+    return {
+      label: 'Thinking Limit Exceeded',
+      tooltip: 'Model exhausted its internal thinking/reasoning token budget before generating structured output',
+    }
+  }
+  if (text.includes('timed out') || text.includes('timeout')) {
+    return {
+      label: 'Timed Out',
+      tooltip: 'Request to AI endpoint timed out',
+    }
+  }
+  return {
+    label: 'Failed',
+    tooltip: 'This interaction encountered an error',
+  }
+}

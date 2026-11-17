@@ -1,0 +1,191 @@
+import type { Editor } from '@tiptap/core'
+import { blockCharOffsetToDocPos, extractTextBlocks } from './docBlocks'
+
+export interface AnchorMatch {
+  from: number
+  to: number
+}
+
+function normalizeNewlines(str: string): string {
+  return str.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+}
+
+// Normalize quotes, apostrophes, spaces, and dashes to single characters preserving 1:1 offsets
+function normalizeQuotesAndDashes(str: string): string {
+  return str
+    .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035`]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036«»]/g, '"')
+    .replace(/[\u00A0\u202F\u2007]/g, ' ')
+    .replace(/[\u2013\u2014\u2015]/g, '-')
+}
+
+export function resolveIssueAnchor(
+  editor: Editor,
+  prefix: string,
+  quote: string,
+  suffix: string
+): AnchorMatch | null {
+  if (!editor || !editor.state || !editor.state.doc) return null
+
+  const normPrefix = normalizeNewlines(prefix || '')
+  const normQuote = normalizeNewlines(quote || '')
+  const normSuffix = normalizeNewlines(suffix || '')
+
+  if (!normQuote.trim()) return null
+
+  const blocks = extractTextBlocks(editor.state.doc)
+  if (blocks.length === 0) return null
+
+  const qCanon = normalizeQuotesAndDashes(normQuote)
+  const pCanon = normalizeQuotesAndDashes(normPrefix)
+  const sCanon = normalizeQuotesAndDashes(normSuffix)
+
+  // -------------------------------------------------------------
+  // Tier 1: In-Block Exact Compound Match (prefix + quote + suffix)
+  // Evaluated directly inside block.text — zero cross-block drift
+  // -------------------------------------------------------------
+  if (pCanon && sCanon) {
+    const compound = `${pCanon}${qCanon}${sCanon}`
+    for (const block of blocks) {
+      const bCanon = normalizeQuotesAndDashes(normalizeNewlines(block.text))
+      const idx = bCanon.indexOf(compound)
+      if (idx !== -1) {
+        const localStart = idx + pCanon.length
+        const from = blockCharOffsetToDocPos(block.node, block.pos, localStart)
+        const to = blockCharOffsetToDocPos(block.node, block.pos, localStart + qCanon.length)
+        return { from, to }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Tier 2: In-Block Prefix + Quote Match (when suffix differs or is truncated)
+  // -------------------------------------------------------------
+  if (pCanon && pCanon.trim().length >= 4) {
+    const pTrim = pCanon.trimEnd()
+    for (const block of blocks) {
+      const bCanon = normalizeQuotesAndDashes(normalizeNewlines(block.text))
+      let idx = bCanon.indexOf(`${pCanon}${qCanon}`)
+      let prefixLen = pCanon.length
+      if (idx === -1 && pTrim !== pCanon) {
+        idx = bCanon.indexOf(`${pTrim} ${qCanon}`)
+        prefixLen = pTrim.length + 1
+      }
+      if (idx !== -1) {
+        const localStart = idx + prefixLen
+        const from = blockCharOffsetToDocPos(block.node, block.pos, localStart)
+        const to = blockCharOffsetToDocPos(block.node, block.pos, localStart + qCanon.length)
+        return { from, to }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Tier 3: In-Block Quote + Suffix Match (when prefix differs or is truncated)
+  // -------------------------------------------------------------
+  if (sCanon && sCanon.trim().length >= 4) {
+    const sTrim = sCanon.trimStart()
+    for (const block of blocks) {
+      const bCanon = normalizeQuotesAndDashes(normalizeNewlines(block.text))
+      let idx = bCanon.indexOf(`${qCanon}${sCanon}`)
+      if (idx === -1 && sTrim !== sCanon) {
+        idx = bCanon.indexOf(`${qCanon} ${sTrim}`)
+      }
+      if (idx !== -1) {
+        const localStart = idx
+        const from = blockCharOffsetToDocPos(block.node, block.pos, localStart)
+        const to = blockCharOffsetToDocPos(block.node, block.pos, localStart + qCanon.length)
+        return { from, to }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Tier 4: Unique Quote Match across All Blocks
+  // -------------------------------------------------------------
+  const quoteMatches: { block: typeof blocks[0]; offset: number }[] = []
+  for (const block of blocks) {
+    const bCanon = normalizeQuotesAndDashes(normalizeNewlines(block.text))
+    let idx = bCanon.indexOf(qCanon)
+    while (idx !== -1) {
+      quoteMatches.push({ block, offset: idx })
+      idx = bCanon.indexOf(qCanon, idx + 1)
+    }
+  }
+
+  if (quoteMatches.length === 1) {
+    const { block, offset } = quoteMatches[0]
+    const from = blockCharOffsetToDocPos(block.node, block.pos, offset)
+    const to = blockCharOffsetToDocPos(block.node, block.pos, offset + qCanon.length)
+    return { from, to }
+  }
+
+  // -------------------------------------------------------------
+  // Tier 5: Ambiguous Quote Disambiguation via Prefix or Suffix
+  // -------------------------------------------------------------
+  if (quoteMatches.length > 1) {
+    let bestMatch: typeof quoteMatches[0] | null = null
+    let bestScore = 0
+
+    for (const m of quoteMatches) {
+      const bCanon = normalizeQuotesAndDashes(normalizeNewlines(m.block.text))
+      let score = 0
+      if (pCanon) {
+        const before = bCanon.substring(0, m.offset)
+        if (before.endsWith(pCanon)) score += 10
+        else if (pCanon.length >= 6 && before.includes(pCanon.slice(-6))) score += 5
+      }
+      if (sCanon) {
+        const after = bCanon.substring(m.offset + qCanon.length)
+        if (after.startsWith(sCanon)) score += 10
+        else if (sCanon.length >= 6 && after.includes(sCanon.slice(0, 6))) score += 5
+      }
+      if (score > bestScore) {
+        bestScore = score
+        bestMatch = m
+      }
+    }
+
+    if (bestMatch && bestScore > 0) {
+      const from = blockCharOffsetToDocPos(bestMatch.block.node, bestMatch.block.pos, bestMatch.offset)
+      const to = blockCharOffsetToDocPos(bestMatch.block.node, bestMatch.block.pos, bestMatch.offset + qCanon.length)
+      return { from, to }
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Tier 6: Multi-Block Span Fallback (constructed directly from blocks)
+  // -------------------------------------------------------------
+  const fullDocText = blocks.map(b => normalizeQuotesAndDashes(normalizeNewlines(b.text))).join('\n\n')
+  const compoundFull = pCanon && sCanon ? `${pCanon}${qCanon}${sCanon}` : qCanon
+  const fullIdx = fullDocText.indexOf(compoundFull)
+  if (fullIdx !== -1) {
+    const targetOffset = pCanon && sCanon ? fullIdx + pCanon.length : fullIdx
+    return mapCharOffsetToDocRange(editor, targetOffset, qCanon.length)
+  }
+
+  return null
+}
+
+export function mapCharOffsetToDocRange(
+  editor: Editor,
+  charOffset: number,
+  quoteLength: number
+): AnchorMatch | null {
+  const blocks = extractTextBlocks(editor.state.doc)
+  let accumulated = 0
+
+  for (const block of blocks) {
+    const blockLen = block.text.length
+    const separatorLen = 2 // '\n\n'
+
+    if (charOffset >= accumulated && charOffset < accumulated + blockLen) {
+      const localCharOffset = charOffset - accumulated
+      const from = blockCharOffsetToDocPos(block.node, block.pos, localCharOffset)
+      const to = blockCharOffsetToDocPos(block.node, block.pos, localCharOffset + quoteLength)
+      return { from, to }
+    }
+    accumulated += blockLen + separatorLen
+  }
+  return null
+}

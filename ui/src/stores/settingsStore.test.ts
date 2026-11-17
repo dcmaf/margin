@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { resolveParagraphSpacing, useSettingsStore, cancelSettingsRetry } from './settingsStore'
+import { resolveParagraphSpacing, useSettingsStore, cancelSettingsRetry, type AppSettings } from './settingsStore'
 import { useToastStore } from './toastStore'
 
 describe('resolveParagraphSpacing', () => {
@@ -18,6 +18,33 @@ describe('resolveParagraphSpacing', () => {
     expect(resolveParagraphSpacing('compact')).toBe('compact')
     expect(resolveParagraphSpacing('normal')).toBe('normal')
     expect(resolveParagraphSpacing('relaxed')).toBe('relaxed')
+  })
+})
+
+const base = { linked_workspace_dir: '/ws1' } as unknown as AppSettings
+
+describe('settingsStore read/write ordering', () => {
+  beforeEach(() => useSettingsStore.setState({ settings: base, isLoading: false }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('does not let a read issued before a write revert the write', async () => {
+    let resolveGet: (v: unknown) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response('{}'))
+      return new Promise((r) => { resolveGet = r })
+    }))
+    const read = useSettingsStore.getState().fetchSettings()
+    await useSettingsStore.getState().updateSettings({ linked_workspace_dir: '/ws2' })
+    resolveGet(new Response(JSON.stringify({ linked_workspace_dir: '/ws1' })))
+    await read
+    expect(useSettingsStore.getState().settings?.linked_workspace_dir).toBe('/ws2')
+  })
+
+  it('applies a read issued after the last write', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ linked_workspace_dir: '/ws3' })))))
+    await useSettingsStore.getState().updateSettings({ linked_workspace_dir: '/ws2' })
+    await useSettingsStore.getState().fetchSettings()
+    expect(useSettingsStore.getState().settings?.linked_workspace_dir).toBe('/ws3')
   })
 })
 

@@ -20,7 +20,8 @@ async function openImagineDialog(page: Page) {
 async function chooseLook(page: Page, dialog: ReturnType<Page['locator']>, look: string) {
   // The Look dropdown is the last one in the dialog (Provider comes first).
   await dialog.locator('button', { hasText: /^None$/ }).last().click()
-  await page.getByRole('button', { name: look, exact: true }).click()
+  // Menu items are listbox options (see Dropdown).
+  await page.getByRole('option', { name: look, exact: true }).click()
 }
 
 test.describe('Imagine dialog prompt editor', () => {
