@@ -88,6 +88,78 @@ class TestVariantStore(unittest.TestCase):
         self.assertTrue(list(f.parent.glob("variants.corrupt-*.json")))
         self.assertEqual(vs.members("assets/generated/a.png"), ["assets/generated/a.png", "assets/generated/b.png"])
 
+    # ── missing files ──────────────────────────────────────────────────
+
+    def _abc(self):
+        vs = VariantStore(_store_file())
+        vs.record("assets/generated/a.png", "assets/generated/b.png", reference_path=None, meta={})
+        vs.record("assets/generated/b.png", "assets/generated/c.png", reference_path=None, meta={})
+        return vs
+
+    def test_group_for_drops_missing_variants_and_saves(self):
+        vs = self._abc()
+        gone = {"assets/generated/b.png"}
+        view = vs.group_for("assets/generated/a.png", exists=lambda p: p not in gone)
+        self.assertEqual([v["path"] for v in view["variants"]],
+                         ["assets/generated/a.png", "assets/generated/c.png"])
+        # Healed on disk, not just in the response.
+        self.assertEqual(vs.members("assets/generated/c.png"),
+                         ["assets/generated/a.png", "assets/generated/c.png"])
+
+    def test_group_for_keeps_the_looked_up_path_even_when_missing(self):
+        vs = self._abc()
+        gone = {"assets/generated/a.png", "assets/generated/b.png"}
+        view = vs.group_for("assets/generated/a.png", exists=lambda p: p not in gone)
+        # a is what the document shows: it stays so the user can step to c.
+        self.assertEqual([v["path"] for v in view["variants"]],
+                         ["assets/generated/a.png", "assets/generated/c.png"])
+        self.assertEqual(view["index"], 0)
+
+    def test_group_dissolves_when_one_variant_is_left(self):
+        vs = self._abc()
+        gone = {"assets/generated/a.png", "assets/generated/b.png"}
+        self.assertIsNone(vs.group_for("assets/generated/c.png", exists=lambda p: p not in gone))
+        self.assertEqual(json.loads(vs.file_path.read_text())["groups"], {})
+
+    def test_nothing_on_disk_leaves_group_alone(self):
+        # Every file "missing" is far more likely an unreachable folder.
+        vs = self._abc()
+        view = vs.group_for("assets/generated/a.png", exists=lambda p: False)
+        self.assertEqual(len(view["variants"]), 3)
+
+    def test_without_exists_check_nothing_is_pruned(self):
+        vs = self._abc()
+        self.assertEqual(len(vs.group_for("assets/generated/a.png")["variants"]), 3)
+
+    def test_record_prunes_missing_before_appending(self):
+        vs = self._abc()
+        gone = {"assets/generated/b.png"}
+        view = vs.record("assets/generated/c.png", "assets/generated/d.png", reference_path=None,
+                         meta={}, exists=lambda p: p not in gone)
+        self.assertEqual([v["path"] for v in view["variants"]],
+                         ["assets/generated/a.png", "assets/generated/c.png", "assets/generated/d.png"])
+
+    def test_record_restarts_group_when_survivors_dissolve_it(self):
+        vs = VariantStore(_store_file())
+        vs.record("assets/generated/a.png", "assets/generated/b.png", reference_path=None, meta={})
+        gone = {"assets/generated/a.png"}
+        view = vs.record("assets/generated/b.png", "assets/generated/c.png", reference_path=None,
+                         meta={}, exists=lambda p: p not in gone)
+        self.assertEqual([v["path"] for v in view["variants"]],
+                         ["assets/generated/b.png", "assets/generated/c.png"])
+
+    def test_backfill_skips_files_gone_from_disk(self):
+        vs = VariantStore(_store_file())
+        logs = [
+            {"path": "assets/generated/a.png", "prompt": "p", "timestamp": "1"},
+            {"path": "assets/generated/b.png", "reference_path": "assets/generated/a.png", "timestamp": "2"},
+            {"path": "assets/generated/c.png", "reference_path": "assets/generated/b.png", "timestamp": "3"},
+        ]
+        gone = {"assets/generated/b.png"}
+        view = vs.group_for("assets/generated/c.png", logs, exists=lambda p: p not in gone)
+        self.assertEqual([v["path"] for v in view["variants"]],
+                         ["assets/generated/a.png", "assets/generated/c.png"])
+
     def test_record_rejects_non_image_paths(self):
         vs = VariantStore(_store_file())
         for bad in ("assets/generated/variants.json", "chapters/one.md",
@@ -228,6 +300,33 @@ class TestVariantEndpoints(unittest.TestCase):
                                     json={"paths": [a], "current": c, "delete_files": True}).json()
         self.assertEqual(data["deleted"], [])
         self.assertEqual(data["failed"], [a])
+
+    def test_lookup_drops_variant_deleted_outside_the_app(self):
+        a = self._gen()["path"]
+        b = self._gen(replaces=a)["path"]
+        c = self._gen(replaces=b)["path"]
+        (self.ws / b).unlink()
+        group = self.client.get("/api/images/variants", params={"path": c}).json()["group"]
+        self.assertEqual([v["path"] for v in group["variants"]], [a, c])
+        self.assertTrue(all(v["exists"] for v in group["variants"]))
+        stored = json.loads((self.ws / "assets" / "generated" / "variants.json").read_text())
+        paths = [v["path"] for g in stored["groups"].values() for v in g["variants"]]
+        self.assertNotIn(b, paths)
+
+    def test_lookup_of_missing_shown_image_still_lists_survivors(self):
+        a = self._gen()["path"]
+        b = self._gen(replaces=a)["path"]
+        (self.ws / b).unlink()
+        group = self.client.get("/api/images/variants", params={"path": b}).json()["group"]
+        self.assertEqual([(v["path"], v["exists"]) for v in group["variants"]], [(a, True), (b, False)])
+        self.assertEqual(group["index"], 1)
+
+    def test_generate_replacing_into_group_with_missing_member(self):
+        a = self._gen()["path"]
+        b = self._gen(replaces=a)["path"]
+        (self.ws / a).unlink()
+        c = self._gen(replaces=b)
+        self.assertEqual([v["path"] for v in c["variants"]["variants"]], [b, c["path"]])
 
     def test_media_resolve_rejects_hidden_parts(self):
         for bad in ("assets/generated/.x.png", "assets/.cache/x.png", "assets/generated/../x.png"):

@@ -4,7 +4,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from 'tiptap-markdown'
 import { MarginImage } from '../components/Editor/MarginImageExtension'
 import { useImageVariantsStore } from '../stores/imageVariantsStore'
-import { availableVariants, describeVariant, stepVariant } from './imageVariants'
+import { availableVariants, describeVariant, stepVariant, survivingVariant } from './imageVariants'
 import type { ImageVariantGroup } from './media'
 
 const group = (paths: string[], missing: string[] = []): ImageVariantGroup => ({
@@ -81,5 +81,20 @@ describe('[ and ] on a selected image', () => {
   it('is not handled when the image has no group', () => {
     const { editor } = setup()
     expect(press(editor, ']')).toBe(false)
+  })
+})
+
+describe('missing files', () => {
+  it('keeps the shown variant in the count even when its file is gone', () => {
+    const g = group(['a', 'b', 'c'], ['b', 'c'])
+    expect(availableVariants(g).map((v) => v.path)).toEqual(['a'])
+    expect(availableVariants(g, 'c').map((v) => v.path)).toEqual(['a', 'c'])
+  })
+
+  it('offers the newest surviving variant for a missing shown image', () => {
+    expect(survivingVariant(group(['a', 'b', 'c'], ['c']), 'c')?.path).toBe('b')
+    expect(survivingVariant(group(['a', 'b', 'c'], ['b', 'c']), 'c')?.path).toBe('a')
+    expect(survivingVariant(group(['a', 'b'], ['a', 'b']), 'b')).toBeNull()
+    expect(survivingVariant(null, 'a')).toBeNull()
   })
 })

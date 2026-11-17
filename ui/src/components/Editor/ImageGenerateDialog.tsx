@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Sparkles } from 'lucide-react'
+import { Loader2, Maximize2, Sparkles } from 'lucide-react'
 import { useEditorStore } from '../../stores/editorStore'
 import { useImageGenStore } from '../../stores/imageGenStore'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -10,6 +10,9 @@ import type { DraftImagePromptResult } from '../../lib/media'
 import { imageStyleOptions } from './imageStyleOptions'
 import { Dropdown } from '../Dropdown'
 import { generationModelLabel, useImageProviderPick } from '../../lib/imageProviderPick'
+import { promptStats } from '../../lib/promptBudget'
+import { PromptCount, PromptEditorModal, PromptLimitWarning } from './PromptEditor'
+import { usePromptBudget } from './usePromptBudget'
 
 export function ImageGenerateDialogHost() {
   const dialog = useImageGenStore((s) => s.dialog)
@@ -63,6 +66,10 @@ function ImageGenerateDialog() {
   // image in the wrong document.
   const fileAtStartRef = useRef<string | null>(useEditorStore.getState().currentFilePath)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // Larger editor for long prompts (edits a copy; applied on "Use prompt").
+  const [bigEditor, setBigEditor] = useState(false)
+  // The limit the backend enforces: the generation model's, less the look.
+  const budget = usePromptBudget(pick.entry, false, styleName === 'None' ? null : styleName)
 
   useEffect(() => {
     textareaRef.current?.focus()
@@ -76,8 +83,8 @@ function ImageGenerateDialog() {
   }, [])
 
   if (!dialog) return null
-  const canSubmit = !busy && !drafting && prompt.trim().length > 0
-  const overBudget = draft?.budget != null && prompt.length > draft.budget
+  const overLimit = promptStats(prompt, budget).over > 0
+  const canSubmit = !busy && !drafting && prompt.trim().length > 0 && !overLimit
 
   // Draft (or redraft) the prompt from the manuscript before the insertion
   // point, steered by the optional focus field. The drafted prompt replaces
@@ -132,8 +139,9 @@ function ImageGenerateDialog() {
   const handleGenerate = async () => {
     const editor = useEditorStore.getState().editor
     if (!editor || editor.isDestroyed || busy) return
-    // Empty never submits — the button is disabled, so this is a guard.
-    if (!prompt.trim()) return
+    // Empty or over-limit never submits — the button is disabled, so this
+    // is a guard (the backend would refuse an over-limit prompt anyway).
+    if (!prompt.trim() || overLimit) return
     setBusy(true)
     setError(null)
     cancelledRef.current = false
@@ -240,9 +248,22 @@ function ImageGenerateDialog() {
             <span>{drafting ? 'Drafting…' : draft ? 'Redraft' : 'Draft'}</span>
           </button>
         </div>
-        <label htmlFor="imagine-prompt" className="mt-3 block text-[12px] font-medium text-[var(--text-secondary)]">
-          Image prompt
-        </label>
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <label htmlFor="imagine-prompt" className="block text-[12px] font-medium text-[var(--text-secondary)]">
+            Image prompt
+          </label>
+          <button
+            type="button"
+            onClick={() => setBigEditor(true)}
+            disabled={busy || drafting}
+            title="Open the prompt in a larger editor"
+            aria-label="Open the prompt in a larger editor"
+            className="flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Maximize2 className="w-3 h-3" />
+            <span>Larger editor</span>
+          </button>
+        </div>
         <textarea
           ref={textareaRef}
           id="imagine-prompt"
@@ -263,20 +284,33 @@ function ImageGenerateDialog() {
           disabled={busy || drafting}
           className="mt-1.5 w-full resize-y rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[13px] text-[var(--text)] outline-none focus:border-[var(--text-secondary)] disabled:opacity-60"
         />
-        {draft && (
-          <p className="mt-1 flex items-start justify-between gap-3 text-[10.5px] leading-snug text-[var(--text-muted)]">
-            <span className="min-w-0">
-              {draft.contextFiles.length > 0
-                ? <>Used {draft.contextFiles.map((f) => f.split('/').pop()?.replace(/\.md$/, '')).join(', ')}</>
-                : 'No character or reference files matched this scene'}
-              {draft.trimmed && ' · trimmed to fit'}
-            </span>
-            {draft.budget != null && (
-              <span className={`shrink-0 tabular-nums ${overBudget ? 'text-[var(--danger)]' : ''}`} title="Prompt length / room left after the look">
-                {prompt.length}/{draft.budget}
-              </span>
-            )}
-          </p>
+        <p className="mt-1 flex items-start justify-between gap-3 text-[10.5px] leading-snug text-[var(--text-muted)]">
+          <span className="min-w-0">
+            {draft && (draft.contextFiles.length > 0
+              ? <>Used {draft.contextFiles.map((f) => f.split('/').pop()?.replace(/\.md$/, '')).join(', ')}</>
+              : 'No character or reference files matched this scene')}
+            {draft?.trimmed && ' · trimmed to fit'}
+          </span>
+          <PromptCount prompt={prompt} budget={budget} className="shrink-0" />
+        </p>
+        <PromptLimitWarning prompt={prompt} budget={budget} className="mt-1" />
+        {bigEditor && (
+          <PromptEditorModal
+            title={replacing ? 'Re-imagine prompt' : 'Imagine prompt'}
+            subtitle={`Model: ${generationModelLabel(pick.entry)}`}
+            initialValue={prompt}
+            placeholder="A cozy cabin in a snowy forest…"
+            budget={budget}
+            onApply={(value) => {
+              setPrompt(value)
+              setBigEditor(false)
+              textareaRef.current?.focus()
+            }}
+            onClose={() => {
+              setBigEditor(false)
+              textareaRef.current?.focus()
+            }}
+          />
         )}
         <label className="mt-3 block text-[12px] font-medium text-[var(--text-secondary)]">Provider</label>
         <Dropdown

@@ -1192,6 +1192,26 @@ body {
   text-underline-offset: 2px;
 }
 
+/* Missing file with surviving variants: a quiet one-click way back. */
+.margin-image__missing-fallback {
+  display: block;
+  /* The wrapper centers its children; line up under the broken path. */
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0;
+  background: none;
+  border: none;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.margin-image__missing-fallback:hover {
+  color: var(--text-secondary);
+}
+
 /* ── Slash menu ──────────────────────── */
 
 .slash-menu {

@@ -48,6 +48,12 @@ export const useImageVariantsStore = create<ImageVariantsStore>((set, get) => ({
   },
   put: (group, forPath) => set((s) => {
     const next = { ...s.byPath }
+    // A refetch replaces the old group wholesale: members it no longer
+    // lists (files gone, pruned server-side) must not keep the stale one.
+    const old = forPath ? s.byPath[forPath] : null
+    if (old) {
+      for (const v of old.variants) if (next[v.path] === old) delete next[v.path]
+    }
     if (group) {
       for (const v of group.variants) next[v.path] = group
     } else if (forPath) {

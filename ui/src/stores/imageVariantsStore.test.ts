@@ -41,4 +41,15 @@ describe('imageVariantsStore', () => {
     await pending
     expect(useImageVariantsStore.getState().byPath).toEqual({})
   })
+
+  it('a refetch that drops members does not leave them on the stale group', async () => {
+    getImageVariants.mockResolvedValue(GROUP)
+    await useImageVariantsStore.getState().load('assets/generated/a.png')
+    // b's file was deleted: the server pruned it and dissolved the group.
+    getImageVariants.mockResolvedValue(null)
+    await useImageVariantsStore.getState().load('assets/generated/a.png', true)
+    const byPath = useImageVariantsStore.getState().byPath
+    expect(byPath['assets/generated/a.png']).toBeNull()
+    expect('assets/generated/b.png' in byPath).toBe(false)
+  })
 })

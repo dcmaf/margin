@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { NodeViewWrapper } from '@tiptap/react'
 import type { NodeViewProps } from '@tiptap/core'
-import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, ChevronLeft, ChevronRight, Images } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, ChevronLeft, ChevronRight, Images, Maximize2 } from 'lucide-react'
 import { generateImage, getImageOrigin, toDisplaySrc } from '../../lib/media'
 import type { ImageOrigin } from '../../lib/media'
 import { useImageGenStore } from '../../stores/imageGenStore'
@@ -18,6 +18,9 @@ import { toast } from '../../stores/toastStore'
 import { parseImageMarkdown, serializeImageMarkdown } from '../../lib/imageMarkdown'
 import type { ImageAlign } from '../../lib/imageMarkdown'
 import { numOrNull } from './imageAttributes'
+import { overLimitMessage, promptStats } from '../../lib/promptBudget'
+import { PromptCount, PromptEditorModal, PromptLimitWarning } from './PromptEditor'
+import { usePromptBudget } from './usePromptBudget'
 
 const MIN_SIZE = 32
 
@@ -105,6 +108,10 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
   // Which provider Imagine again edits with (expanded view only; a
   // per-browser override that never changes the default provider).
   const editPick = useImageProviderPick('edit')
+  // An edit runs on the edit model (when set) and is held to its limit.
+  const editBudget = usePromptBudget(editPick.entry, true, editStyle === 'None' ? null : editStyle)
+  const editOverMsg = overLimitMessage(promptStats(editPrompt, editBudget), editBudget)
+  const [bigEditor, setBigEditor] = useState(false)
   const editInputRef = useRef<HTMLInputElement>(null)
   const editAreaRef = useRef<HTMLTextAreaElement>(null)
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -128,6 +135,10 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
   if (!selected && !regenerating && (editing || editExpanded)) {
     setEditing(false)
     setEditExpanded(false)
+  }
+  // The larger editor belongs to the open bar: it closes with it.
+  if (bigEditor && !editing) {
+    setBigEditor(false)
   }
   // Opening the field via the affordance focuses it for immediate typing.
   useEffect(() => {
@@ -214,6 +225,10 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
   const submitImagineAgain = async () => {
     const prompt = editPrompt.trim()
     if (regenerating || !prompt) return
+    if (editOverMsg) {
+      toast.error(editOverMsg)
+      return
+    }
     setRegenerating(true)
     try {
       const { path, variants: newGroup } = await generateImage({
@@ -250,7 +265,7 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
 
   // ── Variants (images that replaced each other in this spot) ─────
   const srcPath = typeof src === 'string' ? src : ''
-  const variants = useImageVariants({ editor, srcPath, selected, updateAttributes })
+  const variants = useImageVariants({ editor, srcPath, selected, broken, updateAttributes })
   const { hasVariants, isStripOpen, available, position, currentVariant } = variants
 
   // ── Drag-to-resize ──────────────────────────────────────────────
@@ -412,6 +427,22 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
           className={`margin-image__source${broken ? ' margin-image__source--broken' : ''}`}
         />
       )}
+      {broken && isEditable && variants.replacement && (
+        // The file is gone but its series has survivors: one click (an
+        // undoable edit) shows the newest one instead.
+        <button
+          type="button"
+          className="margin-image__missing-fallback"
+          title={variants.replacement.path}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+          onClick={() => variants.replacement && variants.showVariant(variants.replacement.path)}
+        >
+          Image file missing — show the latest variant instead
+        </button>
+      )}
       {!broken && (
         <div className="margin-image__body">
           <div className="margin-image__frame">
@@ -485,12 +516,16 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                         aria-label="Describe image changes"
                         className="w-full bg-transparent text-[11.5px] leading-relaxed text-[var(--text-heading)] placeholder:text-[var(--text-muted)] outline-none px-1 resize-none disabled:opacity-60"
                       />
-                      <p
-                        className="px-1 text-[10.5px] text-[var(--text-muted)] truncate"
-                        title={`Edit model: ${editModelLabel(editPick.entry)}`}
-                      >
-                        Edit model: <span className="text-[var(--text-secondary)]">{editModelLabel(editPick.entry)}</span>
-                      </p>
+                      <div className="flex items-center justify-between gap-2 px-1 text-[10.5px]">
+                        <p
+                          className="min-w-0 text-[var(--text-muted)] truncate"
+                          title={`Edit model: ${editModelLabel(editPick.entry)}`}
+                        >
+                          Edit model: <span className="text-[var(--text-secondary)]">{editModelLabel(editPick.entry)}</span>
+                        </p>
+                        <PromptCount prompt={editPrompt} budget={editBudget} className="shrink-0" />
+                      </div>
+                      <PromptLimitWarning prompt={editPrompt} budget={editBudget} className="px-1 text-[10.5px]" />
                       <div className="flex items-center justify-between gap-2">
                         <Dropdown
                           value={editPick.effectiveProvider ?? ''}
@@ -518,6 +553,17 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                           />
                           <button
                             type="button"
+                            title="Open the prompt in a larger editor"
+                            aria-label="Open the prompt in a larger editor"
+                            disabled={regenerating}
+                            className="margin-image__btn disabled:opacity-40"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setBigEditor(true)}
+                          >
+                            <Maximize2 className="margin-image__btn-icon" />
+                          </button>
+                          <button
+                            type="button"
                             title="Single line"
                             aria-label="Collapse image prompt"
                             className="margin-image__btn"
@@ -531,9 +577,9 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                           </button>
                           <button
                             type="button"
-                            title="Imagine again"
+                            title={editOverMsg ?? 'Imagine again'}
                             aria-label="Imagine again"
-                            disabled={regenerating || !editPrompt.trim()}
+                            disabled={regenerating || !editPrompt.trim() || Boolean(editOverMsg)}
                             className={SEND_PILL_CLASS}
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => void submitImagineAgain()}
@@ -567,7 +613,9 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                         placeholder="Describe changes"
                         spellCheck={false}
                         aria-label="Describe image changes"
-                        className="flex-1 bg-transparent text-[11.5px] text-[var(--text-heading)] placeholder:text-[var(--text-muted)] outline-none px-1 min-w-0 disabled:opacity-60"
+                        title={editOverMsg ?? undefined}
+                        aria-invalid={editOverMsg ? true : undefined}
+                        className={`flex-1 bg-transparent text-[11.5px] placeholder:text-[var(--text-muted)] outline-none px-1 min-w-0 disabled:opacity-60 ${editOverMsg ? 'text-[var(--danger)]' : 'text-[var(--text-heading)]'}`}
                       />
                       <button
                         type="button"
@@ -584,9 +632,9 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                       </button>
                       <button
                         type="button"
-                        title="Imagine again"
+                        title={editOverMsg ?? 'Imagine again'}
                         aria-label="Imagine again"
-                        disabled={regenerating || !editPrompt.trim()}
+                        disabled={regenerating || !editPrompt.trim() || Boolean(editOverMsg)}
                         className={SEND_PILL_CLASS}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void submitImagineAgain()}
@@ -732,6 +780,24 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
         </div>
       )}
       <RemoveVariantsDialog variants={variants} />
+      {bigEditor && (
+        <PromptEditorModal
+          title="Imagine again"
+          subtitle={`Describe the changes · edit model: ${editModelLabel(editPick.entry)}`}
+          initialValue={editPrompt}
+          placeholder="Describe changes"
+          budget={editBudget}
+          onApply={(value) => {
+            setEditPrompt(value)
+            setBigEditor(false)
+            focusTimerRef.current = setTimeout(() => editAreaRef.current?.focus(), 30)
+          }}
+          onClose={() => {
+            setBigEditor(false)
+            focusTimerRef.current = setTimeout(() => editAreaRef.current?.focus(), 30)
+          }}
+        />
+      )}
     </NodeViewWrapper>
   )
 }

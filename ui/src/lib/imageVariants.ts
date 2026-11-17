@@ -23,9 +23,22 @@ export function stepVariant(
   return null
 }
 
-/** Variants still on disk, in stepper order. */
-export function availableVariants(group: ImageVariantGroup | null | undefined): ImageVariant[] {
-  return group ? group.variants.filter((v) => v.exists !== false) : []
+/** Variants still on disk, in stepper order. `current` (the image the
+ *  document shows) always counts, even when its file is gone, so the
+ *  stepper's "n of m" stays right while it is broken. */
+export function availableVariants(group: ImageVariantGroup | null | undefined, current?: string): ImageVariant[] {
+  return group ? group.variants.filter((v) => v.exists !== false || v.path === current) : []
+}
+
+/** The variant to show instead of `current` when its file is missing:
+ *  the newest one still on disk. Null when none survives. */
+export function survivingVariant(group: ImageVariantGroup | null | undefined, current: string): ImageVariant | null {
+  if (!group) return null
+  for (let i = group.variants.length - 1; i >= 0; i--) {
+    const v = group.variants[i]
+    if (v.path !== current && v.exists !== false) return v
+  }
+  return null
 }
 
 const KIND_LABEL: Record<string, string> = {

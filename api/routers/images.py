@@ -90,6 +90,10 @@ def get_provider_defaults():
 
     return {
         "limits": ipr.known_limits_table(),
+        # Built-in look prompts, so the Imagine dialogs can count the look's
+        # share of the limit (overrides and custom looks are in settings).
+        "builtin_styles": {k: v for k, v in ipv.BUILTIN_STYLES.items() if v},
+        "look_separator": ipr.LOOK_SEPARATOR,
         "aliases": ipr.provider_aliases(),
         "timeouts": {
             "defaults": dict(ipv.DEFAULT_GENERATION_TIMEOUT_S),
@@ -169,9 +173,11 @@ def get_image_variants(path: str):
     """The variant group of an image (every image that replaced, or was
     replaced by, another in the same spot). `group` is null when the image
     has none. The first lookup of an ungrouped image may save a group
-    rebuilt from the generation history."""
+    rebuilt from the generation history, and every lookup drops variants
+    whose file is gone (never `path` itself, so a document pointing at a
+    missing file can still switch to a surviving variant)."""
     try:
-        view = _variant_store().group_for(path, storage.get_image_logs())
+        view = _variant_store().group_for(path, storage.get_image_logs(), exists=_asset_exists)
     except (OSError, RuntimeError, ValueError) as e:
         print(f"Could not read image variants: {e}")
         raise HTTPException(status_code=500, detail="Could not read image variants")
@@ -254,7 +260,7 @@ def remove_image_variants(req: RemoveVariantsRequest):
             [normalize_path(p) for p in req.open_file_images])
         result = _delete_unreferenced(removed, referenced)
     try:
-        view = store.group_for(current) if current else None
+        view = store.group_for(current, exists=_asset_exists) if current else None
     except (OSError, RuntimeError, ValueError) as e:
         print(f"Could not read image variants: {e}")
         view = None
@@ -529,7 +535,7 @@ def _record_variant(replaces: str, new_path: str, reference_path: Optional[str],
     try:
         return _with_exists(_variant_store().record(
             replaces, new_path, reference_path=reference_path, meta=run,
-            logs=storage.get_image_logs()))
+            logs=storage.get_image_logs(), exists=_asset_exists))
     except (OSError, RuntimeError, ValueError) as e:
         print(f"Could not record image variant: {e}")
         return None

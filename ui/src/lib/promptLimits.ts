@@ -23,6 +23,10 @@ export interface KnownLimits {
   /** Provider names that share another provider's limits. */
   aliases: Record<string, string>
   timeouts: GenerationTimeouts
+  /** Built-in look prompts by name (looks with no prompt are left out). */
+  builtin_styles?: Record<string, string>
+  /** What the backend puts between the prompt and the look. */
+  look_separator?: string
 }
 
 const EMPTY: KnownLimits = { limits: [], aliases: {}, timeouts: { defaults: {}, min: 30, max: 3600 } }
@@ -58,6 +62,8 @@ export function fetchKnownLimits(): Promise<KnownLimits> {
           limits: data?.limits ?? [],
           aliases: data?.aliases ?? {},
           timeouts: data?.timeouts ?? EMPTY.timeouts,
+          builtin_styles: data?.builtin_styles ?? {},
+          look_separator: data?.look_separator,
         } as KnownLimits
       })
       .catch((err) => {

@@ -14,6 +14,15 @@ into the Markdown and copy/paste/undo keep working.
 
 Order is creation order — what the editor's stepper walks. `parent` keeps
 the image each variant came from for any future branching view.
+
+Files go missing (deleted by hand, removed by another tool, a pruned
+history). Every operation that is given an `exists` check heals the file:
+variants whose image is gone are dropped from their group, and a group
+left with fewer than two members is dissolved. The image the caller is
+looking at is always kept, so a document that still points at a missing
+file can find a surviving variant to switch to. When no member of a group
+exists at all, the group is left untouched — that is far more likely an
+unreachable assets folder than every file deleted.
 """
 from __future__ import annotations
 
@@ -23,7 +32,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 FILE_NAME = "variants.json"
 
@@ -58,6 +67,10 @@ def is_image_path(path: Optional[str]) -> bool:
     if not p.startswith("assets/") or not p.lower().endswith(IMAGE_EXTENSIONS):
         return False
     return not any(part in ("", "..") or part.startswith(".") for part in p.split("/"))
+
+
+#: Says whether a variant's image file is still on disk.
+ExistsCheck = Callable[[str], bool]
 
 
 def _now() -> str:
@@ -107,6 +120,30 @@ class VariantStore:
                     return gid
         return None
 
+    @staticmethod
+    def _prune_missing(data: Dict[str, Any], gid: str, keep: Iterable[str],
+                       exists: Optional[ExistsCheck]) -> bool:
+        """Drop variants of group `gid` whose file is gone (never the paths
+        in `keep`); dissolve the group when fewer than two remain. Returns
+        True when `data` changed. A group with no surviving file at all is
+        left alone (see the module docstring)."""
+        group = data["groups"].get(gid)
+        if exists is None or group is None:
+            return False
+        keep = set(keep)
+        variants = group.get("variants") or []
+        on_disk = [exists(v.get("path") or "") for v in variants]
+        if all(on_disk) or not any(on_disk):
+            return False
+        present = [v for v, ok in zip(variants, on_disk) if ok or v.get("path") in keep]
+        if len(present) == len(variants):
+            return False
+        if len(present) < 2:
+            del data["groups"][gid]
+        else:
+            group["variants"] = present
+        return True
+
     # ── backfill from the image history ────────────────────────────────
 
     @staticmethod
@@ -123,7 +160,8 @@ class VariantStore:
                 v[k] = entry.get(k)
         return v
 
-    def _backfill(self, data: Dict[str, Any], path: str, logs: Iterable[Dict[str, Any]]) -> Optional[str]:
+    def _backfill(self, data: Dict[str, Any], path: str, logs: Iterable[Dict[str, Any]],
+                  exists: Optional[ExistsCheck] = None) -> Optional[str]:
         """Build a group from surviving history: every logged run linked to
         `path` through "edited from" references. Re-imagine replacements
         made before groups existed recorded no link and can't be found."""
@@ -149,8 +187,10 @@ class VariantStore:
                 continue
             seen.add(cur)
             stack.extend(neighbours.get(cur, ()))
-        # Members already grouped elsewhere stay where they are.
-        members = [p for p in seen if self._find(data, p) is None]
+        # Members already grouped elsewhere stay where they are, and files
+        # the history remembers but the disk no longer has are left out.
+        members = [p for p in seen if self._find(data, p) is None
+                   and (p == path or exists is None or exists(p))]
         if len(members) < 2:
             return None
         variants = []
@@ -166,26 +206,35 @@ class VariantStore:
 
     # ── public API ─────────────────────────────────────────────────────
 
-    def group_for(self, path: str, logs: Iterable[Dict[str, Any]] = ()) -> Optional[Dict[str, Any]]:
+    def group_for(self, path: str, logs: Iterable[Dict[str, Any]] = (),
+                  exists: Optional[ExistsCheck] = None) -> Optional[Dict[str, Any]]:
         """The group containing `path` (rebuilt from history on first
-        lookup), as {"id", "variants", "index"}; None when it has none."""
+        lookup), as {"id", "variants", "index"}; None when it has none.
+        With `exists`, variants whose file is gone (other than `path`)
+        are dropped from the group first."""
         path = normalize_path(path)
         if not path:
             return None
         with _LOCK:
             data = self._load()
             gid = self._find(data, path)
+            changed = False
+            if gid is not None and self._prune_missing(data, gid, [path], exists):
+                changed = True
+                gid = self._find(data, path)
             if gid is None:
-                gid = self._backfill(data, path, logs)
-                if gid is None:
-                    return None
+                gid = self._backfill(data, path, logs, exists)
+                changed = changed or gid is not None
+            if changed:
                 self._save(data)
-            return self._view(data, gid, path)
+            return self._view(data, gid, path) if gid is not None else None
 
     def record(self, replaces: str, new_path: str, *, reference_path: Optional[str],
-               meta: Dict[str, Any], logs: Iterable[Dict[str, Any]] = ()) -> Dict[str, Any]:
+               meta: Dict[str, Any], logs: Iterable[Dict[str, Any]] = (),
+               exists: Optional[ExistsCheck] = None) -> Dict[str, Any]:
         """Add `new_path` to the group of the image it replaces, starting a
-        group (old image first) when there is none."""
+        group (old image first) when there is none. With `exists`, the
+        group sheds variants whose file is gone before the new one joins."""
         replaces = normalize_path(replaces)
         new_path = normalize_path(new_path)
         if not is_image_path(replaces) or not is_image_path(new_path):
@@ -194,8 +243,10 @@ class VariantStore:
         with _LOCK:
             data = self._load()
             gid = self._find(data, replaces)
+            if gid is not None and self._prune_missing(data, gid, [replaces, new_path], exists):
+                gid = self._find(data, replaces)
             if gid is None:
-                gid = self._backfill(data, replaces, logs)
+                gid = self._backfill(data, replaces, logs, exists)
             if gid is None:
                 first = None
                 for e in logs:
