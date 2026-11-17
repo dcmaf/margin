@@ -32,12 +32,13 @@ import { refuseWhileAiBusy, restorablePendingEdit } from '../lib/aiRunGuard'
 import { countReview, diffHunks } from '../lib/diffReview'
 import { prepareWorkspaceSwitch, detachOpenFile, resetUnloadedActiveFile } from '../lib/workspaceSwitch'
 import { refreshWorkspaceStatus, refreshDiffBase, normalizeMarkdownText, syncManifestFile } from '../lib/workspaceStatus'
-import { formatManifestTooltip, isManifestPath } from '../lib/manifestValidator'
+import { formatManifestTooltip } from '../lib/manifestValidator'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 import { CreateFileModal } from './CreateFileModal'
-import { saveCurrentFile } from '../lib/saveFile'
+import { useReviewIssueStore } from '../stores/reviewIssueStore'
 import { openReviewFor } from '../lib/applyHarnessResult'
 import { retryDelay } from '../lib/backendRetry'
+import { openWorkspaceFile } from '../lib/openFile'
 import {
   getStoredAiPendingEdit,
   getStoredCurrentFilePath,
@@ -532,7 +533,6 @@ export function FileSidebar({
   const [isCreatingFile, setIsCreatingFile] = useState(false)
 
   const setCurrentFilePath = useEditorStore((s) => s.setCurrentFilePath)
-  const updateFileContent = useEditorStore((s) => s.updateFileContent)
   const removeFile = useEditorStore((s) => s.removeFile)
   const setDiffBaseContent = useEditorStore((s) => s.setDiffBaseContent)
   const currentFilePath = useEditorStore((s) => s.currentFilePath)
@@ -769,7 +769,7 @@ export function FileSidebar({
 
         const lastOpenPath = getStoredCurrentFilePath(currentWs)
         const storedMode = getStoredCurrentMode(currentWs)
-        const fallbackMode = (useSettingsStore.getState().settings?.default_mode as 'chat' | 'edit') || 'edit'
+        const fallbackMode = (useSettingsStore.getState().settings?.default_mode as 'chat' | 'edit' | 'review') || 'edit'
         const targetMode = storedMode ?? fallbackMode
         useEditorStore.getState().setMode(targetMode, currentWs)
 
@@ -846,64 +846,8 @@ export function FileSidebar({
   }, [settings?.linked_workspace_dir, clearFiles, addFile, setWorkspaceDir, loadAttempt])
 
   const handleFileClick = useCallback(async (path: string) => {
-    const store = useEditorStore.getState()
-    // Clicking the open file is not a switch: keep its text and any AI preview.
-    if (path === store.currentFilePath) return
-    if (refuseWhileAiBusy()) return
-    if (store.aiPendingEdit && store.currentFilePath) {
-      store.editor?.commands.clearAiHighlight()
-      // Put back the pre-AI text only if the preview belongs to this file; a preview
-      // from another file would otherwise be saved into this one.
-      if (store.aiPendingEdit.filePath === store.currentFilePath) {
-        store.setContent(store.aiPendingEdit.previousContent)
-      }
-      store.setAiPendingEdit(null)
-    }
-
-    // Save the outgoing file first. On failure stay on it: switching would leave its
-    // unsaved text only in a background cache.
-    const live = useEditorStore.getState()
-    if (live.currentFilePath && !(await saveCurrentFile())) {
-      const name = live.currentFilePath.split('/').pop() || live.currentFilePath
-      toast.error(`Could not save "${name}". Staying on it so your edits are not lost.`)
-      return
-    }
-    const updatedStore = useEditorStore.getState()
-    const { currentFilePath, content } = updatedStore
-    if (currentFilePath) {
-      updateFileContent(currentFilePath, content)
-    }
-    
-    let file = useEditorStore.getState().openedFiles.find((f) => f.path === path)
-    if (file) {
-      const isManifest = isManifestPath(path)
-      // Lazy load content if it hasn't been fetched yet, or always re-fetch if it's a manifest file
-      if ((!file.content && !file.originalContent) || isManifest) {
-        useEditorStore.getState().setIsDocumentLoading(true)
-        try {
-          const res = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(path)}`, {
-            signal: AbortSignal.timeout(10000),
-          })
-          if (res.ok) {
-            const data = await res.json()
-            useEditorStore.getState().loadFileContent(path, data.content)
-            file = { ...file, content: data.content, originalContent: data.content }
-          }
-        } catch (err) {
-          console.error("Failed to fetch file content", err)
-          toast.error(`Could not open "${path}" — showing last known content.`)
-        }
-      }
-
-      const currentWs = settings?.linked_workspace_dir ?? null
-      setCurrentFilePath(path, currentWs)
-      useEditorStore.setState({
-        content: file.content || '',
-        isDocumentLoading: false,
-      })
-      refreshWorkspaceStatus(true)
-    }
-  }, [setCurrentFilePath, settings?.linked_workspace_dir, updateFileContent])
+    await openWorkspaceFile(path)
+  }, [])
 
   // In diff mode a click both opens the file and shows its diff; otherwise a
   // normal selection dismisses any open diff view.
@@ -1024,6 +968,7 @@ export function FileSidebar({
       if (folder) {
         await syncManifestFile(folder)
       }
+      useReviewIssueStore.getState().handleDocumentDelete(path)
       refreshWorkspaceStatus(true)
       setFileToDelete(null)
     } catch (err) {
@@ -1140,6 +1085,7 @@ export function FileSidebar({
       if (folder) {
         await syncManifestFile(folder)
       }
+      useReviewIssueStore.getState().handleDocumentRename(path, data.path)
       refreshWorkspaceStatus(true)
       return true
     } catch (err) {

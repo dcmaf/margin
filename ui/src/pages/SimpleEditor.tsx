@@ -32,6 +32,7 @@ import {
 import { isManifestPath } from '../lib/manifestValidator'
 import { saveCurrentFile, flushActiveFile } from '../lib/saveFile'
 import { setStoredScrollPosition, restoreScrollPosition, normalizeWorkspaceKey } from '../lib/sessionRestoration'
+import { useReviewIssueStore } from '../stores/reviewIssueStore'
 
 
 const PANEL_MIN_WIDTH = 220
@@ -148,6 +149,12 @@ export default function SimpleEditor() {
       currentFilePath.toLowerCase().endsWith('/manifest.md')
     )
   }, [currentFilePath])
+
+  const setActiveWorkspaceKey = useReviewIssueStore(s => s.setActiveWorkspaceKey)
+  useEffect(() => {
+    const ws = workspaceDir || settings?.linked_workspace_dir || 'default'
+    setActiveWorkspaceKey(ws)
+  }, [workspaceDir, settings?.linked_workspace_dir, setActiveWorkspaceKey])
 
   // Fetch manifest info whenever currentFilePath or workspaceDir changes (skipped for manifest files)
   useEffect(() => {
@@ -1147,7 +1154,7 @@ export default function SimpleEditor() {
         >
           <div className="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-[4px] h-8 rounded-full bg-[var(--border)] opacity-0 group-hover:opacity-100 group-hover:bg-[var(--text-muted)] transition-all duration-200" />
         </div>
-        <div style={{ width: panelWidth }} className="h-full bg-transparent overflow-y-auto min-w-0">
+        <div style={{ width: panelWidth }} className="h-full bg-transparent overflow-hidden flex flex-col min-w-0">
           <SimpleAssist />
         </div>
       </div>

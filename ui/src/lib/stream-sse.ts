@@ -37,11 +37,15 @@ export async function streamSSE(
     for (const line of lines) {
       const clean = line.trim()
       if (!clean.startsWith('data: ')) continue
+      let data: Record<string, unknown> | null = null
       try {
-        const data = JSON.parse(clean.slice(6))
-        onEvent(data.status, data)
+        data = JSON.parse(clean.slice(6))
       } catch (e) {
         console.error('Error parsing stream chunk:', e)
+        continue
+      }
+      if (data && typeof data.status === 'string') {
+        onEvent(data.status, data)
       }
     }
   }

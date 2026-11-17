@@ -1695,7 +1695,7 @@ class FileStorageService:
         return all_logs
 
     def save_simple_ai_log(self, log_entry: dict) -> None:
-        session_id = log_entry.get("session_id", "default")
+        session_id = log_entry.get("session_id") or "default"
         logs_dir = self.outputs_dir / "ai_logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         logs_path = logs_dir / f"{session_id}.json"

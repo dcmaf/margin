@@ -18,6 +18,9 @@ import { AiDiffHighlightExtension } from './AiDiffHighlightExtension'
 import { ReviewHighlightExtension, reviewHighlightPluginKey } from './ReviewHighlightExtension'
 import { useReviewStore } from '../../stores/reviewStore'
 import { ActiveSelectionExtension } from './ActiveSelectionExtension'
+import { ReviewExtension } from './ReviewExtension'
+import { ReviewPopover } from '../Review/ReviewPopover'
+import { useReviewIssueStore } from '../../stores/reviewIssueStore'
 import { reapplyAiHighlight } from '../../lib/applyHarnessResult'
 import { saveCurrentFile } from '../../lib/saveFile'
 import { clearEditorHistory } from '../../lib/editorHistory'
@@ -215,6 +218,7 @@ export function NovelEditor({
       AiDiffHighlightExtension,
       ReviewHighlightExtension,
       ActiveSelectionExtension,
+      ReviewExtension,
     ],
     // Feed raw markdown — the Markdown extension parses it natively
     content: content || '',
@@ -387,6 +391,14 @@ export function NovelEditor({
     }
   }, [editor, setEditor])
 
+  const reanchorActiveIssues = useReviewIssueStore((s) => s.reanchorActiveIssues)
+  useEffect(() => {
+    if (editor && !editor.isDestroyed && currentFilePath) {
+      reanchorActiveIssues(editor, currentFilePath)
+      editor.commands.syncReviewDecorations?.()
+    }
+  }, [editor, currentFilePath, content, reanchorActiveIssues])
+
   useEffect(() => {
     if (editor && !editor.isDestroyed) {
       isProgrammaticUpdateRef.current = true
@@ -414,6 +426,10 @@ export function NovelEditor({
           clearEditorHistory(editor)
         }
         isProgrammaticUpdateRef.current = false
+        if (currentFilePath) {
+          useReviewIssueStore.getState().reanchorActiveIssues(editor, currentFilePath)
+          editor.commands.syncReviewDecorations?.()
+        }
       }
     }
   }, [content, currentFilePath, editor])
@@ -468,6 +484,7 @@ export function NovelEditor({
     <div className={`bg-[var(--bg)] relative ${isDeleted ? 'editor-deleted-content' : ''}`}>
       <EditorContent editor={editor} />
       {!isDeleted && showInlinePopup && <WritingBubbleMenu />}
+      {!isDeleted && <ReviewPopover editor={editor} />}
       <ImageGenerateDialogHost />
       <TelemetryViewerHost />
       {editor && !isDeleted && slash && createPortal(

@@ -21,6 +21,10 @@ LMSTUDIO = {
 }
 
 DISABLE_TOKEN_LIMITS = os.getenv("DISABLE_TOKEN_LIMITS", "").lower() in ("true", "1", "yes")
+LLM_TIMEOUT_SECONDS = int(os.getenv("LLM_TIMEOUT_SECONDS", "900"))  # 15 minutes timeout default
+# Longest silence allowed in a streamed reply, including the wait for the first token
+# (slow local models can take minutes before they start writing).
+LLM_STREAM_IDLE_TIMEOUT_SECONDS = int(os.getenv("LLM_STREAM_IDLE_TIMEOUT_SECONDS", "180"))
 
 THINKING_PREAMBLE = (
     "Before every response, you MUST think through the problem internally "

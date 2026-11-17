@@ -1921,6 +1921,231 @@ body {
   .dv-btn, .dv-actions { transition: none; }
 }
 
+/* ── Review Mode Highlights ─────────────────────────── */
+.margin-review-highlight {
+  background-color: rgba(217, 119, 6, 0.16);
+  border-bottom: 2px dashed rgba(217, 119, 6, 0.75);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.margin-review-highlight:hover,
+.margin-review-highlight.active {
+  background-color: rgba(217, 119, 6, 0.32);
+  border-bottom: 2px solid rgba(217, 119, 6, 0.95);
+}
+
+/* Category-specific styling for pending issues */
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"] {
+  background-color: rgba(59, 130, 246, 0.16);
+  border-bottom-color: rgba(59, 130, 246, 0.75);
+}
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"].active {
+  background-color: rgba(59, 130, 246, 0.32);
+  border-bottom-color: rgba(59, 130, 246, 0.95);
+}
+
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"] {
+  background-color: rgba(168, 85, 247, 0.16);
+  border-bottom-color: rgba(168, 85, 247, 0.75);
+}
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"].active {
+  background-color: rgba(168, 85, 247, 0.32);
+  border-bottom-color: rgba(168, 85, 247, 0.95);
+}
+
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"] {
+  background-color: rgba(234, 88, 12, 0.16);
+  border-bottom-color: rgba(234, 88, 12, 0.75);
+}
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"].active {
+  background-color: rgba(234, 88, 12, 0.32);
+  border-bottom-color: rgba(234, 88, 12, 0.95);
+}
+
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"] {
+  background-color: rgba(16, 185, 129, 0.16);
+  border-bottom-color: rgba(16, 185, 129, 0.75);
+}
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"].active {
+  background-color: rgba(16, 185, 129, 0.32);
+  border-bottom-color: rgba(16, 185, 129, 0.95);
+}
+
+/* ── Applied State (Accepted Recommendation: unmistakable emerald green) ─── */
+.margin-review-highlight.applied,
+.margin-review-highlight[data-status="applied"] {
+  background-color: rgba(16, 185, 129, 0.22) !important;
+  border-bottom: 2px solid rgba(16, 185, 129, 0.95) !important;
+  border-radius: 2px;
+}
+.margin-review-highlight.applied:hover,
+.margin-review-highlight.applied.active,
+.margin-review-highlight[data-status="applied"]:hover,
+.margin-review-highlight[data-status="applied"].active {
+  background-color: rgba(16, 185, 129, 0.36) !important;
+  border-bottom: 2px solid rgba(16, 185, 129, 1) !important;
+}
+.margin-review-highlight.dismissed,
+.margin-review-highlight[data-status="dismissed"] {
+  background-color: rgba(120, 113, 108, 0.18) !important;
+  border-bottom: 1.5px dashed rgba(120, 113, 108, 0.55) !important;
+  opacity: 0.75 !important;
+}
+.margin-review-highlight.dismissed:hover,
+.margin-review-highlight.dismissed.active,
+.margin-review-highlight[data-status="dismissed"]:hover,
+.margin-review-highlight[data-status="dismissed"].active {
+  background-color: rgba(120, 113, 108, 0.28) !important;
+  border-bottom: 2px solid rgba(120, 113, 108, 0.85) !important;
+  opacity: 1 !important;
+}
+
+/* ── Dark Mode Review Highlights (tuned for dark backgrounds across all 5 dark palettes) ─── */
+.dark .margin-review-highlight {
+  background-color: rgba(245, 158, 11, 0.22);
+  border-bottom: 2px dashed rgba(245, 158, 11, 0.85);
+}
+.dark .margin-review-highlight:hover,
+.dark .margin-review-highlight.active {
+  background-color: rgba(245, 158, 11, 0.38);
+  border-bottom: 2px solid rgba(245, 158, 11, 1);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"] {
+  background-color: rgba(96, 165, 250, 0.24);
+  border-bottom-color: rgba(96, 165, 250, 0.85);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"].active {
+  background-color: rgba(96, 165, 250, 0.38);
+  border-bottom-color: rgba(96, 165, 250, 1);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"] {
+  background-color: rgba(192, 132, 252, 0.24);
+  border-bottom-color: rgba(192, 132, 252, 0.85);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"].active {
+  background-color: rgba(192, 132, 252, 0.38);
+  border-bottom-color: rgba(192, 132, 252, 1);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"] {
+  background-color: rgba(251, 146, 60, 0.24);
+  border-bottom-color: rgba(251, 146, 60, 0.85);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"].active {
+  background-color: rgba(251, 146, 60, 0.38);
+  border-bottom-color: rgba(251, 146, 60, 1);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"] {
+  background-color: rgba(52, 211, 153, 0.24);
+  border-bottom-color: rgba(52, 211, 153, 0.85);
+}
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"].active {
+  background-color: rgba(52, 211, 153, 0.38);
+  border-bottom-color: rgba(52, 211, 153, 1);
+}
+.dark .margin-review-highlight.applied,
+.dark .margin-review-highlight[data-status="applied"] {
+  background-color: rgba(16, 185, 129, 0.34) !important;
+  border-bottom: 2px solid rgba(52, 211, 153, 0.95) !important;
+}
+.dark .margin-review-highlight.applied:hover,
+.dark .margin-review-highlight.applied.active,
+.dark .margin-review-highlight[data-status="applied"]:hover,
+.dark .margin-review-highlight[data-status="applied"].active {
+  background-color: rgba(16, 185, 129, 0.46) !important;
+  border-bottom: 2px solid rgba(52, 211, 153, 1) !important;
+}
+.dark .margin-review-highlight.dismissed,
+.dark .margin-review-highlight[data-status="dismissed"] {
+  background-color: rgba(120, 113, 108, 0.22) !important;
+  border-bottom: 1.5px dashed rgba(168, 162, 158, 0.55) !important;
+  opacity: 0.75 !important;
+}
+.dark .margin-review-highlight.dismissed:hover,
+.dark .margin-review-highlight.dismissed.active,
+.dark .margin-review-highlight[data-status="dismissed"]:hover,
+.dark .margin-review-highlight[data-status="dismissed"].active {
+  background-color: rgba(120, 113, 108, 0.35) !important;
+  border-bottom: 2px solid rgba(168, 162, 158, 0.85) !important;
+  opacity: 1 !important;
+}
+
+/* ── Regenerate/Refine running or ready while the issue's dialog is closed ─── */
+/* A shimmer sweeps over the highlight's own colour while a revision is running */
+.margin-review-highlight.revising {
+  background-image: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%);
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  border-bottom-style: dotted;
+  animation: margin-review-shimmer 1.6s linear infinite;
+}
+.margin-review-highlight.revised {
+  border-bottom-style: solid;
+  border-bottom-width: 2px;
+}
+
+.margin-review-badge {
+  display: inline-block;
+  width: 0.55em;
+  height: 0.55em;
+  margin-left: 0.15em;
+  vertical-align: super;
+  border-radius: 9999px;
+  cursor: pointer;
+  user-select: none;
+}
+/* Spinning ring: still working */
+.margin-review-badge.revising {
+  border: 2px solid rgba(99, 102, 241, 0.25);
+  border-top-color: rgba(99, 102, 241, 0.95);
+  animation: margin-review-spin 0.9s linear infinite;
+}
+/* Solid dot with a soft ring: a new suggestion is waiting to be looked at */
+.margin-review-badge.revised {
+  background-color: rgb(99, 102, 241);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25);
+}
+
+@keyframes margin-review-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+@keyframes margin-review-spin {
+  to { transform: rotate(360deg); }
+}
+
+.dark .margin-review-highlight.revising {
+  border-bottom-style: dotted;
+  background-image: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.2) 50%, transparent 100%);
+}
+.dark .margin-review-badge.revising {
+  border-color: rgba(165, 180, 252, 0.25);
+  border-top-color: rgba(165, 180, 252, 1);
+}
+.dark .margin-review-badge.revised {
+  background-color: rgb(165, 180, 252);
+  box-shadow: 0 0 0 3px rgba(165, 180, 252, 0.3);
+}
+.dark .margin-review-highlight.revised {
+  border-bottom-style: solid;
+}
+@media (prefers-reduced-motion: reduce) {
+  .margin-review-highlight.revising { animation: none; background-image: none; }
+  .margin-review-badge.revising { animation: none; border-color: rgba(99, 102, 241, 0.95); border-style: dotted; }
+  .dark .margin-review-highlight.revising { background-image: none; }
+  .dark .margin-review-badge.revising { border-color: rgba(165, 180, 252, 1); }
+}
+
+
 
 
 

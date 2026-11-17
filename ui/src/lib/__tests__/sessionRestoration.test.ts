@@ -12,6 +12,7 @@ import {
   restoreScrollPosition,
   normalizeWorkspaceKey,
   findFirstChapter,
+  compareChapterPaths,
 } from '../sessionRestoration'
 
 describe('sessionRestoration', () => {
@@ -71,31 +72,37 @@ describe('sessionRestoration', () => {
       expect(getStoredCurrentMode()).toBeNull()
     })
 
-    it('stores and retrieves active mode globally', () => {
+    it('stores and retrieves active mode globally including review mode', () => {
       setStoredCurrentMode('chat')
       expect(getStoredCurrentMode()).toBe('chat')
 
       setStoredCurrentMode('edit')
       expect(getStoredCurrentMode()).toBe('edit')
+
+      setStoredCurrentMode('review')
+      expect(getStoredCurrentMode()).toBe('review')
     })
 
     it('removes stored mode when null is passed', () => {
-      setStoredCurrentMode('chat')
-      expect(getStoredCurrentMode()).toBe('chat')
+      setStoredCurrentMode('review')
+      expect(getStoredCurrentMode()).toBe('review')
 
       setStoredCurrentMode(null)
       expect(getStoredCurrentMode()).toBeNull()
     })
 
-    it('stores and retrieves active mode per workspace independently', () => {
+    it('stores and retrieves active mode per workspace independently including review mode', () => {
       const wsA = 'C:/Workspaces/NovelA'
       const wsB = 'C:/Workspaces/NovelB'
+      const wsC = 'C:/Workspaces/NovelC'
 
       setStoredCurrentMode('chat', wsA)
       setStoredCurrentMode('edit', wsB)
+      setStoredCurrentMode('review', wsC)
 
       expect(getStoredCurrentMode(wsA)).toBe('chat')
       expect(getStoredCurrentMode(wsB)).toBe('edit')
+      expect(getStoredCurrentMode(wsC)).toBe('review')
       expect(getStoredCurrentMode('C:/Workspaces/Unvisited')).toBeNull()
     })
   })
@@ -298,6 +305,33 @@ describe('sessionRestoration', () => {
 
       setStoredAiPendingEdit(null)
       expect(getStoredAiPendingEdit()).toBeNull()
+    })
+  })
+
+  describe('compareChapterPaths', () => {
+    it('orders prologue before chapter 1 and numeric order for chapters', () => {
+      const paths = [
+        'chapters/chapter-10.md',
+        'chapters/chapter-2.md',
+        'chapters/prologue.md',
+        'chapters/chapter-1.md',
+      ]
+      paths.sort(compareChapterPaths)
+      expect(paths).toEqual([
+        'chapters/prologue.md',
+        'chapters/chapter-1.md',
+        'chapters/chapter-2.md',
+        'chapters/chapter-10.md',
+      ])
+    })
+
+    it('prioritizes chapters/ directory over secondary folders', () => {
+      const paths = [
+        'characters/alice.md',
+        'chapters/chapter-1.md',
+      ]
+      paths.sort(compareChapterPaths)
+      expect(paths[0]).toBe('chapters/chapter-1.md')
     })
   })
 })

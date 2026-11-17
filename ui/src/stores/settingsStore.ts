@@ -3,6 +3,9 @@ import { API_BASE } from '../lib/api'
 import { retryDelay } from '../lib/backendRetry'
 import { toast } from './toastStore'
 
+// Bumped on every write so reads issued before it can tell they are stale.
+let settingsWriteSeq = 0
+
 export interface AppSettings {
   default_mode: string
   default_verbosity: string
@@ -114,11 +117,19 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   settingsTab: null,
   setSettingsTab: (settingsTab) => set({ settingsTab }),
   fetchSettings: async () => {
+    const issuedAt = settingsWriteSeq
     try {
       const res = await fetch(`${API_BASE}/api/settings/`, { signal: AbortSignal.timeout(10000) })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       cancelSettingsRetry()
+      // A write made while this read was in flight is newer than its
+      // snapshot (e.g. a workspace switch clicked right after opening the
+      // switcher): keep the optimistic state rather than reverting it.
+      if (issuedAt !== settingsWriteSeq) {
+        set({ isLoading: false })
+        return
+      }
       set({ settings: data, isLoading: false })
     } catch (e) {
       console.error('Failed to load settings', e)
@@ -129,12 +140,14 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     }
   },
   updateSettings: async (updates) => {
+    settingsWriteSeq += 1
     try {
       set((state) => ({ settings: state.settings ? { ...state.settings, ...updates } : null }))
       await fetch(`${API_BASE}/api/settings/`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ updates })
+        body: JSON.stringify({ updates }),
+        signal: AbortSignal.timeout(10000),
       })
     } catch (e) {
       console.error('Failed to update settings', e)

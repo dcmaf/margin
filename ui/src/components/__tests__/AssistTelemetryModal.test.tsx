@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AssistTelemetryModal, type AssistLogEntry } from '../AssistTelemetryModal'
-import { formatLocalTimestamp } from '../../lib/telemetry'
+import { formatLocalTimestamp, getFailureBadgeInfo } from '../../lib/telemetry'
 
 // @ts-expect-error React act environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -258,5 +258,45 @@ describe('AssistTelemetryModal', () => {
     })
     expect(document.body.textContent).toContain('read_file')
     expect(document.body.textContent).toContain('chapters/chapter-1.md')
+  })
+
+  it('correctly categorizes failure badge as Thinking Limit Exceeded, Timed Out, or Failed', () => {
+    const thinkingLimitLog: AssistLogEntry = {
+      ...sampleDualAgentLog,
+      success: false,
+      output: 'Failure: Review model exhausted token limits during internal reasoning (1338 words generated, budget was ~800 words)',
+    }
+    const info1 = getFailureBadgeInfo(thinkingLimitLog)
+    expect(info1.label).toBe('Thinking Limit Exceeded')
+    expect(info1.tooltip).toContain('thinking/reasoning token budget')
+
+    const timeoutLog: AssistLogEntry = {
+      ...sampleDualAgentLog,
+      success: false,
+      output: 'Failure: Request to AI endpoint timed out after inactivity',
+    }
+    const info2 = getFailureBadgeInfo(timeoutLog)
+    expect(info2.label).toBe('Timed Out')
+
+    const genericFailLog: AssistLogEntry = {
+      ...sampleDualAgentLog,
+      success: false,
+      output: 'Failure: Connection refused',
+    }
+    const info3 = getFailureBadgeInfo(genericFailLog)
+    expect(info3.label).toBe('Failed')
+
+    act(() => {
+      root.render(
+        <AssistTelemetryModal
+          isOpen={true}
+          onClose={() => {}}
+          log={thinkingLimitLog}
+        />
+      )
+    })
+    const badge = document.body.querySelector('[data-testid="telemetry-failure-badge"]')
+    expect(badge).not.toBeNull()
+    expect(badge?.textContent).toBe('Thinking Limit Exceeded')
   })
 })

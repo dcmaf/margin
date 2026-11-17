@@ -21,7 +21,7 @@ export interface DropdownOption {
 // searchable: pin a filter input at the top of the menu so long lists
 // (harness models, Comfy node mappings, styles) don't require scrolling.
 // Not for freezeSelection (bubble) use — the input needs focus.
-export function Dropdown({ value, onChange, options, rootClassName = '', variant = 'default', disabled = false, freezeSelection = false, menuContentWidth = false, portal = false, searchable = false, searchPlaceholder = 'Search...' }: {
+export function Dropdown({ value, onChange, options, rootClassName = '', variant = 'default', disabled = false, freezeSelection = false, menuContentWidth = false, portal = false, searchable = false, searchPlaceholder = 'Search...', 'data-testid': testId }: {
   value: string
   onChange: (value: string) => void
   options: DropdownOption[]
@@ -33,6 +33,7 @@ export function Dropdown({ value, onChange, options, rootClassName = '', variant
   portal?: boolean
   searchable?: boolean
   searchPlaceholder?: string
+  'data-testid'?: string
 }) {
   const [open, setOpen] = useState(false)
   const [openUp, setOpenUp] = useState(false)
@@ -123,7 +124,7 @@ export function Dropdown({ value, onChange, options, rootClassName = '', variant
   } : undefined
 
   const menu = open && (
-    <div ref={menuRef} className={menuClass} style={portalStyle}>
+    <div ref={menuRef} role="listbox" className={menuClass} style={portalStyle}>
       {searchable && (
         <div className="sticky top-0 z-10 -mx-1 px-3 pb-2 bg-[var(--bg-elevated)]">
           <input
@@ -153,6 +154,8 @@ export function Dropdown({ value, onChange, options, rootClassName = '', variant
           <button
             key={o.value || '__placeholder__'}
             type="button"
+            role="option"
+            aria-selected={active}
             onClick={() => selectAndClose(o.value)}
             className={`w-full flex items-center justify-between gap-2 text-left rounded-[8px] transition-colors cursor-pointer ${minimal ? 'px-2 py-1.5 text-[11px]' : 'px-2.5 py-2 text-[12px]'} ${active ? 'text-[var(--text-heading)] font-medium' : 'text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]'}`}
           >
@@ -177,6 +180,9 @@ export function Dropdown({ value, onChange, options, rootClassName = '', variant
       <button
         ref={buttonRef}
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        data-testid={testId}
         disabled={disabled}
         onClick={handleToggle}
         className={minimal

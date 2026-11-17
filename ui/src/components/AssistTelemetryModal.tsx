@@ -22,7 +22,7 @@ import {
   Clock,
   AlertTriangle,
 } from 'lucide-react'
-import { formatLocalTimestamp } from '../lib/telemetry'
+import { formatLocalTimestamp, getFailureBadgeInfo } from '../lib/telemetry'
 
 export interface AssistLogEntry {
   id: string
@@ -32,6 +32,7 @@ export interface AssistLogEntry {
   system_prompt: string
   user_prompt: string
   output: string
+  response?: string
   instruction?: string
   selected_text?: string
   text_before?: string
@@ -316,12 +317,26 @@ export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
                 >
                   {isHarness
                     ? `Harness: ${log.model_used?.split(':')[0] || 'CLI'}`
+                    : log.mode === 'review'
+                    ? 'Endpoint: Editorial Review'
                     : isDualAgent
                     ? 'Endpoint: Dual-Agent Edit'
                     : log.mode === 'chat'
                     ? 'Endpoint: Chat'
                     : 'Endpoint: Edit'}
                 </span>
+                {log.success === false && (() => {
+                  const badge = getFailureBadgeInfo(log)
+                  return (
+                    <span
+                      data-testid="telemetry-failure-badge"
+                      className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-red-500/15 border border-red-500/30 text-red-600 dark:text-red-400 font-semibold"
+                      title={badge.tooltip}
+                    >
+                      {badge.label}
+                    </span>
+                  )
+                })()}
               </div>
               <p className="text-[10.5px] text-[var(--text-muted)] font-sans truncate max-w-[500px]">
                 {log.instruction || log.user_prompt?.slice(0, 80) || 'AI Interaction'}

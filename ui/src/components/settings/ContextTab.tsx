@@ -248,6 +248,9 @@ export function ContextSettings({
 const PROMPT_ENTRIES = [
   { id: 'writer', file: 'simple-writer.md', label: 'Writer', description: 'Writes the replacement text for panel edits and inline Rewrite — endpoint path only.' },
   { id: 'planner', file: 'simple-planner.md', label: 'Planner', description: 'Picks context files and refines the instruction for the Writer — endpoint path only.' },
+  { id: 'review-planner', file: 'review-planner.md', label: 'Review Planner', description: 'Stage 1: Discovers which chapters, character sheets, lore, and writing styles to inject into the review prompt — endpoint path only.' },
+  { id: 'review-writer', file: 'review-writer.md', label: 'Review Writer', description: 'Stage 2: Generates editorial feedback, verbatim quote anchors, and suggested replacements strictly in JSON Schema format — endpoint path only.' },
+  { id: 'review-regenerate', file: 'review-regenerate.md', label: 'Review Regenerate', description: 'Targeted single-issue revision prompt for generating alternative replacements in the hover popover.' },
   { id: 'chat', file: 'simple-chat.md', label: 'Chat', description: 'Converses and answers — makes no edits, for endpoints and harnesses.' },
   { id: 'image-prompt', file: 'image-prompt.md', label: 'Image Prompt', description: 'Drafts the Imagine prompt from the scene before the insertion point, the characters and other reference files it mentions, and the selected look — runs on the active endpoint.' },
   { id: 'image-context', file: 'image-context.md', label: 'Image Context', description: 'Picks which reference files (characters or any other project folder) describe what is visible in the scene, before the Image Prompt runs. Files named in the scene are always included.' },
@@ -269,7 +272,9 @@ function PromptsSettings() {
     // Reset + fetch on prompt switch; matches the data-fetch pattern used elsewhere here.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsLoading(true)
-    fetch(`${API_BASE}/api/assist/prompts/${encodeURIComponent(entry.file)}`)
+    fetch(`${API_BASE}/api/assist/prompts/${encodeURIComponent(entry.file)}`, {
+      signal: AbortSignal.timeout(10000),
+    })
       .then(res => {
         if (!res.ok) throw new Error(`Could not load ${entry.file}`)
         return res.json()
@@ -291,6 +296,7 @@ function PromptsSettings() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content }),
+        signal: AbortSignal.timeout(10000),
       })
       if (!res.ok) throw new Error('Save failed')
       setSavedContent(content)
@@ -305,6 +311,7 @@ function PromptsSettings() {
   return (
     <div className="flex flex-col gap-2">
         <Dropdown
+          data-testid="agent-prompt-dropdown"
           value={selectedId}
           onChange={setSelectedId}
           options={PROMPT_ENTRIES.map(e => ({ value: e.id, label: e.label }))}
@@ -317,6 +324,7 @@ function PromptsSettings() {
           <>
             <div className="relative">
               <textarea
+                data-testid="agent-prompt-textarea"
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 spellCheck={false}
@@ -336,6 +344,7 @@ function PromptsSettings() {
                 <span className="text-[11px] text-[var(--text-muted)]">Unsaved changes</span>
               ) : <span />}
               <button
+                data-testid="save-prompt-button"
                 onClick={handleSave}
                 disabled={!dirty || isSaving}
                 className="px-3 py-1.5 text-[12px] bg-[var(--accent-brown)] text-[var(--text-inverse)] rounded-[8px] hover:bg-[var(--accent-brown-hover)] transition-colors disabled:opacity-50 cursor-pointer font-medium"

@@ -67,7 +67,9 @@ test.describe('Group 2: Auto-Targeting & Staging - TC-2.1 Auto-Paragraph Select 
     await selectFileInSidebar(page, 'chapter-1.md')
     await setEditorContent(page, 'Only paragraph about the lighthouse keeper.')
 
-    await page.locator('button[title="Switch to Chat mode"]').click()
+    const modeSwitcher = page.getByTestId('mode-switcher-button')
+    await modeSwitcher.click()
+    await expect(modeSwitcher).toHaveAttribute('title', /^Mode: Chat/)
     await setCursorInEditor(page, 'lighthouse')
 
     const promptInput = page.locator('.prompt-input')
