@@ -216,7 +216,7 @@ function CtxItem({ icon, label, title, danger, onClick }: {
 // label, so no status is communicated by color alone. Kept pure so the status
 // semantics can be unit-tested without rendering the tree.
 export type StatusIndicator = {
-  shape: 'dot' | 'ring' | 'ring-dot' | 'diamond' | 'square'
+  shape: 'dot' | 'ring' | 'ring-dot' | 'dashed-ring' | 'diamond' | 'square'
   label: string
   short: string
 }
@@ -236,6 +236,8 @@ export function getStatusIndicator(status: FileStatus | string | undefined, isDe
     case 'staged_renamed':
     case 'staged_renamed_modified':
       return { shape: 'diamond', label: 'Rename detected', short: 'Renamed' }
+    case 'untracked':
+      return { shape: 'dashed-ring', label: 'Untracked: not yet in Git', short: 'Untracked' }
     default:
       return null
   }
@@ -260,6 +262,9 @@ function StatusIndicatorBadge({ indicator }: { indicator: StatusIndicator }) {
         <span aria-hidden="true" className="relative w-[9px] h-[9px] rounded-full border-[1.5px] border-[var(--accent-green)]">
           <span className="absolute inset-[1.5px] rounded-full bg-[var(--accent-brown)]" />
         </span>
+      )}
+      {indicator.shape === 'dashed-ring' && (
+        <span aria-hidden="true" className="w-[9px] h-[9px] rounded-full border-[1.5px] border-dashed border-[var(--text-secondary)]" />
       )}
       {indicator.shape === 'diamond' && (
         <span aria-hidden="true" className="w-[7px] h-[7px] rounded-[1px] rotate-45 border-[1.5px] border-[var(--text-secondary)]" />
@@ -2134,7 +2139,8 @@ function TreeNodeComponent({
           status === 'staged_renamed_modified' ||
           status === 'staged_renamed' ||
           status === 'staged_deleted' ||
-          status === 'unstaged_deleted')
+          status === 'unstaged_deleted' ||
+          status === 'untracked')
     )
   }, [fileStatusMap, node.type, node.path])
 
