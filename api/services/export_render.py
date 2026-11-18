@@ -175,14 +175,47 @@ def _apply_anchors(tokens: List[Token], prefix: str) -> List[Heading]:
 # Chapters and contents
 # ---------------------------------------------------------------------------
 
+MAX_SUMMARY_TITLE = 80
+# A sentence end: . ? ! (or a run of them), maybe inside closing quotes, then a space.
+_SENTENCE_END_RE = re.compile(r"[.?!]+[\"'”’)]*(?=\s|$)")
+
+
+def _words(text: str) -> List[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _name_words(path: str) -> List[str]:
+    """The filename's words without a leading chapter number ("0115-Can_We_Talk")."""
+    words = _words(Path(path).stem)
+    while words and words[0].isdigit():
+        words.pop(0)
+    return words
+
+
+def summary_title(description: str, path: str) -> str:
+    """The title a manifest summary opens with ("Can We Talk? Over the weekend…").
+
+    The title ends at a sentence end (. ? !). The one whose words match the
+    filename wins, so "Mr. Smith Arrives" or "Who? Me?" stay whole; otherwise
+    the first. A closing period is dropped; ? and ! are part of the title.
+    """
+    text = " ".join((description or "").split())
+    ends = [m.end() for m in _SENTENCE_END_RE.finditer(text)]
+    if not ends:
+        return text[:MAX_SUMMARY_TITLE]
+    target = _name_words(path)
+    end = next((e for e in ends if target and _words(text[:e]) == target), ends[0])
+    return text[:end].rstrip(".").strip()[:MAX_SUMMARY_TITLE]
+
+
 def chapter_title(source: Source, headings: List[Heading]) -> str:
     """First H1, else the manifest summary's lead phrase, else the filename."""
     h1 = next((h.text for h in headings if h.level == 1 and h.text), None)
     if h1:
         return h1
-    lead = source.description.split(". ")[0].strip().rstrip(".")
+    lead = summary_title(source.description, source.path)
     if lead:
-        return lead[:80]
+        return lead
     return title_from_name(Path(source.path).stem) or "Untitled"
 
 
