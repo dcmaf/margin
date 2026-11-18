@@ -15,7 +15,9 @@ import { RestoreConfirmModal } from '../components/RestoreConfirmModal'
 import type { RestoreMode } from '../lib/restoreOptions'
 import { ManifestSummaryDialog } from '../components/ManifestSummaryDialog'
 import { parseManifestEntry } from '../lib/manifestSummary'
+import { CommitDialog } from '../components/CommitDialog'
 import { API_BASE } from '../lib/api'
+import { manifestStageContent } from '../lib/commitFiles'
 import { refuseWhileAiBusy, savableContent } from '../lib/aiRunGuard'
 import { openReviewFor } from '../lib/applyHarnessResult'
 import { countReview } from '../lib/diffReview'
@@ -140,6 +142,7 @@ async function syncOpenedFilesAfterRestore(
 
 export default function SimpleEditor() {
   const markFileClean = useEditorStore((s) => s.markFileClean)
+  const updateFileContent = useEditorStore((s) => s.updateFileContent)
   const currentFilePath = useEditorStore((s) => s.currentFilePath)
   const setCurrentFilePath = useEditorStore((s) => s.setCurrentFilePath)
   const content = useEditorStore((s) => s.content)
@@ -153,6 +156,7 @@ export default function SimpleEditor() {
   )
   const isGitWorkspace = useEditorStore((s) => s.isGitWorkspace)
   const openedFiles = useEditorStore((s) => s.openedFiles)
+  const fileStatusMap = useEditorStore((s) => s.fileStatusMap)
   const aiPendingEdit = useEditorStore((s) => s.aiPendingEdit)
   const workspaceDir = useEditorStore((s) => s.workspaceDir)
   const { showSettings, setShowSettings, settings } = useSettingsStore()
@@ -161,6 +165,8 @@ export default function SimpleEditor() {
   const [isRestoring, setIsRestoring] = useState(false)
   const [isStaging, setIsStaging] = useState(false)
   const [isUnstaging, setIsUnstaging] = useState(false)
+  const [showCommitDialog, setShowCommitDialog] = useState(false)
+  const [isCommitting, setIsCommitting] = useState(false)
   const [diffState, setDiffState] = useState<{ filePath: string; baseContent: string; label: string; source: 'head' | 'index' | 'branch' | null; ref?: string | null; loading?: boolean } | null>(null)
   const diffMode = useEditorStore((s) => s.diffMode)
   const setDiffMode = useEditorStore((s) => s.setDiffMode)
@@ -334,6 +340,35 @@ export default function SimpleEditor() {
     }
     return `Update summary in ${manifestInfo.manifest_path.split('/').pop() || 'manifest'}`
   }, [isDeleted, aiPendingEdit, manifestInfo, paragraphCount])
+
+  const associatedManifestPath = useMemo(() => {
+    if (!currentFilePath) return null
+    const normalized = currentFilePath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const parts = normalized.split('/')
+    if (parts.length >= 2) {
+      const folder = parts[0]
+      return `${folder}/${folder.toUpperCase()}.md`
+    }
+    return null
+  }, [currentFilePath])
+
+  const isAssociatedManifestModified = useMemo(() => {
+    if (!associatedManifestPath) return false
+    const st = fileStatusMap[associatedManifestPath]
+    if (
+      st === 'unstaged_modified' ||
+      st === 'staged_modified' ||
+      st === 'staged_renamed_modified' ||
+      st === 'unstaged_deleted'
+    ) {
+      return true
+    }
+    const f = openedFiles.find((file) => file.path === associatedManifestPath)
+    if (f && f.content && f.originalContent) {
+      return normalizeMarkdownText(f.content) !== normalizeMarkdownText(f.originalContent)
+    }
+    return false
+  }, [associatedManifestPath, fileStatusMap, openedFiles])
 
   // Initialize event-driven status sync on focus/visibility change
   useEffect(() => {
@@ -884,6 +919,107 @@ export default function SimpleEditor() {
 
   const stageDisabled = !currentFilePath || !hasDiffChanges || isStaging || isDeleted || isAiBusy
   const unstageDisabled = !currentFilePath || !isStaged || isUnstaging || isAiBusy
+  const handleCommitConfirm = async (
+    title: string,
+    comment: string,
+    selectedPaths: string[],
+    autoStagePaths: string[]
+  ) => {
+    if (!currentFilePath || selectedPaths.length === 0) return
+    const selected = new Set(selectedPaths)
+    const includesActive = selected.has(currentFilePath)
+    setIsCommitting(true)
+    try {
+      const saveOk = await handleSave()
+      if (!saveOk) {
+        console.error('Commit aborted because save operation failed.')
+        setIsCommitting(false)
+        return
+      }
+
+      if (includesActive && !isStaged) {
+        const stageRes = await fetch(`${API_BASE}/api/workspace/stage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: currentFilePath, content }),
+          signal: AbortSignal.timeout(10000),
+        })
+        if (!stageRes.ok) {
+          const err = await stageRes.json().catch(() => null)
+          toast.error(`Failed to stage file before commit: ${err?.detail || 'Unknown error'}`)
+          setIsCommitting(false)
+          return
+        }
+      }
+
+      // Stage the manifest only when the dialog offered it for auto-staging
+      // (already-staged manifests commit their staged content as-is).
+      if (
+        associatedManifestPath &&
+        selected.has(associatedManifestPath) &&
+        isAssociatedManifestModified &&
+        !fileStatusMap[associatedManifestPath]?.startsWith('staged')
+      ) {
+        const manifestContent = manifestStageContent(openedFiles, associatedManifestPath)
+        const manifestRes = await fetch(`${API_BASE}/api/workspace/stage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: associatedManifestPath, content: manifestContent }),
+          signal: AbortSignal.timeout(10000),
+        })
+        if (!manifestRes.ok) {
+          const err = await manifestRes.json().catch(() => null)
+          toast.error(`Failed to stage manifest before commit: ${err?.detail || 'Unknown error'}`)
+          return
+        }
+      }
+
+      // The backend commits exactly `paths`; other staged files stay staged.
+      const res = await fetch(`${API_BASE}/api/workspace/commit-selected`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: includesActive ? currentFilePath : undefined,
+          paths: selectedPaths,
+          auto_stage_paths: autoStagePaths,
+          title,
+          comment,
+        }),
+        signal: AbortSignal.timeout(15000),
+      })
+
+      if (res.ok) {
+        const data = await res.json()
+        if (includesActive) {
+          if (typeof data.base_content === 'string') {
+            setDiffBaseContent(data.base_content)
+          }
+          updateFileContent(currentFilePath, content)
+          markFileClean(currentFilePath)
+        }
+        const committedPaths: string[] = Array.isArray(data.committed_paths) ? data.committed_paths : selectedPaths
+        for (const p of committedPaths) {
+          if (p === currentFilePath) continue
+          const entry = openedFiles.find((f) => f.path === p)
+          if (entry?.content) {
+            updateFileContent(p, entry.content)
+          }
+          markFileClean(p)
+        }
+        setShowCommitDialog(false)
+        refreshWorkspaceStatus(true)
+      } else {
+        const err = await res.json().catch(() => null)
+        toast.error(`Git commit failed: ${err?.detail || 'Unknown error'}`)
+      }
+    } catch (err: unknown) {
+      console.error('Failed to commit:', err)
+      toast.error('Network error while committing changes')
+    } finally {
+      setIsCommitting(false)
+    }
+  }
+
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -948,6 +1084,7 @@ export default function SimpleEditor() {
             onStage={handleStageOrSnapshot}
             onUnstage={handleUnstage}
             onStageAll={handleStageAll}
+            onChooseCommitFiles={isGitWorkspace && !aiPendingEdit ? () => setShowCommitDialog(true) : undefined}
             onToggleDiff={handleToggleDiffMode}
             onOpenDiffForFile={(path) => {
               // Keep a branch baseline across file switches in diff mode.
@@ -1146,6 +1283,19 @@ export default function SimpleEditor() {
               current_summary_text: parsed.summary,
             } : null))
           }}
+        />
+      )}
+
+      {/* Commit Dialog */}
+      {showCommitDialog && currentFilePath && isGitWorkspace && (
+        <CommitDialog
+          isOpen={showCommitDialog}
+          onClose={() => setShowCommitDialog(false)}
+          onCommit={handleCommitConfirm}
+          filePath={currentFilePath}
+          baseContent={diffBaseContent}
+          currentContent={content}
+          isCommitting={isCommitting}
         />
       )}
     </div>
