@@ -588,6 +588,31 @@ class TestTitleFromName(unittest.TestCase):
         self.assertEqual(folder_title("Side-quests and more/"), "Side-quests and more")
         self.assertEqual(folder_title(""), "Other files")
 
+    def test_chapter_title_from_manifest_summary(self):
+        cases = [
+            # (filename, summary, expected title)
+            ("0115-Are_You_Sure.md", "Are You Sure? Over the weekend, Ada sits with it. Elara replies.",
+             "Are You Sure?"),
+            ("0007-Harbour_Lights.md", "Harbour Light. During storm week, Ada keeps watch.",
+             "Harbour Light"),
+            ("0200-Run.md", "Run! She runs. Then she stops.", "Run!"),
+            # The filename settles a title that has its own sentence break.
+            ("0300-Why_Now_Tonight.md", "Why? Now? Tonight? Elara laughs at the question.", "Why? Now? Tonight?"),
+            ("0301-Mr_Smith_Arrives.md", "Mr. Smith Arrives. A stranger comes to town.", "Mr. Smith Arrives"),
+            # No sentence break anywhere: the whole (short) summary.
+            ("0400-Quiet.md", "Quiet", "Quiet"),
+            ("0401-Last.md", "Last words?", "Last words?"),
+        ]
+        for name, summary, expected in cases:
+            with self.subTest(name=name):
+                source = Source(f"chapters/{name}", "", summary)
+                self.assertEqual(chapter_title(source, []), expected)
+
+    def test_chapter_title_never_runs_into_the_summary(self):
+        summary = "Are You Sure? " + "Ada thinks it over at length " * 10
+        title = chapter_title(Source("chapters/0115-Something_Else.md", "", summary), [])
+        self.assertEqual(title, "Are You Sure?")
+
 
 if __name__ == "__main__":
     unittest.main()
