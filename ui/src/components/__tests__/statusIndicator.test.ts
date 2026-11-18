@@ -33,9 +33,14 @@ describe('getStatusIndicator', () => {
     expect(getStatusIndicator('unstaged_modified', true)?.shape).toBe('square')
   })
 
-  it('renders nothing for clean or untracked files', () => {
+  it('gives untracked files their own shape, apart from staged', () => {
+    expect(getStatusIndicator('untracked', false)).toEqual({
+      shape: 'dashed-ring', label: 'Untracked: not yet in Git', short: 'Untracked',
+    })
+  })
+
+  it('renders nothing for clean files', () => {
     expect(getStatusIndicator('clean', false)).toBeNull()
-    expect(getStatusIndicator('untracked', false)).toBeNull()
     expect(getStatusIndicator(undefined, false)).toBeNull()
   })
 })
