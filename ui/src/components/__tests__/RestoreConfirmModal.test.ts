@@ -17,6 +17,21 @@ describe('RestoreConfirmModal - deriveRestoreOptions', () => {
     expect(opts.defaultMode).toBe('worktree_only')
   })
 
+  it('enables committed restore for previously committed file staged and modified (before restoreInfo loads)', () => {
+    const opts = deriveRestoreOptions({
+      isGitWorkspace: true,
+      restoreInfo: null,
+      fileStatus: 'staged_modified',
+      hasUnstagedChanges: true,
+      isDeleted: false,
+      hasCommittedVersion: true,
+    })
+    expect(opts.canWorktreeOnly).toBe(true)
+    expect(opts.canStagedAndUnstage).toBe(true)
+    expect(opts.canCommitted).toBe(true)
+    expect(opts.defaultMode).toBe('worktree_only')
+  })
+
   it('defaults to worktree_only for new file staged and modified with server restoreInfo', () => {
     const mockRestoreInfo: RestoreInfo = {
       is_git: true,

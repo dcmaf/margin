@@ -388,6 +388,7 @@ export function FileSidebar({
   onStage,
   onUnstage,
   onStageAll,
+  onChooseCommitFiles,
   onToggleDiff,
   onOpenDiffForFile,
   onCloseDiffView,
@@ -412,6 +413,8 @@ export function FileSidebar({
   onStage?: () => void | Promise<void>
   onUnstage?: () => void | Promise<void>
   onStageAll?: () => void | Promise<void>
+  /** Opens the commit dialog, where files are picked one by one. */
+  onChooseCommitFiles?: () => void
   onToggleDiff?: () => void | Promise<void>
   /** Called after a file is selected while diff mode is on. */
   onOpenDiffForFile?: (path: string) => void
@@ -1989,6 +1992,22 @@ export function FileSidebar({
                   </button>
                 ))}
               </span>
+              <span className="flex-1" />
+              {onChooseCommitFiles && (
+                <button
+                  type="button"
+                  data-testid="commit-choose-files"
+                  onClick={() => {
+                    setShowCommitModal(false)
+                    setCommitMessage('')
+                    onChooseCommitFiles()
+                  }}
+                  disabled={isCommitting}
+                  className="rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Choose files…
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={isCommitting}

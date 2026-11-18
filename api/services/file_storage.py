@@ -48,7 +48,27 @@ def _migrate_image_endpoints(data: Dict[str, Any]) -> None:
 
 
 from api.services import git_service
+from api.services.asset_references import find_asset_references
 from api.services.git_service import is_git_available, _init_git_repo
+
+
+class StageContentRejected(ValueError):
+    """Staging text would silently replace a file's content (e.g. blank it)."""
+
+
+def _guard_stage_content(full_path: Path, content: Optional[str]) -> None:
+    """Refuse to stage blank text over a file that has content on disk.
+
+    Callers save before staging, so a file the user really emptied is already
+    empty on disk. Blank text against a non-empty file means the caller sent
+    an editor entry that was never loaded, which would wipe the file.
+    """
+    if content is None or content.strip() or not full_path.is_file():
+        return
+    with open(full_path, encoding="utf-8", errors="replace") as fh:
+        on_disk = fh.read()
+    if on_disk.strip():
+        raise StageContentRejected("Refusing to stage empty content over a non-empty file.")
 
 
 def _is_subpath(target: Path, base: Path) -> bool:
@@ -2038,6 +2058,7 @@ class FileStorageService:
             raise ValueError("Only markdown files can be staged via this endpoint")
         workspace_root = self.workspace_dir.resolve()
         rel_path = _posix_rel(full_path, workspace_root)
+        _guard_stage_content(full_path, content)
 
         is_git = self.is_git_repo()
         if is_git:
@@ -2229,6 +2250,57 @@ class FileStorageService:
                         shutil.copy2(item, shadow_dest)
                     except OSError:
                         pass
+
+    def commit_changes(
+        self,
+        path: Optional[str] = None,
+        title: str = "",
+        comment: Optional[str] = None,
+        paths: Optional[List[str]] = None,
+        auto_stage_paths: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Commit exactly the selected files' staged changes in the git repository."""
+        workspace_root = self.workspace_dir.resolve()
+        return git_service.commit_git_changes(
+            workspace_root,
+            path=path,
+            title=title,
+            comment=comment,
+            paths=paths,
+            safe_resolve_fn=self._safe_resolve,
+            auto_stage_paths=auto_stage_paths,
+        )
+
+    def list_asset_commit_candidates(self) -> List[Dict[str, Any]]:
+        """Image assets and the image-group JSON with uncommitted changes,
+        each with `referenced_by`: the workspace documents (as saved) whose
+        text mentions it."""
+        candidates: List[Dict[str, Any]] = list(
+            git_service.list_git_asset_commit_candidates(self.workspace_dir.resolve()))
+        refs = find_asset_references([c["path"] for c in candidates], self._iter_saved_documents())
+        for c in candidates:
+            c["referenced_by"] = refs.get(c["path"], [])
+        return candidates
+
+    def list_unstaged_commit_candidates(self) -> List[Dict[str, str]]:
+        """New and modified (unstaged) files outside assets/, which the commit
+        dialog offers unselected: [{"path", "change": "new" | "modified"}]."""
+        changes = git_service.list_git_unstaged_changes(self.workspace_dir.resolve())
+        return [{"path": p, "change": c} for p, c in sorted(changes.items())
+                if not p.startswith(git_service.ASSETS_PREFIX)]
+
+    def _iter_saved_documents(self):
+        """(path, text) of every Markdown document on disk. A document that
+        can't be read is skipped: it only loses an asset's pre-selection."""
+        for f in self.list_input_files():
+            if f.get("deleted"):
+                continue
+            try:
+                full = self._safe_resolve(f["path"])
+                with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                    yield f["path"], fh.read()
+            except (OSError, ValueError) as e:
+                print(f"Could not read {f.get('path')!r} for asset references: {e}")
 
     def create_workspace(
         self,

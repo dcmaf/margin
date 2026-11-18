@@ -38,7 +38,7 @@ export const RestoreConfirmModal: React.FC<RestoreConfirmModalProps> = ({
   isRestoring = false,
   fileStatus,
   hasUnstagedChanges = false,
-  hasCommittedVersion = true,
+  hasCommittedVersion = false,
 }) => {
   const confirmRef = useRef<HTMLButtonElement>(null)
   // Server capabilities for `path`, fetched while open. Keyed by path so a stale

@@ -253,6 +253,7 @@ const PROMPT_ENTRIES = [
   { id: 'image-context', file: 'image-context.md', label: 'Image Context', description: 'Picks which reference files (characters or any other project folder) describe what is visible in the scene, before the Image Prompt runs. Files named in the scene are always included.' },
   { id: 'harness-edit', file: 'harness-edit.md', label: 'Harness Edit', description: 'Standing instructions for agent harnesses in Edit mode (OpenCode, Claude Code, Codex, Antigravity) — including the rule that changes land in files, not in the reply.' },
   { id: 'summarize', file: 'manifest-summary.md', label: 'Manifest Summary', description: 'Instructions for detecting/inferring document titles and generating concise summaries for folder manifests (e.g. CHAPTERS.md, CHARACTERS.md, STYLES.md).' },
+  { id: 'commit-message', file: 'commit-message.md', label: 'Commit Message', description: 'Generates conventional Git commit titles and narrative summaries describing document changes.' },
 ]
 
 function PromptsSettings() {

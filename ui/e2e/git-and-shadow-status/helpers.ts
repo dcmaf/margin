@@ -329,7 +329,8 @@ export async function restoreActiveDocument(
 
   if (mode) {
     const radio = page.locator(`input[value="${mode}"]`)
-    if (await radio.count() > 0 && await radio.isEnabled()) {
+    if ((await radio.count()) > 0) {
+      await expect(radio).toBeEnabled({ timeout: 5000 })
       await radio.click()
       await pace(page, 300)
     }

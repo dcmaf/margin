@@ -1852,3 +1852,405 @@ def remove_git_repo(path: Path) -> None:
             shutil.rmtree(git_dir, onerror=_handle_remove_readonly)
         if git_dir.exists():
             raise RuntimeError("Failed to completely remove .git directory.")
+
+
+#: Workspace folder holding image assets and the image-group store.
+ASSETS_PREFIX = "assets/"
+#: JSON file that tracks image variant groups (see image_variants.FILE_NAME).
+IMAGE_GROUPS_FILE = "assets/generated/variants.json"
+_ASSET_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def _run_git_text(
+    workspace_root: Path,
+    args: List[str],
+    env: Optional[Dict[str, str]] = None,
+    timeout: int = 15,
+) -> subprocess.CompletedProcess:
+    """Run a git command (literal pathspecs, explicit arg list, bounded time)."""
+    return subprocess.run(
+        ["git", "--literal-pathspecs", *args],
+        cwd=str(workspace_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        env=env,
+    )
+
+
+def _check_git(res: subprocess.CompletedProcess, action: str) -> None:
+    if res.returncode != 0:
+        raise RuntimeError(f"{action} failed: {(res.stderr or res.stdout).strip()}")
+
+
+def _to_workspace_rel(workspace_root: Path, p: str, safe_resolve_fn: Optional[Any]) -> str:
+    """Resolve a client path to a POSIX workspace-relative path, confined to the workspace."""
+    if safe_resolve_fn is not None:
+        full_p = safe_resolve_fn(p)
+    else:
+        p_clean = p.replace("\\", "/").lstrip("/")
+        if any(part in ("..",) or part.startswith(".") for part in p_clean.split("/")):
+            raise ValueError("Access denied")
+        full_p = (workspace_root / Path(p_clean)).resolve()
+        try:
+            full_p.relative_to(workspace_root)
+        except ValueError:
+            raise ValueError("Access denied")
+    return _posix_rel(full_p, workspace_root)
+
+
+def _resolve_unique_paths(workspace_root: Path, paths: List[str], safe_resolve_fn: Optional[Any]) -> List[str]:
+    out: List[str] = []
+    for p in paths:
+        rel = _to_workspace_rel(workspace_root, p, safe_resolve_fn)
+        if rel not in out:
+            out.append(rel)
+    return out
+
+
+def is_auto_stage_asset_path(rel_path: str) -> bool:
+    """True for an image under assets/ or the image-group JSON, with no hidden/traversal parts."""
+    p = (rel_path or "").replace("\\", "/")
+    if not p.startswith(ASSETS_PREFIX):
+        return False
+    if any(part in ("", "..") or part.startswith(".") for part in p.split("/")):
+        return False
+    return p == IMAGE_GROUPS_FILE or p.lower().endswith(_ASSET_IMAGE_EXTS)
+
+
+def _classify_asset_status(xy: str) -> Optional[str]:
+    """Map a porcelain XY code to a commit-candidate status, or None to skip."""
+    if xy == "??":
+        return "untracked"
+    x, y = xy[0], xy[1]
+    if y == "D":
+        return "deleted"
+    if y in "MT":
+        return "modified"
+    if x in "AMDRT" and y == " ":
+        return "staged"
+    return None
+
+
+def _classify_asset_change(xy: str) -> str:
+    """What the commit will do to the file relative to HEAD: added, modified, deleted or renamed."""
+    if xy == "??":
+        return "added"
+    x, y = xy[0], xy[1]
+    if y == "D" or (x == "D" and y == " "):
+        return "deleted"
+    if x == "A":
+        return "added"
+    if x == "R":
+        return "renamed"
+    return "modified"
+
+
+def _iter_porcelain_z(raw: str):
+    """Yield (xy, path) from `git status --porcelain=v1 -z` output (rename sources skipped)."""
+    tokens = raw.split("\0")
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        xy, path = entry[:2], entry[3:]
+        if xy[0] in "RC":
+            i += 1  # the next token is the rename/copy source
+        yield xy, path
+
+
+def list_git_asset_commit_candidates(workspace_root: Path) -> List[Dict[str, str]]:
+    """List image assets and the image-group JSON with uncommitted changes.
+
+    Returns workspace-relative paths with status 'untracked', 'modified',
+    'deleted' (unstaged changes the commit dialog auto-stages) or 'staged',
+    and `change` — what the commit does to the file versus HEAD
+    ('added', 'modified', 'deleted', 'renamed').
+    """
+    if not is_git_repo(workspace_root):
+        return []
+    workspace_root = workspace_root.resolve()
+    git_root = _resolve_git_root(workspace_root)
+    prefix = _posix_rel(workspace_root, git_root)
+    prefix = "" if prefix in ("", ".") else prefix.rstrip("/") + "/"
+
+    res = _run_git_text(
+        workspace_root,
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "assets"],
+        timeout=10,
+    )
+    _check_git(res, "Git status")
+
+    candidates: List[Dict[str, str]] = []
+    for xy, root_rel in _iter_porcelain_z(res.stdout):
+        if prefix and not root_rel.startswith(prefix):
+            continue
+        rel = root_rel[len(prefix):]
+        status = _classify_asset_status(xy)
+        if status and is_auto_stage_asset_path(rel):
+            candidates.append({"path": rel, "status": status, "change": _classify_asset_change(xy)})
+    candidates.sort(key=lambda c: c["path"])
+    return candidates
+
+
+def _classify_unstaged(xy: str) -> Optional[str]:
+    """'new' for an untracked file, 'modified' for unstaged edits to a tracked
+    one, None for anything else (staged-only, deleted, conflicts)."""
+    if xy == "??":
+        return "new"
+    if xy[1] in "MT":
+        return "modified"
+    return None
+
+
+def list_git_unstaged_changes(workspace_root: Path) -> Dict[str, str]:
+    """Workspace files with changes that are not staged: path -> 'new' | 'modified'.
+
+    Hidden paths and outputs/ are left out, as in the workspace status. A file
+    with staged and unstaged edits counts as modified: staging it at commit
+    time takes the version on disk.
+    """
+    if not is_git_repo(workspace_root):
+        return {}
+    workspace_root = workspace_root.resolve()
+    git_root = _resolve_git_root(workspace_root)
+    prefix = _posix_rel(workspace_root, git_root)
+    prefix = "" if prefix in ("", ".") else prefix.rstrip("/") + "/"
+
+    res = _run_git_text(workspace_root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], timeout=10)
+    _check_git(res, "Git status")
+    changes: Dict[str, str] = {}
+    for xy, root_rel in _iter_porcelain_z(res.stdout):
+        if prefix and not root_rel.startswith(prefix):
+            continue
+        rel = root_rel[len(prefix):]
+        kind = _classify_unstaged(xy)
+        if kind and not is_ignored_or_hidden_status_path(rel):
+            changes[rel] = kind
+    return changes
+
+
+#: Largest image a snapshot preview will return.
+SNAPSHOT_MAX_BYTES = 25 * 1024 * 1024
+#: Snapshot revisions: the last commit, or the staged (index) copy.
+SNAPSHOT_REVISIONS = {"head": "HEAD:./", "index": ":./"}
+
+
+def _git_bytes(workspace_root: Path, args: List[str], timeout: int = 10) -> Optional[bytes]:
+    try:
+        res = subprocess.run(["git", *args], cwd=str(workspace_root), capture_output=True, timeout=timeout)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def read_git_image_snapshot(workspace_root: Path, rel_path: str, revision: str) -> Optional[bytes]:
+    """Bytes of an image asset as it is in HEAD ('head') or the index ('index').
+
+    None when the file isn't in that revision. Raises ValueError for anything
+    but an image under assets/ or an unknown revision, and OverflowError for
+    files over SNAPSHOT_MAX_BYTES (checked before reading the blob).
+    """
+    if revision not in SNAPSHOT_REVISIONS:
+        raise ValueError("Unknown snapshot revision")
+    if not is_auto_stage_asset_path(rel_path) or rel_path == IMAGE_GROUPS_FILE:
+        raise ValueError("Snapshots are only available for image assets")
+    if not is_git_repo(workspace_root):
+        return None
+    spec = f"{SNAPSHOT_REVISIONS[revision]}{rel_path}"
+    size_raw = _git_bytes(workspace_root, ["cat-file", "-s", spec], timeout=5)
+    if size_raw is None:
+        return None
+    try:
+        size = int(size_raw.strip() or b"0")
+    except ValueError:
+        return None
+    if size > SNAPSHOT_MAX_BYTES:
+        raise OverflowError("Image is too large to preview")
+    return _git_bytes(workspace_root, ["cat-file", "blob", spec])
+
+
+def _git_has_head(workspace_root: Path) -> bool:
+    res = _run_git_text(workspace_root, ["rev-parse", "--verify", "-q", "HEAD"], timeout=5)
+    return res.returncode == 0
+
+
+def _parse_name_status_z(raw: str) -> List[Tuple[str, str, Optional[str]]]:
+    """Parse `git diff --name-status -z` into (status, path, rename_source)."""
+    tokens = [t for t in raw.split("\0")]
+    out: List[Tuple[str, str, Optional[str]]] = []
+    i = 0
+    while i < len(tokens):
+        code = tokens[i]
+        i += 1
+        if not code:
+            continue
+        if code[0] in "RC" and i + 1 < len(tokens):
+            out.append((code[0], tokens[i + 1], tokens[i]))
+            i += 2
+        elif i < len(tokens):
+            out.append((code[0], tokens[i], None))
+            i += 1
+    return out
+
+
+def _staged_entries(workspace_root: Path, env: Dict[str, str]) -> List[Tuple[str, str, Optional[str]]]:
+    res = _run_git_text(
+        workspace_root,
+        ["diff", "--cached", "--relative", "--name-status", "-z", "-M"],
+        env=env,
+        timeout=10,
+    )
+    _check_git(res, "Reading staged changes")
+    return _parse_name_status_z(res.stdout)
+
+
+def _split_staged_selection(
+    entries: List[Tuple[str, str, Optional[str]]], selected: List[str]
+) -> Tuple[List[str], List[str]]:
+    """Return (selected staged paths, staged paths to leave out of the commit).
+
+    A selected rename brings its source path with it so the move stays whole.
+    """
+    wanted = set(selected)
+    included: List[str] = []
+    excluded: List[str] = []
+    for _status, path, source in entries:
+        group = [path] + ([source] if source else [])
+        if path in wanted:
+            included.extend(group)
+        else:
+            excluded.extend(group)
+    included_set = set(included)
+    return included, [p for p in excluded if p not in included_set]
+
+
+def _drop_from_index(workspace_root: Path, env: Dict[str, str], paths: List[str]) -> None:
+    """Reset paths in the (temporary) index back to HEAD, leaving the worktree alone."""
+    if not paths:
+        return
+    if _git_has_head(workspace_root):
+        res = _run_git_text(workspace_root, ["reset", "-q", "HEAD", "--", *paths], env=env)
+    else:
+        res = _run_git_text(workspace_root, ["rm", "--cached", "-q", "--ignore-unmatch", "--", *paths], env=env)
+    _check_git(res, "Excluding unselected files")
+
+
+def _real_index_path(workspace_root: Path) -> Path:
+    res = _run_git_text(workspace_root, ["rev-parse", "--git-path", "index"], timeout=5)
+    _check_git(res, "Locating git index")
+    p = Path(res.stdout.strip())
+    return p if p.is_absolute() else (workspace_root / p)
+
+
+def _commit_selected_from_index(
+    workspace_root: Path, selected: List[str], title: str, comment: Optional[str]
+) -> List[str]:
+    """Commit only the staged content of `selected`, keeping other staged files staged.
+
+    Works on a copy of the index (GIT_INDEX_FILE) with the unselected staged
+    paths reset to HEAD. After the commit the real index still holds the
+    selected blobs, which now match HEAD, and the unselected changes, which
+    remain staged.
+    """
+    fd, tmp_name = tempfile.mkstemp(prefix="margin-index-")
+    os.close(fd)
+    tmp_index = Path(tmp_name)
+    try:
+        real_index = _real_index_path(workspace_root)
+        if real_index.exists():
+            shutil.copyfile(real_index, tmp_index)
+        else:
+            tmp_index.unlink()
+        env = {**os.environ, "GIT_INDEX_FILE": str(tmp_index)}
+
+        included, excluded = _split_staged_selection(_staged_entries(workspace_root, env), selected)
+        if not included:
+            raise ValueError("None of the selected files have staged changes to commit")
+        _drop_from_index(workspace_root, env, excluded)
+
+        _ensure_git_author_config(subprocess, "git", workspace_root)
+        cmd = ["commit", "-q", "-m", title]
+        if comment and comment.strip():
+            cmd.extend(["-m", comment.strip()])
+        _check_git(_run_git_text(workspace_root, cmd, env=env), "Git commit")
+        return included
+    finally:
+        for leftover in (tmp_index, Path(f"{tmp_index}.lock")):
+            try:
+                leftover.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def _auto_stage(workspace_root: Path, paths: List[str]) -> None:
+    """Stage the selected files the commit dialog offered as not yet staged:
+    image assets / the image-group JSON, and new or modified workspace files.
+    Anything else (a clean file, a hidden path) is refused."""
+    if not paths:
+        return
+    others = [p for p in paths if not is_auto_stage_asset_path(p)]
+    if others:
+        unstaged = list_git_unstaged_changes(workspace_root)
+        refused = [p for p in others if p not in unstaged]
+        if refused:
+            raise ValueError(
+                f"Only new or modified files, image assets and {IMAGE_GROUPS_FILE} can be staged on commit")
+    _check_git(_run_git_text(workspace_root, ["add", "-A", "--", *paths]), "Staging files")
+
+
+def commit_git_changes(
+    workspace_root: Path,
+    path: Optional[str] = None,
+    title: str = "",
+    comment: Optional[str] = None,
+    paths: Optional[List[str]] = None,
+    safe_resolve_fn: Optional[Any] = None,
+    auto_stage_paths: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Commit exactly the selected files' staged changes.
+
+    `paths` (or `path` alone) is the selection. Staged changes to any other
+    file stay staged and are not committed. `auto_stage_paths` (image assets,
+    the image-group JSON, and new or modified files, each also in the
+    selection) are staged first.
+    """
+    if not is_git_repo(workspace_root):
+        raise ValueError("Not a git repository")
+
+    workspace_root = workspace_root.resolve()
+    title = (title or "").strip()
+    if not title:
+        raise ValueError("Commit title is required")
+
+    selected = _resolve_unique_paths(workspace_root, list(paths) if paths else ([path] if path else []), safe_resolve_fn)
+    if not selected:
+        raise ValueError("No files selected to commit")
+    auto_stage = _resolve_unique_paths(workspace_root, auto_stage_paths or [], safe_resolve_fn)
+    if any(p not in selected for p in auto_stage):
+        raise ValueError("Auto-staged files must be part of the selection")
+
+    _auto_stage(workspace_root, auto_stage)
+    committed = _commit_selected_from_index(workspace_root, selected, title, comment)
+
+    res_hash = _run_git_text(workspace_root, ["rev-parse", "--short", "HEAD"], timeout=5)
+    commit_hash = res_hash.stdout.strip() if res_hash.returncode == 0 else ""
+
+    new_base = None
+    if path:
+        full_path = workspace_root / _to_workspace_rel(workspace_root, path, safe_resolve_fn)
+        new_base = full_path.read_text(encoding="utf-8") if full_path.exists() else ""
+
+    return {
+        "success": True,
+        "commit_hash": commit_hash,
+        "base_content": new_base,
+        "committed_paths": committed,
+    }
+
+
+commit_changes = commit_git_changes

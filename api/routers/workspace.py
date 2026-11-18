@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 from pathlib import Path
@@ -15,6 +15,7 @@ import asyncio
 import time
 import re
 import json
+import difflib
 
 from api.services.file_storage import (
     storage,
@@ -23,6 +24,7 @@ from api.services.file_storage import (
     ALLOWED_IMAGE_EXTS,
 )
 from api.services.git_service import _init_git_repo, is_git_repo
+from api.services import git_service, commit_message_context
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
@@ -86,6 +88,23 @@ class MediaFromUrlRequest(BaseModel):
     name: str = ""
 
 
+
+
+class CommitSelectedRequest(BaseModel):
+    path: Optional[str] = None
+    paths: Optional[List[str]] = None
+    auto_stage_paths: Optional[List[str]] = None
+    title: str
+    comment: Optional[str] = None
+
+
+class GenerateCommitMessageRequest(BaseModel):
+    path: str
+    base_content: Optional[str] = None
+    current_content: Optional[str] = None
+    # Files selected in the commit dialog. When given, only these files'
+    # changes are described; when omitted, every staged change is.
+    paths: Optional[List[str]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +333,424 @@ def read_input_file(path: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+
+
+@router.post("/stage-file")
+def stage_file_alias(req: StageFileRequest):
+    return stage_file(req)
+
+
+@router.get("/commit-candidates")
+def commit_candidates():
+    """What the commit dialog offers beyond staged files: image assets and the
+    image-group JSON (with the documents that reference each), and new or
+    modified files that are not staged yet."""
+    try:
+        return {
+            "assets": storage.list_asset_commit_candidates(),
+            "changes": storage.list_unstaged_commit_candidates(),
+        }
+    except RuntimeError:
+        raise HTTPException(status_code=500, detail="Could not read git status for assets.")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Git status timed out.")
+
+
+_SNAPSHOT_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+@router.get("/commit-candidates/snapshot")
+def commit_candidate_snapshot(path: str, rev: str = "head"):
+    """An image asset as committed (rev=head) or staged (rev=index), for commit-dialog previews."""
+    try:
+        workspace_root = storage.workspace_dir.resolve()
+        rel = git_service._to_workspace_rel(workspace_root, urllib.parse.unquote(path), storage._safe_resolve)
+        data = git_service.read_git_image_snapshot(workspace_root, rel, rev)
+    except ValueError as e:
+        if str(e) == "Access denied":
+            raise HTTPException(status_code=403, detail="Access denied")
+        raise HTTPException(status_code=400, detail=str(e))
+    except OverflowError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+    if data is None:
+        raise HTTPException(status_code=404, detail="No snapshot of this image in that revision.")
+    media_type = _SNAPSHOT_MEDIA_TYPES.get(Path(rel).suffix.lower(), "application/octet-stream")
+    # Content changes as files are staged/committed; never serve a stale preview.
+    return Response(content=data, media_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/commit-selected")
+def commit_selected(req: CommitSelectedRequest):
+    try:
+        decoded_path = urllib.parse.unquote(req.path) if req.path else None
+        decoded_paths = [urllib.parse.unquote(p) for p in req.paths] if req.paths else None
+        decoded_auto = [urllib.parse.unquote(p) for p in req.auto_stage_paths] if req.auto_stage_paths else None
+        return storage.commit_changes(
+            decoded_path, req.title, req.comment, paths=decoded_paths, auto_stage_paths=decoded_auto
+        )
+    except ValueError as e:
+        if str(e) == "Access denied":
+            raise HTTPException(status_code=403, detail="Access denied")
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Git commit operation timed out.")
+    except Exception:
+        raise HTTPException(status_code=500, detail="An internal error occurred during commit.")
+
+
+def _parse_commit_message_output(raw_output: str, fallback_path: str = "chapter.md") -> tuple[str, str]:
+    if not raw_output or not raw_output.strip():
+        fallback_file = fallback_path.split('/')[-1] if fallback_path else 'chapter.md'
+        return f"edit({fallback_file}): update content", ""
+
+    text = raw_output.strip()
+
+    # Strip reasoning tags like <think>...</think>
+    text = re.sub(r'<think>[\s\S]*?</think>', '', text).strip()
+
+    # Strip code block fences (```json ... ``` or ``` ...)
+    text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\s*```$', '', text).strip()
+
+    title = ""
+    comment = ""
+
+    # 1. Try direct json.loads
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            title = str(data.get("title") or data.get("commit_title") or data.get("subject") or data.get("header") or data.get("summary") or "").strip()
+            comment = str(data.get("comment") or data.get("description") or data.get("commit_comment") or data.get("body") or data.get("details") or data.get("notes") or data.get("message") or "").strip()
+    except Exception:
+        pass
+
+    # 2. Try extracting outermost { ... }
+    if not title:
+        m = re.search(r'\{[\s\S]*\}', text)
+        if m:
+            try:
+                data = json.loads(m.group(0))
+                if isinstance(data, dict):
+                    title = str(data.get("title") or data.get("commit_title") or data.get("subject") or data.get("header") or data.get("summary") or "").strip()
+                    comment = str(data.get("comment") or data.get("description") or data.get("commit_comment") or data.get("body") or data.get("details") or data.get("notes") or data.get("message") or "").strip()
+            except Exception:
+                pass
+
+    # 3. Regex field extraction (handles unescaped newlines in JSON strings, trailing commas, single quotes)
+    if not title:
+        t_match = re.search(
+            r'["\'](?:title|commit_title|subject|header|summary)["\']\s*:\s*["\']([\s\S]*?)(?:["\']\s*(?:,|\})|["\']\s*$)',
+            text,
+            re.IGNORECASE,
+        )
+        if t_match:
+            title = t_match.group(1).strip()
+
+        c_match = re.search(
+            r'["\'](?:comment|description|commit_comment|body|details|notes|message)["\']\s*:\s*["\']([\s\S]*?)(?:["\']\s*(?:,|\})|["\']\s*$)',
+            text,
+            re.IGNORECASE,
+        )
+        if c_match:
+            comment = c_match.group(1).strip()
+
+    # 4. Labeled text fallback (Title: ... / Comment: ...)
+    if not title:
+        t_label = re.search(r'^(?:Title|Commit Title|Subject):\s*(.+)$', text, re.MULTILINE | re.IGNORECASE)
+        if t_label:
+            title = t_label.group(1).strip()
+            c_label = re.search(r'^(?:Comment|Description|Body|Details|Notes):\s*([\s\S]+)$', text, re.MULTILINE | re.IGNORECASE)
+            if c_label:
+                comment = c_label.group(1).strip()
+
+    # 5. Raw lines fallback
+    if not title:
+        lines = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith('```')]
+        if lines:
+            first = lines[0]
+            # Strip JSON braces/quotes if line looks like raw JSON
+            first = re.sub(r'^[{\["\']+|[}\]\,"\']+$', '', first).strip()
+            first = re.sub(r'^["\']?title["\']?\s*:\s*["\']?', '', first, flags=re.IGNORECASE).strip()
+            first = re.sub(r'["\']\s*,\s*["\']?(?:comment|description)[\"\']?\s*:.*$', '', first, flags=re.IGNORECASE).strip()
+            title = first.strip(' "\'{}')
+            if len(lines) > 1:
+                comment = "\n".join(lines[1:]).strip(' "\'{}')
+
+    # Post-clean title if it still has residual json markup
+    if title:
+        title = re.sub(r'^[{\["\']+|[}\]\,"\']+$', '', title).strip()
+        title = re.sub(r'^["\']?title["\']?\s*:\s*["\']?', '', title, flags=re.IGNORECASE).strip()
+        title = re.sub(r'["\']\s*,\s*["\']?(?:comment|description)[\"\']?\s*:.*$', '', title, flags=re.IGNORECASE).strip()
+        title = title.strip(' "\'{}')
+
+    if not title:
+        fallback_file = fallback_path.split('/')[-1] if fallback_path else 'chapter.md'
+        title = f"edit({fallback_file}): update chapter content"
+
+    # Unescape escaped newlines/quotes in comment
+    if comment:
+        comment = comment.replace('\\n', '\n').replace('\\"', '"').replace("\\'", "'")
+        comment = re.sub(r'["\']?\s*\}\s*$', '', comment).strip()
+
+    return title, comment
+
+
+def _compute_unified_diff(file_path: str, old_content: str, new_content: str) -> str:
+    old_lines = (old_content or "").splitlines(keepends=True)
+    new_lines = (new_content or "").splitlines(keepends=True)
+    diff = list(
+        difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=f"a/{file_path}",
+            tofile=f"b/{file_path}",
+        )
+    )
+    return "".join(diff)
+
+
+def _truncate_diff_cleanly(text: str, max_chars: int) -> str:
+    """Truncate diff or document content cleanly at a line boundary to fit model context."""
+    if not text or len(text) <= max_chars:
+        return text
+    truncated = text[:max_chars]
+    last_nl = truncated.rfind("\n")
+    if last_nl > max_chars // 2:
+        truncated = truncated[:last_nl]
+    return truncated + "\n\n... [diff truncated to fit model context window] ..."
+
+
+def _git_text(workspace_root: Path, args: List[str]) -> str:
+    """Run a read-only git command; return stripped stdout, or "" on any failure."""
+    try:
+        res = subprocess.run(
+            ["git", "--literal-pathspecs", *args],
+            cwd=str(workspace_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def _manifest_for(path: str) -> Optional[str]:
+    if "/" not in path:
+        return None
+    folder = path.split("/")[0]
+    return f"{folder}/{folder.upper()}.md"
+
+
+def _staged_paths(workspace_root: Path) -> set:
+    names = _git_text(workspace_root, ["diff", "--cached", "--relative", "--name-only", "-z"])
+    return {n for n in names.split("\0") if n}
+
+
+def _resolve_wanted(workspace_root: Path, active_path: str, manifest_rel: Optional[str], selected: Optional[List[str]]) -> set:
+    """Selected files as workspace-relative paths; None (legacy) means all staged + active + manifest."""
+    if selected is not None:
+        return {git_service._to_workspace_rel(workspace_root, p, storage._safe_resolve) for p in selected}
+    wanted = _staged_paths(workspace_root) if storage.is_git_repo() else set()
+    wanted.add(active_path)
+    if manifest_rel:
+        wanted.add(manifest_rel)
+    return wanted
+
+
+def _selected_git_diffs(
+    workspace_root: Path, active_path: str, manifest_rel: Optional[str], wanted: set
+) -> Dict[str, str]:
+    """Text diffs for selected prose files plus a plain summary of selected images/image groups."""
+    assets = sorted(p for p in wanted if git_service.is_auto_stage_asset_path(p))
+    prose = sorted(wanted.difference(assets))
+    staged = _git_text(workspace_root, ["diff", "--cached", "--relative", "--", *prose]) if prose else ""
+
+    manifest = ""
+    if manifest_rel and manifest_rel in wanted and f"b/{manifest_rel}" not in staged:
+        manifest = _git_text(workspace_root, ["diff", "--relative", "--", manifest_rel])
+
+    skip = set(_staged_paths(workspace_root)) | {active_path} | ({manifest_rel} if manifest_rel else set())
+    unstaged = _unstaged_file_diffs(workspace_root, [p for p in prose if p not in skip])
+
+    asset_lines = commit_message_context.describe_selected_assets(workspace_root, assets)
+    return {"staged": staged, "manifest": manifest, "unstaged": unstaged,
+            "assets": "\n".join(f"- {line}" for line in asset_lines)}
+
+
+#: Most of a new file's text that goes into the commit-message prompt.
+NEW_FILE_PROMPT_CHARS = 4000
+
+
+def _unstaged_file_diffs(workspace_root: Path, paths: List[str]) -> str:
+    """Diffs for selected files that will be staged on commit: the worktree
+    diff of a modified file, the (capped) text of a new one."""
+    if not paths:
+        return ""
+    changes = git_service.list_git_unstaged_changes(workspace_root)
+    parts: List[str] = []
+    modified = [p for p in paths if changes.get(p) == "modified"]
+    if modified:
+        parts.append(_git_text(workspace_root, ["diff", "--relative", "--", *modified]))
+    for p in (p for p in paths if changes.get(p) == "new"):
+        try:
+            with open(storage._safe_resolve(p), "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read(NEW_FILE_PROMPT_CHARS + 1)
+        except (OSError, ValueError):
+            continue
+        if len(text) > NEW_FILE_PROMPT_CHARS:
+            text = text[:NEW_FILE_PROMPT_CHARS] + "\n[... truncated]"
+        parts.append(f"New file {p}:\n{text}")
+    return "\n\n".join(part for part in parts if part.strip())
+
+
+def _collect_commit_diff_sections(
+    active_path: str, base_content: str, current_content: str, selected: Optional[List[str]]
+) -> List[Dict[str, str]]:
+    """Prompt sections, prose first: active file, manifest, staged files, new
+    and modified files staged on commit, then images.
+
+    Images go last so a large image regrouping can never crowd the prose
+    diffs out of the context budget.
+    """
+    workspace_root = storage.workspace_dir.resolve()
+    manifest_rel = _manifest_for(active_path)
+    wanted = _resolve_wanted(workspace_root, active_path, manifest_rel, selected)
+
+    diffs = {"staged": "", "manifest": "", "unstaged": "", "assets": ""}
+    if storage.is_git_repo():
+        diffs = _selected_git_diffs(workspace_root, active_path, manifest_rel, wanted)
+
+    sections: List[Dict[str, str]] = []
+    if active_path in wanted:
+        active_diff = _compute_unified_diff(active_path, base_content, current_content).strip()
+        if active_diff:
+            in_staged = f"b/{active_path}" in diffs["staged"]
+            tag = "UNSTAGED EDITS IN ACTIVE FILE" if in_staged else "AUTO-STAGE CHANGES FOR ACTIVE FILE"
+            sections.append({"header": f"{tag} ({active_path}):", "content": active_diff})
+    if diffs["manifest"]:
+        sections.append({"header": f"AUTO-STAGE CHANGES FOR MANIFEST ({manifest_rel}):", "content": diffs["manifest"]})
+    if diffs["staged"]:
+        header = "STAGED CHANGES IN SELECTED FILES:" if selected is not None else "STAGED CHANGES IN REPOSITORY:"
+        sections.append({"header": header, "content": diffs["staged"]})
+    if diffs["unstaged"]:
+        sections.append({"header": "NEW AND MODIFIED FILES (STAGED ON COMMIT):", "content": diffs["unstaged"]})
+    if diffs["assets"]:
+        sections.append({"header": "IMAGES AND IMAGE GROUPS:", "content": diffs["assets"]})
+    return sections
+
+
+@router.post("/generate-commit-message")
+async def generate_commit_message(req: GenerateCommitMessageRequest):
+    try:
+        decoded_path = urllib.parse.unquote(req.path)
+        base_content = req.base_content
+        if base_content is None:
+            base_info = storage.get_diff_base(decoded_path)
+            base_content = base_info.get("base_content") or ""
+
+        current_content = req.current_content
+        if current_content is None:
+            current_content = storage.read_input_file(decoded_path)
+
+        from api.routers.assist import resolve_simple_assist_client, get_active_context_window
+        from api.services.assist_helpers import load_simple_prompt
+        client = resolve_simple_assist_client()
+
+        loaded_prompt = load_simple_prompt("commit-message.md")
+        system_prompt = loaded_prompt or (
+            "You are a helpful assistant for a writer creating Git commit messages for chapter drafts and notes.\n"
+            "Generate a concise Git commit title and an optional brief commit comment describing the changes.\n"
+            "Rules:\n"
+            "- Title: Conventional commit format (e.g., feat(ch01): ..., edit(lore): ..., fix(dialogue): ...), under 72 chars.\n"
+            "- Comment: 1-3 sentences or bullet points summarizing key narrative, structural, character, or word changes.\n"
+            "- Prose changes come first. An \"IMAGES AND IMAGE GROUPS\" section lists illustration files and image "
+            "variant groups (alternate versions of one illustration). Mention them briefly as illustrations, using "
+            "image prompts to say what they depict; never name internal bookkeeping files.\n"
+            "- Return JSON ONLY in this exact schema with no extra text: {\"title\": \"...\", \"comment\": \"...\"}"
+        )
+
+        selected = [urllib.parse.unquote(p) for p in req.paths] if req.paths is not None else None
+        diff_sections = _collect_commit_diff_sections(decoded_path, base_content, current_content, selected)
+        if selected is not None and not diff_sections and decoded_path not in selected:
+            raise HTTPException(status_code=400, detail="No changes found in the selected files.")
+
+        # Dynamic context budget based on active endpoint configuration
+        settings = storage.get_settings()
+        context_window = get_active_context_window(settings)
+        # Reserve ~2500 tokens for system prompt, format instructions, and max output tokens (1500)
+        usable_tokens = max(2000, context_window - 2500)
+        # Conservative ~3.5 chars per token, with a safe lower floor of 32,000 characters
+        max_diff_chars = max(32000, int(usable_tokens * 3.5))
+
+        if diff_sections:
+            assembled_parts = []
+            remaining_budget = max_diff_chars
+
+            for section in diff_sections:
+                header = section["header"]
+                content = section["content"]
+                cost_overhead = len(header) + 4
+                available_for_content = max(500, remaining_budget - cost_overhead)
+
+                if len(content) > available_for_content:
+                    content = _truncate_diff_cleanly(content, available_for_content)
+
+                assembled_parts.append(f"{header}\n{content}")
+                total_used = sum(len(p) + 2 for p in assembled_parts)
+                remaining_budget = max(0, max_diff_chars - total_used)
+                if remaining_budget <= 500:
+                    break
+
+            combined_diff = "\n\n".join(assembled_parts)
+            user_prompt = (
+                f"CHANGES TO COMMIT:\n\n{combined_diff}\n\n"
+                "Generate commit title and comment in JSON format:"
+            )
+        else:
+            max_half = max_diff_chars // 2
+            trunc_base = _truncate_diff_cleanly(base_content, max_half)
+            trunc_curr = _truncate_diff_cleanly(current_content, max_half)
+            user_prompt = (
+                f"FILE: {decoded_path}\n\n"
+                f"ORIGINAL / STAGED CONTENT:\n{trunc_base}\n\n"
+                f"CURRENT UPDATED CONTENT:\n{trunc_curr}\n\n"
+                "Generate commit title and comment in JSON format:"
+            )
+
+        loop = asyncio.get_running_loop()
+        raw_output = await loop.run_in_executor(
+            None,
+            lambda: client.generate(system_prompt, user_prompt, stream=False, temperature=0.3, max_tokens=1500)
+        )
+
+        title, comment = _parse_commit_message_output(raw_output, decoded_path)
+        return {"title": title, "comment": comment}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        print(f"[generate-commit-message] Error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate commit message: {e}")
 
 
 @router.get("/pick-folder")
