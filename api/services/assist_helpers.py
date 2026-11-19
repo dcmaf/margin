@@ -1,4 +1,4 @@
-from pathlib import Path
+from api.services import prompt_files
 
 
 def extract_anchor_context(
@@ -58,9 +58,8 @@ def extract_anchor_context(
 
 
 def _load_simple_prompt(filename: str) -> str:
-    path = Path(__file__).parent.parent.parent / "prompts" / filename
     try:
-        return path.read_text(encoding="utf-8").strip()
-    except Exception as e:
-        print(f"Error loading prompt {filename} from {path}: {e}")
+        return prompt_files.read_prompt(filename).strip()
+    except (OSError, ValueError) as e:
+        print(f"Error loading prompt {filename}: {e}")
         return ""
