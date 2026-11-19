@@ -1,4 +1,5 @@
 import json
+import logging
 import subprocess
 import uuid
 import asyncio
@@ -19,9 +20,11 @@ import llm
 import config
 from api.services import context_injector
 from api.services import harness_env
+from api.services import prompt_files
 from api.services.harness_registry import HARNESS_DESCRIPTORS
 
 router = APIRouter(prefix="/api/assist", tags=["assist"])
+logger = logging.getLogger(__name__)
 
 
 def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "edit",
@@ -1469,37 +1472,31 @@ class PromptSaveRequest(BaseModel):
 @router.get("/prompts")
 def list_prompts():
     """Retrieve all available markdown prompt files from the prompts directory."""
-    prompts_dir = Path(__file__).parent.parent.parent / "prompts"
-    if not prompts_dir.exists():
-        return []
-
-    files = []
-    for f in prompts_dir.glob("*.md"):
-        files.append({"name": f.name, "path": f.name})
-    return sorted(files, key=lambda x: x["name"])
+    return prompt_files.list_prompts()
 
 
 @router.get("/prompts/{filename}")
 def get_prompt_content(filename: str):
     """Retrieve the content of a specific markdown prompt file."""
-    prompts_dir = Path(__file__).parent.parent.parent / "prompts"
-    file_path = prompts_dir / filename
-
-    if not file_path.exists() or not file_path.is_file():
+    try:
+        return {"content": prompt_files.read_prompt(filename)}
+    except prompt_files.InvalidPromptName as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Prompt file not found")
-
-    return {"content": file_path.read_text(encoding="utf-8")}
+    except OSError as e:
+        logger.error("Failed to read prompt %r: %s", filename, e)
+        raise HTTPException(status_code=500, detail="Failed to read prompt.")
 
 
 @router.post("/prompts/{filename}")
 def save_prompt_content(filename: str, payload: PromptSaveRequest):
-    """Save the content of a specific markdown prompt file. Creates file and directories if they don't exist."""
-    prompts_dir = Path(__file__).parent.parent.parent / "prompts"
-    file_path = prompts_dir / filename
-
+    """Save a markdown prompt file (created if missing), with LF line endings."""
     try:
-        prompts_dir.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(payload.content, encoding="utf-8")
+        prompt_files.write_prompt(filename, payload.content)
         return {"status": "success"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save prompt: {str(e)}")
+    except prompt_files.InvalidPromptName as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except OSError as e:
+        logger.error("Failed to save prompt %r: %s", filename, e)
+        raise HTTPException(status_code=500, detail="Failed to save prompt.")

@@ -3,11 +3,12 @@
  *
  * The suite never talks to the user's own backend (port 8000) or settings:
  * Playwright starts a dedicated backend and UI on their own ports, with
- * settings.json and the fallback workspace in a throwaway temp folder.
+ * settings.json, the fallback workspace and a copy of the prompt templates
+ * in a throwaway temp folder.
  * Nothing a test does — including a late save-on-close request that lands
  * after a test's teardown — can reach the user's settings or manuscripts.
  */
-import { existsSync, mkdirSync, mkdtempSync } from 'fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join, resolve } from 'path'
 import { fileURLToPath } from 'url'
@@ -39,12 +40,16 @@ function ensureRunRoot(): string {
   }
   const root = process.env.MARGIN_E2E_ROOT
   for (const sub of ['config', 'default-workspace']) mkdirSync(join(root, sub), { recursive: true })
+  // Tests edit prompt templates through the API; give them a copy, never the repo's prompts/.
+  const prompts = join(root, 'prompts')
+  if (!existsSync(prompts)) cpSync(join(REPO_ROOT, 'prompts'), prompts, { recursive: true })
   return root
 }
 
 export const E2E_ROOT = ensureRunRoot()
 export const E2E_CONFIG_DIR = join(E2E_ROOT, 'config')
 export const E2E_DEFAULT_WORKSPACE = join(E2E_ROOT, 'default-workspace')
+export const E2E_PROMPTS_DIR = join(E2E_ROOT, 'prompts')
 
 // Every fixture helper reads these, so test code can only reach the isolated instance.
 process.env.API_BASE_URL = E2E_API_BASE
@@ -77,6 +82,7 @@ export function isolatedWebServers() {
         ...process.env,
         MARGIN_CONFIG_DIR: E2E_CONFIG_DIR,
         MARGIN_DEFAULT_WORKSPACE_DIR: E2E_DEFAULT_WORKSPACE,
+        MARGIN_PROMPTS_DIR: E2E_PROMPTS_DIR,
       } as Record<string, string>,
     },
     {
