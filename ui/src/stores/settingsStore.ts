@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { API_BASE } from '../lib/api'
+import { retryDelay } from '../lib/backendRetry'
 import { toast } from './toastStore'
 
 export interface AppSettings {
@@ -84,7 +85,26 @@ interface SettingsState {
   setSettingsTab: (tab: SettingsTabId | null) => void
 }
 
-export type SettingsTabId = 'general' | 'workspaces' | 'appearance' | 'context' | 'endpoints' | 'harnesses' | 'images'
+// A failed load (backend not up yet) retries with backoff; see lib/backendRetry.
+let failedSettingsLoads = 0
+let settingsRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleSettingsRetry(): void {
+  if (settingsRetryTimer) return
+  settingsRetryTimer = setTimeout(() => {
+    settingsRetryTimer = null
+    void useSettingsStore.getState().fetchSettings()
+  }, retryDelay(failedSettingsLoads++))
+}
+
+/** Stop a pending retry and reset the backoff (after a successful load, and in tests). */
+export function cancelSettingsRetry(): void {
+  if (settingsRetryTimer) clearTimeout(settingsRetryTimer)
+  settingsRetryTimer = null
+  failedSettingsLoads = 0
+}
+
+export type SettingsTabId ='general' | 'workspaces' | 'appearance' | 'context' | 'endpoints' | 'harnesses' | 'images'
 
 export const useSettingsStore = create<SettingsState>((set) => ({
   settings: null,
@@ -95,13 +115,17 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setSettingsTab: (settingsTab) => set({ settingsTab }),
   fetchSettings: async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/settings/`)
+      const res = await fetch(`${API_BASE}/api/settings/`, { signal: AbortSignal.timeout(10000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
+      cancelSettingsRetry()
       set({ settings: data, isLoading: false })
     } catch (e) {
       console.error('Failed to load settings', e)
-      toast.error('Could not load settings — defaults are in effect.')
+      // Warn once per outage; keep retrying until the backend answers.
+      if (failedSettingsLoads === 0) toast.error('Could not load settings — defaults are in effect.')
       set({ isLoading: false })
+      scheduleSettingsRetry()
     }
   },
   updateSettings: async (updates) => {

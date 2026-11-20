@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from pathlib import Path
 import logging
 
-from api.services.file_storage import StageContentRejected, storage
+from api.services.file_storage import BlankOverwriteRejected, storage
 from api.services.git_service import is_git_available, _init_git_repo, remove_git_repo
 from api.routers.workspace import _resolve_profile_path
 
@@ -268,7 +268,7 @@ def stage_file(req: StageFileRequest):
         raise HTTPException(status_code=404, detail="File not found.")
     except PermissionError:
         raise HTTPException(status_code=403, detail="Access denied.")
-    except StageContentRejected as e:
+    except BlankOverwriteRejected as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e) if "Only markdown" in str(e) else "Invalid file path.")

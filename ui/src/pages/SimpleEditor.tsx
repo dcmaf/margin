@@ -30,6 +30,8 @@ import {
   syncManifestFile,
 } from '../lib/workspaceStatus'
 import { isManifestPath } from '../lib/manifestValidator'
+import { saveCurrentFile, flushActiveFile } from '../lib/saveFile'
+import { setStoredScrollPosition, restoreScrollPosition, normalizeWorkspaceKey } from '../lib/sessionRestoration'
 
 
 const PANEL_MIN_WIDTH = 220
@@ -46,59 +48,6 @@ function getStoredWidth(key: string, fallback: number): number {
   } catch { /* ignore */ }
   return fallback
 }
-async function savePromptFile(filePath: string, fileContent: string, markFileClean: (p: string, c?: string) => void): Promise<boolean> {
-  try {
-    const filename = filePath.replace('prompts/', '')
-    const res = await fetch(`${API_BASE}/api/assist/prompts/${encodeURIComponent(filename)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: fileContent }),
-      signal: AbortSignal.timeout(10000),
-    })
-    if (res.ok) {
-      markFileClean(filePath, fileContent)
-      return true
-    }
-    return false
-  } catch (err) {
-    console.error("Failed to save prompt file:", err)
-    toast.error("Could not save prompt file — your changes are still in the editor.")
-    return false
-  }
-}
-
-async function saveWorkspaceFile(filePath: string, fileContent: string, markFileClean: (p: string, c?: string) => void): Promise<boolean> {
-  try {
-    const res = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(filePath)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: fileContent }),
-      signal: AbortSignal.timeout(10000),
-    })
-    if (res.ok) {
-      markFileClean(filePath, fileContent)
-      refreshWorkspaceStatus(true)
-      return true
-    }
-    return false
-  } catch (err) {
-    console.error("Failed to save file:", err)
-    toast.error("Could not save file — your changes are still in the editor.")
-    return false
-  }
-}
-
-async function executeSave(
-  path: string,
-  contentToSave: string,
-  markFileClean: (p: string, c?: string) => void
-): Promise<boolean> {
-  if (path.startsWith('prompts/')) {
-    return await savePromptFile(path, contentToSave, markFileClean)
-  }
-  return await saveWorkspaceFile(path, contentToSave, markFileClean)
-}
-
 async function syncOpenedFilesAfterRestore(
   targetPath: string,
   restored: string,
@@ -159,6 +108,7 @@ export default function SimpleEditor() {
   const fileStatusMap = useEditorStore((s) => s.fileStatusMap)
   const aiPendingEdit = useEditorStore((s) => s.aiPendingEdit)
   const workspaceDir = useEditorStore((s) => s.workspaceDir)
+  const isDocumentLoading = useEditorStore((s) => s.isDocumentLoading)
   const { showSettings, setShowSettings, settings } = useSettingsStore()
 
   const [showRestoreModal, setShowRestoreModal] = useState(false)
@@ -245,44 +195,6 @@ export default function SimpleEditor() {
   const isDeleted = Boolean(currentFile?.deleted) || currentStatus === 'staged_deleted' || currentStatus === 'unstaged_deleted'
   const normalizedOriginal = normalizeMarkdownText(currentFile?.originalContent || '')
   const isDirty = currentFile && !isDeleted ? normalizedContent !== normalizedOriginal : false
-
-  const isDirtyRef = useRef(false)
-  const savePromiseRef = useRef<Promise<boolean> | null>(null)
-  const isSavingRef = useRef<boolean>(false)
-  const pendingSaveQueueRef = useRef<Map<string, string>>(new Map())
-  const activeFilePathRef = useRef<string | null>(null)
-
-  useEffect(() => {
-    isDirtyRef.current = isDirty
-    activeFilePathRef.current = currentFilePath
-  }, [isDirty, currentFilePath])
-
-  useEffect(() => {
-    const handlePageHide = () => {
-      if (!isDirtyRef.current || !activeFilePathRef.current) return
-
-      const fileContent = savableContent(activeFilePathRef.current)
-      if (fileContent === null) return
-
-      const isPrompt = activeFilePathRef.current.startsWith('prompts/')
-      let url = `${API_BASE}/api/workspace/files/${encodeURIComponent(activeFilePathRef.current)}`
-      if (isPrompt) {
-        const filename = activeFilePathRef.current.replace('prompts/', '')
-        url = `${API_BASE}/api/assist/prompts/${encodeURIComponent(filename)}`
-      }
-
-      fetch(url, {
-        method: isPrompt ? 'POST' : 'PUT',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: fileContent }),
-      }).catch(() => {
-        // ignore unload network error
-      })
-    }
-    window.addEventListener('pagehide', handlePageHide)
-    return () => window.removeEventListener('pagehide', handlePageHide)
-  }, [])
 
   const isStaged =
     currentStatus === 'staged' ||
@@ -376,14 +288,14 @@ export default function SimpleEditor() {
     return cleanup
   }, [])
 
-  // Fetch diff base whenever currentFilePath or workspace settings change
+  // Fetch diff base whenever currentFilePath, isDocumentLoading, or workspace settings change
   useEffect(() => {
-    if (!currentFilePath) {
+    if (!currentFilePath || isDocumentLoading) {
       setDiffBaseContent(null)
       return
     }
     refreshDiffBase(currentFilePath)
-  }, [currentFilePath, settings?.linked_workspace_dir, setDiffBaseContent])
+  }, [currentFilePath, isDocumentLoading, settings?.linked_workspace_dir, setDiffBaseContent])
 
   useEffect(() => {
     if (!settings?.theme) return
@@ -466,6 +378,19 @@ export default function SimpleEditor() {
 
   const editorContainerRef = useRef<HTMLDivElement>(null)
 
+  // Key (workspace::path) whose scroll position may currently be recorded. It is
+  // null while a document is loading or its saved position is being restored, so
+  // the scroll events fired when the editor remounts and the browser clamps
+  // scrollTop don't overwrite the saved position of the document being opened.
+  const scrollTrackingKeyRef = useRef<string | null>(null)
+  const persistScrollPosition = useCallback((el: HTMLElement) => {
+    const { currentFilePath: path, isDocumentLoading: loading } = useEditorStore.getState()
+    if (!path || loading) return
+    const ws = useSettingsStore.getState().settings?.linked_workspace_dir
+    if (scrollTrackingKeyRef.current !== `${normalizeWorkspaceKey(ws ?? null)}::${path}`) return
+    setStoredScrollPosition(path, el.scrollTop, ws)
+  }, [])
+
   useEffect(() => {
     const el = editorContainerRef.current
     if (!el) return
@@ -477,6 +402,8 @@ export default function SimpleEditor() {
       timeoutId = window.setTimeout(() => {
         el.classList.remove('is-scrolling')
       }, 1000)
+
+      persistScrollPosition(el)
     }
 
     el.addEventListener('scroll', handleScroll, { passive: true })
@@ -484,101 +411,93 @@ export default function SimpleEditor() {
       el.removeEventListener('scroll', handleScroll)
       clearTimeout(timeoutId)
     }
+  }, [persistScrollPosition])
+
+  // Restore scroll position when active document changes or loads
+  const restoredScrollKeyRef = useRef<string | null>(null)
+  const cancelScrollRestoreRef = useRef<(() => void) | null>(null)
+  const currentWs = settings?.linked_workspace_dir ?? null
+  useEffect(() => {
+    const cancelPendingRestore = () => {
+      cancelScrollRestoreRef.current?.()
+      cancelScrollRestoreRef.current = null
+    }
+    if (!currentFilePath || isDocumentLoading) {
+      cancelPendingRestore()
+      restoredScrollKeyRef.current = null
+      scrollTrackingKeyRef.current = null
+      return
+    }
+    const key = `${normalizeWorkspaceKey(currentWs)}::${currentFilePath}`
+    if (restoredScrollKeyRef.current === key) return
+    // Stop recording until this document's saved position has been re-applied
+    scrollTrackingKeyRef.current = null
+    if (!content) return
+    const el = editorContainerRef.current
+    if (!el) return
+
+    cancelPendingRestore()
+    restoredScrollKeyRef.current = key
+    cancelScrollRestoreRef.current = restoreScrollPosition(el, currentFilePath, currentWs, null, () => {
+      cancelScrollRestoreRef.current = null
+      scrollTrackingKeyRef.current = key
+    })
+  }, [currentFilePath, content, isDocumentLoading, currentWs])
+
+  useEffect(() => () => cancelScrollRestoreRef.current?.(), [])
+
+  // Blur, idle and switch flushes from NovelEditor; Mod+S forces via the global handler below.
+  const handleSave = useCallback((path?: string): Promise<boolean> => flushActiveFile(path), [])
+
+  // Global Keyboard Shortcut: Mod+S (Ctrl+S / Cmd+S)
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        e.stopPropagation()
+        saveCurrentFile({ force: true })
+      }
+    }
+    window.addEventListener('keydown', handleGlobalKeyDown, { capture: true })
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown, { capture: true })
   }, [])
 
-  const handleSave = useCallback(
-    async (explicitPath?: string, explicitContent?: string): Promise<boolean> => {
-      const targetPath = explicitPath || useEditorStore.getState().currentFilePath
-      if (!targetPath) return true
-
-      const store = useEditorStore.getState()
-      const currentStatus = store.fileStatusMap[targetPath]
-      if (currentStatus === 'staged_deleted' || currentStatus === 'unstaged_deleted') {
-        return true
+  // Window Blur, Visibility Change & Unload Safety Net (pagehide / beforeunload)
+  useEffect(() => {
+    const handleWindowBlur = () => {
+      saveCurrentFile()
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        saveCurrentFile()
       }
-
-      const targetFile = store.openedFiles.find((f) => f.path === targetPath)
-      const fileContent =
-        explicitContent !== undefined
-          ? explicitContent
-          : targetPath === store.currentFilePath
-          ? savableContent(targetPath)
-          : targetFile?.content ?? ''
-      // A pending harness review: disk already holds the agent's version.
-      if (fileContent === null) return true
-
-      const currentFile = targetFile
-      if (!currentFile || currentFile.deleted) {
-        return true
+    }
+    const handleUnload = () => {
+      if (editorContainerRef.current) {
+        persistScrollPosition(editorContainerRef.current)
       }
-      if (!isSavingRef.current && pendingSaveQueueRef.current.size === 0) {
-        const normContent = normalizeMarkdownText(fileContent || '')
-        const normOriginal = normalizeMarkdownText(currentFile.originalContent || '')
-        if (normContent === normOriginal) {
-          return true
-        }
-      }
+      saveCurrentFile({ keepalive: true })
+    }
 
-      pendingSaveQueueRef.current.set(targetPath, fileContent)
+    window.addEventListener('blur', handleWindowBlur)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('beforeunload', handleUnload)
+    window.addEventListener('pagehide', handleUnload)
 
-      if (isSavingRef.current) {
-        if (savePromiseRef.current) {
-          return (await savePromiseRef.current) ?? false
-        }
-        return false
-      }
-
-      const drainQueue = async (): Promise<boolean> => {
-        isSavingRef.current = true
-        let overallSuccess = true
-        try {
-          while (pendingSaveQueueRef.current.size > 0) {
-            const nextEntry = pendingSaveQueueRef.current.entries().next().value
-            if (!nextEntry) break
-            const [nextPath, nextContent] = nextEntry
-            pendingSaveQueueRef.current.delete(nextPath)
-
-            const currentStore = useEditorStore.getState()
-            const fileStatus = currentStore.fileStatusMap[nextPath]
-            if (fileStatus === 'staged_deleted' || fileStatus === 'unstaged_deleted') {
-              continue
-            }
-
-            const latestFile = currentStore.openedFiles.find((f) => f.path === nextPath)
-            if (!latestFile || latestFile.deleted) {
-              continue
-            }
-
-            const normContent = normalizeMarkdownText(nextContent || '')
-            const normOriginal = normalizeMarkdownText(latestFile.originalContent || '')
-            if (normContent === normOriginal) {
-              continue
-            }
-
-            const success = await executeSave(nextPath, nextContent, markFileClean)
-            if (!success) {
-              overallSuccess = false
-            }
-          }
-        } finally {
-          isSavingRef.current = false
-          savePromiseRef.current = null
-        }
-        return overallSuccess
-      }
-
-      const p = drainQueue()
-      savePromiseRef.current = p
-      return await p
-    },
-    [markFileClean]
-  )
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('beforeunload', handleUnload)
+      window.removeEventListener('pagehide', handleUnload)
+    }
+  }, [persistScrollPosition])
 
   // Lets code outside the editor (workspace switching in Settings) flush the open file.
   useEffect(() => {
-    useEditorStore.getState().setSaveActiveFile(() => handleSave())
+    // Not forced: a clean file needs no write, and saveCurrentFile skips harness reviews.
+    useEditorStore.getState().setSaveActiveFile(() => saveCurrentFile())
     return () => useEditorStore.getState().setSaveActiveFile(null)
-  }, [handleSave])
+  }, [])
 
   const isExportOpen = useExportStore((s) => s.isOpen)
   const exportStart = useExportStore((s) => s.start)
@@ -1020,15 +939,6 @@ export default function SimpleEditor() {
     }
   }
 
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        handleSave()
-      }
-    }
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
-  }, [handleSave])
 
   // Drag-to-resize handler for sidebar panels
   useEffect(() => {
@@ -1164,7 +1074,13 @@ export default function SimpleEditor() {
 
         {/* Scrolling Editor area */}
         <div ref={editorContainerRef} className="editor-scroll-container flex-1 p-8 overflow-y-auto min-w-0 relative">
-          <NovelEditor showInlinePopup={true} onSave={handleSave} />
+          {!isDocumentLoading && (
+            <NovelEditor
+              key={currentFilePath || 'empty'}
+              showInlinePopup={true}
+              onSave={handleSave}
+            />
+          )}
         </div>
 
         {/* Bottom bar: Summarize (when a manifest covers the document) and the stats

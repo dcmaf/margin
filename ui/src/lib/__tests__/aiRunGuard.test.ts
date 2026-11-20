@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { beginAiRun, endAiRun, isOnRunFile, refuseWhileAiBusy, savableContent } from '../aiRunGuard'
+import { restorablePendingEdit, beginAiRun, endAiRun, isOnRunFile, refuseWhileAiBusy, savableContent } from '../aiRunGuard'
 import { applyHarnessResult, resolveHarnessReview } from '../applyHarnessResult'
 import { useEditorStore, type FileEntry } from '../../stores/editorStore'
 
@@ -147,5 +147,26 @@ describe('applyHarnessResult when the user switched files mid-run', () => {
     expect(await resolveHarnessReview(false)).toBe(true)
     expect(puts).toHaveLength(0)
     expect(useEditorStore.getState().aiPendingEdit).toBeNull()
+  })
+})
+
+describe('restorablePendingEdit', () => {
+  const preview = { filePath: 'ch1.md', previousContent: 'Before.', editorContent: 'After.' }
+
+  it('restores a preview whose file is still as it was before the edit', () => {
+    expect(restorablePendingEdit(preview, 'ch1.md', 'Before.\n')).toBe(preview)
+  })
+  it('drops it when the file changed on disk, so Reject cannot undo that change', () => {
+    expect(restorablePendingEdit(preview, 'ch1.md', 'Edited elsewhere.')).toBeNull()
+  })
+  it('drops it for another file, or when the suggested text was not stored', () => {
+    expect(restorablePendingEdit(preview, 'ch2.md', 'Before.')).toBeNull()
+    expect(restorablePendingEdit({ ...preview, editorContent: undefined }, 'ch1.md', 'Before.')).toBeNull()
+    expect(restorablePendingEdit(null, 'ch1.md', 'Before.')).toBeNull()
+  })
+  it("compares a harness review with the agent's version, which is what disk holds", () => {
+    const review = { ...preview, harness: 'claude', aiContent: 'After.' }
+    expect(restorablePendingEdit(review, 'ch1.md', 'After.')).toBe(review)
+    expect(restorablePendingEdit(review, 'ch1.md', 'Before.')).toBeNull()
   })
 })

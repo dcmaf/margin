@@ -1,5 +1,6 @@
-import { useEditorStore } from '../stores/editorStore'
+import { type AiPendingEdit, useEditorStore } from '../stores/editorStore'
 import { toast } from '../stores/toastStore'
+import { normalizeMarkdownText } from './workspaceStatus'
 
 // An AI edit run snapshots the open file's text when it starts and applies its
 // result to the editor when it ends. If the open file changes in between, the
@@ -62,4 +63,19 @@ export function savableContent(path: string): string | null {
   const { aiPendingEdit, content } = useEditorStore.getState()
   if (!aiPendingEdit || aiPendingEdit.filePath !== path) return content
   return aiPendingEdit.harness ? null : aiPendingEdit.previousContent
+}
+
+/**
+ * The stored AI suggestion, if it can be shown again on top of `savedContent` (the file
+ * as it is on disk). Not when the file changed since: rejecting would put back the text
+ * from before that change. While a harness review is open, disk holds the agent's version.
+ */
+export function restorablePendingEdit(
+  pending: AiPendingEdit | null,
+  path: string,
+  savedContent: string
+): AiPendingEdit | null {
+  if (!pending?.editorContent || pending.filePath !== path) return null
+  const expected = pending.harness ? pending.aiContent : pending.previousContent
+  return normalizeMarkdownText(expected ?? '') === normalizeMarkdownText(savedContent) ? pending : null
 }

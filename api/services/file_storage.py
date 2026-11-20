@@ -52,23 +52,25 @@ from api.services.asset_references import find_asset_references
 from api.services.git_service import is_git_available, _init_git_repo
 
 
-class StageContentRejected(ValueError):
-    """Staging text would silently replace a file's content (e.g. blank it)."""
+class BlankOverwriteRejected(ValueError):
+    """Blank text would replace a file that has content on disk."""
 
 
-def _guard_stage_content(full_path: Path, content: Optional[str]) -> None:
-    """Refuse to stage blank text over a file that has content on disk.
+def _guard_blank_overwrite(full_path: Path, content: Optional[str], action: str) -> None:
+    """Refuse to write blank text over a file that has content on disk.
 
-    Callers save before staging, so a file the user really emptied is already
-    empty on disk. Blank text against a non-empty file means the caller sent
-    an editor entry that was never loaded, which would wipe the file.
+    Blank text against a non-empty file almost always comes from an editor entry
+    that was never loaded (a restored path before the file list arrived, an
+    unloaded sidebar entry), and would silently wipe the file. A user who really
+    emptied a file says so (`allow_empty` on save); staging follows that save,
+    so the file is already empty on disk by then.
     """
     if content is None or content.strip() or not full_path.is_file():
         return
     with open(full_path, encoding="utf-8", errors="replace") as fh:
         on_disk = fh.read()
     if on_disk.strip():
-        raise StageContentRejected("Refusing to stage empty content over a non-empty file.")
+        raise BlankOverwriteRejected(f"Refusing to {action} empty content over a non-empty file.")
 
 
 def _is_subpath(target: Path, base: Path) -> bool:
@@ -1367,10 +1369,13 @@ class FileStorageService:
 
         return {"name": name, "path": rel_path, "content": content or ""}
 
-    def update_input_file(self, path: str, content: str) -> bool:
+    def update_input_file(self, path: str, content: str, allow_empty: bool = False) -> bool:
+        """Save a document. Blank text over a non-empty file needs allow_empty (a deliberate clear)."""
         target_path = self._safe_resolve(path)
         if not target_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
+        if not allow_empty:
+            _guard_blank_overwrite(target_path, content or "", "save")
         _write_text_lf(target_path, content or "")
         return True
 
@@ -2058,7 +2063,7 @@ class FileStorageService:
             raise ValueError("Only markdown files can be staged via this endpoint")
         workspace_root = self.workspace_dir.resolve()
         rel_path = _posix_rel(full_path, workspace_root)
-        _guard_stage_content(full_path, content)
+        _guard_blank_overwrite(full_path, content, "stage")
 
         is_git = self.is_git_repo()
         if is_git:
