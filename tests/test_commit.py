@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from api.services.file_storage import FileStorageService, StageContentRejected, is_git_available
+from api.services.file_storage import FileStorageService, BlankOverwriteRejected, is_git_available
 from api.services.git_service import commit_git_changes
 from api.routers.workspace import (
     _parse_commit_message_output,
@@ -125,7 +125,7 @@ class TestGitCommitWorkflow(unittest.TestCase):
             manifest = workspace / "chapters" / "CHAPTERS.md"
             manifest.write_text("- chapter-1.md — Summary\n", encoding="utf-8")
             for empty in ("", "  \n"):
-                with self.assertRaises(StageContentRejected):
+                with self.assertRaises(BlankOverwriteRejected):
                     self.storage.stage_file("chapters/CHAPTERS.md", empty)
                 self.assertEqual(manifest.read_text(encoding="utf-8"), "- chapter-1.md — Summary\n")
 

@@ -11,6 +11,7 @@ import { streamSSE } from '../../lib/stream-sse'
 import { applyHarnessResult, type HarnessApplyResult } from '../../lib/applyHarnessResult'
 import { beginAiRun, endAiRun, isOnRunFile } from '../../lib/aiRunGuard'
 import { generateImage, insertStoredImageAt } from '../../lib/media'
+import { saveCurrentFile } from '../../lib/saveFile'
 import { imageStyleOptions } from './imageStyleOptions'
 import { CueIcon, RewriteIcon, ImagineIcon, LinkIcon } from './brandIcons'
 import { Dropdown } from '../Dropdown'
@@ -440,7 +441,13 @@ export function WritingBubbleMenu() {
     // updates, not on its own size changes, so nudge it on the next frame —
     // inside the fade, so the correction is invisible. Expanded height
     // changes stay anchored (as before) to avoid a delayed jump.
+    // Not on mount: there is no morph to recenter yet, and the editor remounts on every
+    // file switch, so a mount-time resize would reach unrelated listeners each time.
+    // Compares with the previous mode rather than skipping the first run, which StrictMode repeats.
+    const morphModeRef = useRef(mode)
     useEffect(() => {
+        if (morphModeRef.current === mode) return
+        morphModeRef.current = mode
         const raf = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
         return () => cancelAnimationFrame(raf)
     }, [mode])
@@ -484,6 +491,9 @@ export function WritingBubbleMenu() {
     // ── Fire rewrite ──────────────────────────────────────────────────────────
     const handleRewriteSubmit = useCallback(async () => {
         if (!selectedText || !selectionRange || isStreaming || !editor) return
+
+        // Pre-AI Assist / Pre-Harness Execution Trigger
+        await saveCurrentFile({ force: true })
 
         const finalInstruction =
             instruction.trim() ||
@@ -543,7 +553,9 @@ export function WritingBubbleMenu() {
                         filePath: currentFilePath,
                         previousContent: baseContent,
                         selectionRange: { from, to },
+                        editorContent: (editor.storage as unknown as { markdown?: { getMarkdown(): string } }).markdown?.getMarkdown(),
                         highlightFrom: from,
+                        highlightTo: endPos,
                     })
                     editor.commands.setAiHighlight(from, endPos)
                     editor.commands.setTextSelection(endPos)

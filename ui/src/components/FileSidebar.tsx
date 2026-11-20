@@ -28,13 +28,24 @@ import { useSettingsStore } from '../stores/settingsStore'
 import { PanelsControl } from './PanelsControl'
 import { toast } from '../stores/toastStore'
 import { API_BASE } from '../lib/api'
-import { refuseWhileAiBusy } from '../lib/aiRunGuard'
+import { refuseWhileAiBusy, restorablePendingEdit } from '../lib/aiRunGuard'
 import { countReview, diffHunks } from '../lib/diffReview'
-import { prepareWorkspaceSwitch, detachOpenFile } from '../lib/workspaceSwitch'
+import { prepareWorkspaceSwitch, detachOpenFile, resetUnloadedActiveFile } from '../lib/workspaceSwitch'
 import { refreshWorkspaceStatus, refreshDiffBase, normalizeMarkdownText, syncManifestFile } from '../lib/workspaceStatus'
 import { formatManifestTooltip, isManifestPath } from '../lib/manifestValidator'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 import { CreateFileModal } from './CreateFileModal'
+import { saveCurrentFile } from '../lib/saveFile'
+import { openReviewFor } from '../lib/applyHarnessResult'
+import { retryDelay } from '../lib/backendRetry'
+import {
+  getStoredAiPendingEdit,
+  getStoredCurrentFilePath,
+  getStoredCurrentMode,
+  getStoredScrollPosition,
+  setStoredScrollPosition,
+  findFirstChapter,
+} from '../lib/sessionRestoration'
 
 interface FolderNode {
   type: 'folder'
@@ -442,7 +453,7 @@ export function FileSidebar({
   const isGitWorkspace = useEditorStore((s) => s.isGitWorkspace)
   const fileStatusMap = useEditorStore((s) => s.fileStatusMap)
 
-  const { settings, setShowSettings, setSettingsTab, updateSettings } = useSettingsStore()
+  const { settings, fetchSettings, setShowSettings, setSettingsTab, updateSettings } = useSettingsStore()
 
   const [loading, setLoading] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
@@ -460,6 +471,9 @@ export function FileSidebar({
   }
   const containerRef = useRef<HTMLDivElement>(null)
   const initialLoadDone = useRef(false)
+  // Retries of a workspace load that failed (backend not up yet); see lib/backendRetry.
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const failedLoads = useRef(0)
 
   const [showCreateMenu, setShowCreateMenu] = useState(false)
   const [showBaselineMenu, setShowBaselineMenu] = useState(false)
@@ -475,17 +489,20 @@ export function FileSidebar({
 
   const toggleSwitcher = useCallback(() => {
     setShowSwitcher((open) => {
-      if (!open && switcherRef.current) {
-        const rect = switcherRef.current.getBoundingClientRect()
-        setSwitcherPos({
-          left: Math.min(rect.left, window.innerWidth - 230),
-          top: rect.bottom + 6,
-          minWidth: Math.max(rect.width, 160),
-        })
+      if (!open) {
+        void fetchSettings()
+        if (switcherRef.current) {
+          const rect = switcherRef.current.getBoundingClientRect()
+          setSwitcherPos({
+            left: Math.min(rect.left, window.innerWidth - 230),
+            top: rect.bottom + 6,
+            minWidth: Math.max(rect.width, 160),
+          })
+        }
       }
       return !open
     })
-  }, [])
+  }, [fetchSettings])
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; folder: string | null; file: string | null } | null>(null)
   const ctxMenuRef = useRef<HTMLDivElement>(null)
@@ -690,8 +707,12 @@ export function FileSidebar({
         setShowStageMenu(false)
       }
     }
-    // Portaled menus are position snapshots — dismiss on scroll/resize.
-    const handleViewportChange = () => {
+    // Portaled menus are position snapshots — dismiss on scroll/resize. Only real ones:
+    // code dispatches synthetic resizes (the selection menu re-centres itself when the
+    // editor remounts on a file switch, which right-click triggers), and those must not
+    // close a menu that just opened.
+    const handleViewportChange = (e: Event) => {
+      if (!e.isTrusted) return
       setShowCreateMenu(false)
       setShowSwitcher(false)
       setCtxMenu(null)
@@ -710,12 +731,21 @@ export function FileSidebar({
     }
   }, [showCreateMenu, showSwitcher, ctxMenu, showStageMenu])
 
-  // Auto-fetch from backend whenever linked workspace directory changes
+  // Auto-fetch from backend whenever linked workspace directory changes (or a retry is due)
   useEffect(() => {
     let active = true
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    // The backend may not be up yet: forget the restored file and try again later.
+    const failLoad = () => {
+      if (!active) return
+      resetUnloadedActiveFile()
+      retryTimer = setTimeout(() => setLoadAttempt((n) => n + 1), retryDelay(failedLoads.current++))
+    }
     clearFiles()
     initialLoadDone.current = true
     hasAutoExpanded.current = false
+
+    const currentWs = settings?.linked_workspace_dir ?? null
 
     const fetchWorkspaceFiles = async () => {
       try {
@@ -725,7 +755,7 @@ export function FileSidebar({
         if (!res.ok) throw new Error()
         const files: ApiFileItem[] = await res.json()
         if (!active) return
-        setWorkspaceDir(settings?.linked_workspace_dir ? 'custom' : 'sample')
+        setWorkspaceDir(currentWs ? 'custom' : 'sample')
         for (const file of files) {
           addFile({
             name: file.name,
@@ -736,9 +766,71 @@ export function FileSidebar({
             tracked: file.tracked !== undefined ? Boolean(file.tracked) : true,
           })
         }
+
+        const lastOpenPath = getStoredCurrentFilePath(currentWs)
+        const storedMode = getStoredCurrentMode(currentWs)
+        const fallbackMode = (useSettingsStore.getState().settings?.default_mode as 'chat' | 'edit') || 'edit'
+        const targetMode = storedMode ?? fallbackMode
+        useEditorStore.getState().setMode(targetMode, currentWs)
+
+        let targetPath: string | null = null
+        let targetScrollPos: number | null = null
+
+        if (lastOpenPath && files.some((f) => f.path === lastOpenPath && !f.deleted)) {
+          targetPath = lastOpenPath
+          targetScrollPos = getStoredScrollPosition(lastOpenPath, currentWs)
+        } else {
+          const firstChapter = findFirstChapter(files)
+          if (firstChapter) {
+            targetPath = firstChapter
+            targetScrollPos = 0
+          }
+        }
+
+        if (targetPath) {
+          try {
+            const fileRes = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(targetPath)}`, {
+              signal: AbortSignal.timeout(10000),
+            })
+            if (fileRes.ok && active) {
+              const data = await fileRes.json()
+              const store = useEditorStore.getState()
+              const pending = restorablePendingEdit(getStoredAiPendingEdit(), targetPath, data.content)
+              const contentToLoad = pending?.editorContent ?? data.content
+
+              store.setContent(contentToLoad)
+              store.setCurrentFilePath(targetPath, currentWs)
+              store.setAiPendingEdit(pending)
+              useEditorStore.setState((state) => ({
+                openedFiles: state.openedFiles.map((f) =>
+                  f.path === targetPath ? { ...f, content: contentToLoad, originalContent: data.content } : f
+                ),
+                isDocumentLoading: false,
+              }))
+              if (pending?.harness) openReviewFor(targetPath, pending.previousContent, contentToLoad, 'harness')
+
+              if (targetScrollPos !== null) {
+                setStoredScrollPosition(targetPath, targetScrollPos, currentWs)
+              }
+            } else if (active) {
+              // 5xx: backend not ready. 4xx: the file itself is the problem; don't retry.
+              if (fileRes.status >= 500) return failLoad()
+              useEditorStore.getState().setIsDocumentLoading(false)
+            }
+          } catch (err) {
+            console.error('Failed to restore saved file content', err)
+            return failLoad()
+          }
+        } else {
+          const store = useEditorStore.getState()
+          store.setContent('')
+          store.setCurrentFilePath(null, currentWs)
+          store.setIsDocumentLoading(false)
+        }
+        failedLoads.current = 0
         refreshWorkspaceStatus(true)
       } catch {
-        // skip
+        failLoad()
       }
     }
 
@@ -749,8 +841,9 @@ export function FileSidebar({
 
     return () => {
       active = false
+      if (retryTimer) clearTimeout(retryTimer)
     }
-  }, [settings?.linked_workspace_dir, clearFiles, addFile, setWorkspaceDir])
+  }, [settings?.linked_workspace_dir, clearFiles, addFile, setWorkspaceDir, loadAttempt])
 
   const handleFileClick = useCallback(async (path: string) => {
     const store = useEditorStore.getState()
@@ -767,21 +860,13 @@ export function FileSidebar({
       store.setAiPendingEdit(null)
     }
 
-    // Read fresh state: the preview revert above replaced `content`.
+    // Save the outgoing file first. On failure stay on it: switching would leave its
+    // unsaved text only in a background cache.
     const live = useEditorStore.getState()
-    if (onSaveCurrentFile && live.currentFilePath) {
-      const activeFile = live.openedFiles.find((f) => f.path === live.currentFilePath)
-      const currentStatus = live.fileStatusMap[live.currentFilePath]
-      const isDeleted = activeFile?.deleted || currentStatus === 'staged_deleted' || currentStatus === 'unstaged_deleted'
-      if (activeFile && !isDeleted) {
-        const normContent = normalizeMarkdownText(live.content || '')
-        const normOriginal = normalizeMarkdownText(activeFile.originalContent || '')
-        if (normContent !== normOriginal && (await onSaveCurrentFile()) === false) {
-          // Switching now would leave the unsaved text only in a background cache.
-          toast.error(`Could not save "${activeFile.name}". Staying on it so your edits are not lost.`)
-          return
-        }
-      }
+    if (live.currentFilePath && !(await saveCurrentFile())) {
+      const name = live.currentFilePath.split('/').pop() || live.currentFilePath
+      toast.error(`Could not save "${name}". Staying on it so your edits are not lost.`)
+      return
     }
     const updatedStore = useEditorStore.getState()
     const { currentFilePath, content } = updatedStore
@@ -794,6 +879,7 @@ export function FileSidebar({
       const isManifest = isManifestPath(path)
       // Lazy load content if it hasn't been fetched yet, or always re-fetch if it's a manifest file
       if ((!file.content && !file.originalContent) || isManifest) {
+        useEditorStore.getState().setIsDocumentLoading(true)
         try {
           const res = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(path)}`, {
             signal: AbortSignal.timeout(10000),
@@ -809,16 +895,15 @@ export function FileSidebar({
         }
       }
 
+      const currentWs = settings?.linked_workspace_dir ?? null
+      setCurrentFilePath(path, currentWs)
       useEditorStore.setState({
         content: file.content || '',
-        currentFilePath: path,
-        diffBaseContent: null,
-        hasCommittedVersion: false,
-        aiPendingEdit: null,
+        isDocumentLoading: false,
       })
       refreshWorkspaceStatus(true)
     }
-  }, [updateFileContent, onSaveCurrentFile])
+  }, [setCurrentFilePath, settings?.linked_workspace_dir, updateFileContent])
 
   // In diff mode a click both opens the file and shows its diff; otherwise a
   // normal selection dismisses any open diff view.
@@ -1375,6 +1460,17 @@ export function FileSidebar({
                   </button>
                 )
               })}
+              {settings?.linked_workspace_dir && !profiles.some((p) => p.path === settings.linked_workspace_dir) && (
+                <button
+                  key="active-unprofiled"
+                  onClick={() => handleSwitchWorkspace(settings.linked_workspace_dir!)}
+                  title={settings.linked_workspace_dir}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] hover:bg-[var(--border-sidebar)]/40 transition-colors cursor-pointer"
+                >
+                  <span className="flex-1 min-w-0 text-left font-sans font-medium text-[11px] text-[var(--text)] truncate">{activeName}</span>
+                  <Check size={13} className="shrink-0 text-[var(--accent-brown)]" />
+                </button>
+              )}
               <div className="h-px bg-[var(--border-sidebar)]/60 my-0.5" />
               <button
                 onClick={() => {

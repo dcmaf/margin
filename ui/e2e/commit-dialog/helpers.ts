@@ -95,8 +95,6 @@ export const test = base.extend<{ testWorkspace: TestWorkspace }>({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             updates: {
-              show_additions: true,
-              show_deletions: true,
               show_file_action_labels: true,
               theme_family: 'sand',
               theme: 'light',

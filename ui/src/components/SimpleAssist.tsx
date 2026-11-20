@@ -10,8 +10,10 @@ import { applyHarnessResult } from '../lib/applyHarnessResult'
 import { beginAiRun, endAiRun, isOnRunFile } from '../lib/aiRunGuard'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { HarnessIcon } from './HarnessIcon'
+import { saveCurrentFile } from '../lib/saveFile'
 import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
-import type { FileEntry } from '../stores/editorStore'
+import type { AssistMode, FileEntry } from '../stores/editorStore'
+import { getStoredCurrentMode } from '../lib/sessionRestoration'
 
 interface SimpleLogEntry {
   id: string
@@ -469,7 +471,8 @@ export function SimpleAssist() {
   const [imageLogs, setImageLogs] = useState<ImageLogEntry[] | null>(null)
   const [imageLoadCount, setImageLoadCount] = useState(10)
   const [selectedImage, setSelectedImage] = useState<ImageLogEntry | null>(null)
-  const [mode, setMode] = useState<'chat' | 'edit'>('edit')
+  const mode = useEditorStore((s) => s.mode)
+  const setMode = useEditorStore((s) => s.setMode)
   const [activeHarness, setActiveHarness] = useState('none')
   const [harnessList, setHarnessList] = useState<Array<{ id: string; name: string; installed: boolean; version: string | null }>>([])
   const [noticeText, setNoticeText] = useState('')
@@ -488,13 +491,13 @@ export function SimpleAssist() {
   const harnessLabel = (id: string) => harnessList.find(h => h.id === id)?.name ?? id
   const hasSelection = !!pendingEditSelection
   const { settings, fetchSettings, setShowSettings, setSettingsTab, updateSettings } = useSettingsStore()
-  const [previousDefaultMode, setPreviousDefaultMode] = useState(settings?.default_mode)
-  if (previousDefaultMode !== settings?.default_mode) {
-    setPreviousDefaultMode(settings?.default_mode)
-    if (settings?.default_mode) {
-      setMode(settings.default_mode as 'chat' | 'edit')
-    }
-  }
+  // Apply the configured default mode when it loads or changes, unless the user already
+  // picked a mode. An effect, not a render-time reset: setMode updates the editor store
+  // (and localStorage), which must not happen while a component renders.
+  const defaultMode = settings?.default_mode
+  useEffect(() => {
+    if (defaultMode && !getStoredCurrentMode()) setMode(defaultMode as AssistMode)
+  }, [defaultMode, setMode])
   // Active endpoint display name (same `id.replace('_', ' ')` convention as
   // EndpointsTab). Empty when unset — there is no .env concept anymore.
   const activeEndpointName = settings?.active_endpoint
@@ -888,6 +891,9 @@ export function SimpleAssist() {
     const { text: currentInstruction, refPaths, selection: domSelection } = getInputData(inputEl)
     if (!currentInstruction) return
 
+    // Pre-flight AI query save trigger
+    await saveCurrentFile({ force: true })
+
     const selectionInfo = domSelection
     const localHasSelection = !!selectionInfo
     const selectionText = selectionInfo ? selectionInfo.text : ''
@@ -1096,6 +1102,11 @@ export function SimpleAssist() {
                   const md = storage.markdown.getMarkdown()
                   setContent(md)
                   updateFileContent(filePathAtApply, md)
+                  // Now that the result is in the document: what a reload needs to show the review again.
+                  const pending = useEditorStore.getState().aiPendingEdit
+                  if (pending && endPos > startPos) {
+                    setAiPendingEdit({ ...pending, editorContent: md, highlightTo: endPos })
+                  }
                 }
               }
             }
@@ -1134,6 +1145,9 @@ export function SimpleAssist() {
     const inputEl = inputRef.current!
     const { text: currentInstruction, refPaths, selection: domSelection } = getInputData(inputEl)
     if (!currentInstruction) return
+
+    // Pre-flight AI query save trigger
+    await saveCurrentFile({ force: true })
 
     const selectionInfo = domSelection
     const localHasSelection = !!selectionInfo

@@ -5,6 +5,18 @@ import {
   isManifestPath,
   validateManifestText,
 } from '../lib/manifestValidator'
+import {
+  type AiPendingEdit,
+  type AssistMode,
+  getStoredCurrentFilePath,
+  setStoredCurrentFilePath,
+  getStoredCurrentMode,
+  setStoredCurrentMode,
+  setStoredAiPendingEdit,
+} from '../lib/sessionRestoration'
+import { useSettingsStore } from './settingsStore'
+
+export type { AiPendingEdit, AssistMode }
 
 export type FileStatus =
   | 'clean'
@@ -31,17 +43,6 @@ export interface ApiFileItem {
     total_count: number
     has_more: boolean
   }
-}
-
-export interface AiPendingEdit {
-  /** File the suggestion belongs to; previousContent is that file's text. */
-  filePath: string
-  previousContent: string
-  selectionRange?: { from: number; to: number } | null
-  highlightFrom?: number
-  harness?: string
-  aiContent?: string
-  aiChangedIdx?: number[]
 }
 
 export interface FileEntry {
@@ -100,7 +101,7 @@ interface EditorState {
   loadFileContent: (path: string, content: string) => void
   clearFiles: () => void
   currentFilePath: string | null
-  setCurrentFilePath: (path: string | null) => void
+  setCurrentFilePath: (path: string | null, workspaceDir?: string | null) => void
   updateFileContent: (path: string, content: string) => void
   markFileClean: (path: string, cleanContent?: string) => void
   fileStatusMap: Record<string, FileStatus>
@@ -122,8 +123,12 @@ interface EditorState {
   /** Saves the open file if it has unsaved text; registered by SimpleEditor. */
   saveActiveFile: (() => Promise<boolean>) | null
   setSaveActiveFile: (save: (() => Promise<boolean>) | null) => void
+  mode: AssistMode
+  setMode: (mode: AssistMode, workspaceDir?: string | null) => void
   activeModel: string | null
   setActiveModel: (model: string | null) => void
+  isDocumentLoading: boolean
+  setIsDocumentLoading: (isDocumentLoading: boolean) => void
 }
 
 export const useEditorStore = create<EditorState>((set) => ({
@@ -276,21 +281,35 @@ export const useEditorStore = create<EditorState>((set) => ({
       anchorPosition: 0,
       aiAssistPreload: null,
       pendingEditSelection: null,
+      // In memory only: the stored copy is what a reload restores the review from.
       aiPendingEdit: null,
+      isDocumentLoading: true,
       fileStatusMap: {},
       manifestIssuesMap: {},
       diffBaseContent: null,
       hasCommittedVersion: false,
       isGitWorkspace: false,
     }),
-  currentFilePath: null,
-  setCurrentFilePath: (currentFilePath) =>
-    set({
-      currentFilePath,
-      diffBaseContent: null,
-      hasCommittedVersion: false,
-      aiPendingEdit: null,
-    }),
+  isDocumentLoading: Boolean(getStoredCurrentFilePath()),
+  setIsDocumentLoading: (isDocumentLoading) => set({ isDocumentLoading }),
+  currentFilePath: getStoredCurrentFilePath(),
+  setCurrentFilePath: (currentFilePath, workspaceDir) => {
+    const wsDir =
+      workspaceDir !== undefined
+        ? workspaceDir
+        : useSettingsStore.getState().settings?.linked_workspace_dir
+    setStoredCurrentFilePath(currentFilePath, wsDir)
+    set((state) => {
+      const pending = state.aiPendingEdit?.filePath === currentFilePath ? state.aiPendingEdit : null
+      if (!pending && state.aiPendingEdit) setStoredAiPendingEdit(null)
+      return {
+        currentFilePath,
+        diffBaseContent: null,
+        hasCommittedVersion: false,
+        aiPendingEdit: pending,
+      }
+    })
+  },
   updateFileContent: (path, content) =>
     set((state) => {
       const nextMap = { ...state.manifestIssuesMap }
@@ -330,13 +349,25 @@ export const useEditorStore = create<EditorState>((set) => ({
   hasCommittedVersion: false,
   setHasCommittedVersion: (hasCommittedVersion) => set({ hasCommittedVersion }),
   aiPendingEdit: null,
-  setAiPendingEdit: (aiPendingEdit) => set({ aiPendingEdit }),
+  setAiPendingEdit: (aiPendingEdit) => {
+    setStoredAiPendingEdit(aiPendingEdit)
+    set({ aiPendingEdit })
+  },
   aiRun: null,
   setAiRun: (aiRun) => set({ aiRun }),
   diffMode: false,
   setDiffMode: (diffMode) => set({ diffMode }),
   saveActiveFile: null,
   setSaveActiveFile: (saveActiveFile) => set({ saveActiveFile }),
+  mode: getStoredCurrentMode() ?? 'edit',
+  setMode: (mode, workspaceDir) => {
+    const wsDir =
+      workspaceDir !== undefined
+        ? workspaceDir
+        : useSettingsStore.getState().settings?.linked_workspace_dir
+    setStoredCurrentMode(mode, wsDir)
+    set({ mode })
+  },
   activeModel: null,
   setActiveModel: (activeModel) => set({ activeModel }),
 }))

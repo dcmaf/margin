@@ -22,6 +22,16 @@ export function detachOpenFile(): void {
   const store = useEditorStore.getState()
   store.editor?.commands.clearAiHighlight()
   store.setAiPendingEdit(null)
-  store.setCurrentFilePath(null)
-  store.setContent('')
+  // In memory only. setCurrentFilePath(null) would also record "no file" as the
+  // workspace's last open file, so returning to it would no longer reopen that file.
+  useEditorStore.setState({ currentFilePath: null, content: '' })
+}
+
+/**
+ * After a failed startup load (backend not up yet): drop the restored active path and
+ * its never-loaded, empty text, so nothing can save it and no blank document is shown.
+ * In memory only, like detachOpenFile: the stored path stays, so the retry reopens it.
+ */
+export function resetUnloadedActiveFile(): void {
+  useEditorStore.setState({ currentFilePath: null, content: '', isDocumentLoading: false })
 }

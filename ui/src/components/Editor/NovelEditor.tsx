@@ -17,7 +17,9 @@ import { AiDiffHighlightExtension } from './AiDiffHighlightExtension'
 import { ReviewHighlightExtension, reviewHighlightPluginKey } from './ReviewHighlightExtension'
 import { useReviewStore } from '../../stores/reviewStore'
 import { ActiveSelectionExtension } from './ActiveSelectionExtension'
-import { reapplyHarnessHighlight } from '../../lib/applyHarnessResult'
+import { reapplyAiHighlight } from '../../lib/applyHarnessResult'
+import { saveCurrentFile } from '../../lib/saveFile'
+import { clearEditorHistory } from '../../lib/editorHistory'
 import {
   importImageFromUrl,
   insertStoredImage,
@@ -125,6 +127,8 @@ export function NovelEditor({
   const flushSave = useCallback((path?: string, explicitContent?: string) => {
     if (onSave) {
       onSave(path, explicitContent)
+    } else {
+      saveCurrentFile()
     }
   }, [onSave])
 
@@ -222,11 +226,11 @@ export function NovelEditor({
       }
     },
     onBlur: ({ editor }) => {
-      flushSave()
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
       }
+      flushSave()
       const curPath = useEditorStore.getState().currentFilePath
       if (curPath && isManifestPath(curPath)) {
         const markdownStorage = (editor.storage as unknown as MarkdownStorage).markdown
@@ -367,6 +371,7 @@ export function NovelEditor({
 
   useEffect(() => {
     if (editor) {
+      clearEditorHistory(editor)
       setEditor(editor)
       editorRef.current = editor
       if (typeof window !== 'undefined') {
@@ -403,7 +408,10 @@ export function NovelEditor({
         lastContentRef.current = content
         isProgrammaticUpdateRef.current = true
         editor.commands.setContent(content || '', { emitUpdate: false })
-        reapplyHarnessHighlight(editor)
+        reapplyAiHighlight(editor)
+        if (isPathChange) {
+          clearEditorHistory(editor)
+        }
         isProgrammaticUpdateRef.current = false
       }
     }

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { prepareWorkspaceSwitch, detachOpenFile } from '../workspaceSwitch'
 import { syncManifestFile } from '../workspaceStatus'
 import { useEditorStore } from '../../stores/editorStore'
+import { getStoredCurrentFilePath, setStoredCurrentFilePath } from '../sessionRestoration'
+import { useSettingsStore, type AppSettings } from '../../stores/settingsStore'
 
 const MANIFEST = 'chapters/CHAPTERS.md'
 
@@ -41,6 +43,16 @@ describe('prepareWorkspaceSwitch', () => {
 })
 
 describe('detachOpenFile', () => {
+  it("keeps the workspace's remembered last open file", () => {
+    const ws = 'C:/ws/one'
+    useSettingsStore.setState({ settings: { linked_workspace_dir: ws } as AppSettings })
+    setStoredCurrentFilePath('chapters/a.md', ws)
+    useEditorStore.setState({ currentFilePath: 'chapters/a.md' })
+    detachOpenFile()
+    expect(useEditorStore.getState().currentFilePath).toBeNull()
+    expect(getStoredCurrentFilePath(ws)).toBe('chapters/a.md')
+  })
+
   it('drops the open path so no save can target the new workspace', () => {
     detachOpenFile()
     const s = useEditorStore.getState()

@@ -18,6 +18,7 @@ import json
 import difflib
 
 from api.services.file_storage import (
+    BlankOverwriteRejected,
     storage,
     _is_subpath,
     _SENSITIVE_PATH_PREFIXES,
@@ -66,6 +67,8 @@ class RenameFileRequest(BaseModel):
 
 class UpdateFileRequest(BaseModel):
     content: str
+    # True only when the user emptied a document the editor had loaded.
+    allow_empty: bool = False
 
 
 class GenerateManifestSummaryRequest(BaseModel):
@@ -1006,8 +1009,10 @@ def finalize_deletions():
 def update_input_file(path: str, req: UpdateFileRequest):
     try:
         decoded_path = urllib.parse.unquote(path)
-        storage.update_input_file(decoded_path, req.content)
+        storage.update_input_file(decoded_path, req.content, allow_empty=req.allow_empty)
         return {"success": True}
+    except BlankOverwriteRejected as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

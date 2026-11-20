@@ -118,13 +118,21 @@ function setEditorContent(content: string) {
   s.editor?.commands.setContent(content)
 }
 
-// (Re)apply the diff highlight for a pending harness review. Runs after the
-// merge AND after NovelEditor's content-sync rebuild: that rebuild replaces
+// (Re)apply the highlight of a pending AI edit. Runs after a harness merge, when a
+// reload restores the review, AND after NovelEditor's content-sync rebuild: that rebuild replaces
 // EditorState (to reset undo history), which re-initializes plugin state and
 // wipes the decorations set moments earlier.
-export function reapplyHarnessHighlight(editor: Editor): void {
+export function reapplyAiHighlight(editor: Editor): void {
   const pending = useEditorStore.getState().aiPendingEdit
-  if (!pending?.harness || !pending.aiChangedIdx?.length) return
+  if (!pending) return
+  if (!pending.harness) {
+    const { highlightFrom, highlightTo } = pending
+    if (highlightFrom === undefined || highlightTo === undefined) return
+    const end = Math.min(highlightTo, editor.state.doc.content.size)
+    if (end > highlightFrom) editor.commands.setAiHighlight(highlightFrom, end)
+    return
+  }
+  if (!pending.aiChangedIdx?.length) return
   const blocks: { from: number; to: number }[] = []
   editor.state.doc.forEach((node, offset) => {
     if (node.isBlock) blocks.push({ from: offset, to: offset + node.nodeSize })
@@ -212,6 +220,7 @@ export async function applyHarnessResult(baseContent: string, harness: string, r
   useEditorStore.getState().setAiPendingEdit({
     filePath: runPath,
     previousContent: baseContent,
+    editorContent: mergedText,
     aiContent,
     harness,
     // Merged indices owned by AI-only changes. Reject drops exactly these.
@@ -225,7 +234,7 @@ export async function applyHarnessResult(baseContent: string, harness: string, r
 
   // Highlight AI-owned ranges (single span min→max; limitation documented)
   const editor = useEditorStore.getState().editor
-  if (editor) reapplyHarnessHighlight(editor)
+  if (editor) reapplyAiHighlight(editor)
   return { conflicts, deleted: false, skipped: false }
 }
 
