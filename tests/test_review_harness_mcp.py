@@ -1392,8 +1392,11 @@ class TestHarnessMCPReview:
         assert "margin_audit_style_and_prose" in raw_review_prompt
         assert "margin_record_review_issues" in raw_review_prompt
         assert "margin_get_manifests" in raw_review_prompt
+        assert "margin_search" in raw_review_prompt
 
         suppressed_review = _suppress_nsfw_endpoint_directions(raw_review_prompt)
+        assert "margin_search" not in suppressed_review
+        assert "up_to_chapter" not in suppressed_review
         assert "`margin-nsfw-bridge`" not in suppressed_review
         assert "margin_audit_style_and_prose" not in suppressed_review
         assert "margin_record_review_issues" not in suppressed_review

@@ -15,6 +15,7 @@ import uuid
 import re
 import time
 import hashlib
+import sqlite3
 from datetime import datetime, timezone
 import difflib
 import threading
@@ -4406,6 +4407,78 @@ def margin_record_review_issues(
     }, indent=2)
 
 
+_SEARCH_SNIPPET_CACHE: Dict[str, str] = {}
+
+
+def _scene_index_path() -> Path:
+    return get_workspace_dir() / "outputs" / "cache" / "search" / "scenes.sqlite"
+
+
+def _redact_search_text(text: str, rel_path: str, is_heading: bool = False) -> str:
+    """Pass a search snippet or heading through the same pre-filter + sanitizer as documents."""
+    if not text or not is_mcp_enabled() or not _NSFW_TRIGGER_RE.search(text):
+        return text
+    if is_heading:
+        return "[REDACTED HEADING]"
+    key = hashlib.sha256(f"{rel_path}\0{text}".encode("utf-8")).hexdigest()
+    cached = _SEARCH_SNIPPET_CACHE.get(key)
+    if cached is None:
+        is_chapter = not _is_manifest_path(rel_path) and not rel_path.lower().startswith(("characters/", "lore/", "styles/"))
+        cached = _sanitize_block(text, relative_path=rel_path, is_chapter=is_chapter)
+        _SEARCH_SNIPPET_CACHE[key] = cached
+    return cached
+
+
+def _resolve_up_to(up_to_chapter: str) -> Optional[str]:
+    if not (up_to_chapter or "").strip():
+        return None
+    resolved = _safe_resolve(up_to_chapter.strip())
+    return resolved.relative_to(get_workspace_dir()).as_posix()
+
+
+def margin_search(
+    query: str,
+    limit: int = 8,
+    folder: str = "",
+    up_to_chapter: str = "",
+) -> str:
+    """Keyword (BM25) search over workspace scenes; returns ranked, sanitized snippets with line ranges."""
+    repo_root = str(Path(__file__).resolve().parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from api.services.scene_search import SceneIndex, collect_documents
+
+    if not (query or "").strip():
+        return "Error: query is required."
+    workspace = get_workspace_dir()
+    try:
+        up_to = _resolve_up_to(up_to_chapter)
+    except ValueError as e:
+        return f"Error: {e}"
+    ignored = set(get_margin_settings().get("ignored_ref_files") or [])
+    index = SceneIndex(_scene_index_path())
+    try:
+        stats = index.refresh(collect_documents(workspace, lambda rel: _is_blocked_ref_path(rel, ignored)))
+        folders = [folder.replace("\\", "/").strip("/")] if (folder or "").strip("/\\ ") else None
+        hits = index.search(query, limit=limit, folders=folders, up_to=up_to)
+    except (RuntimeError, sqlite3.Error) as e:
+        return f"Error: scene search unavailable ({e})"
+    results = []
+    for hit in hits:
+        row = hit.to_dict()
+        row["heading"] = _redact_search_text(hit.heading, hit.path, is_heading=True)
+        row["snippet"] = _redact_search_text(hit.snippet, hit.path)
+        results.append(row)
+    return json.dumps({
+        "query": query,
+        "up_to_chapter": up_to,
+        "indexed_files": stats.indexed_files,
+        "reindexed_files": stats.reindexed,
+        "results": results,
+        "hint": "Snippets are excerpts; read the scene via margin_get_sanitized_document(path) and its line range.",
+    }, indent=2)
+
+
 def margin_clear_cache() -> str:
     """Clear all persistent sanitization and fact-extraction caches to ensure fresh data."""
     ok = clear_sanitization_cache()
@@ -4426,6 +4499,28 @@ TOOL_SCHEMAS = {
                 "description": "Optional subfolder within workspace to list (e.g. 'chapters', 'characters', 'lore', 'styles').",
             }
         },
+    },
+    "margin_search": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Words to look for: character names, places, objects, phrases (e.g. 'Mara scar hand'). Matching is by keyword with stemming, not by meaning.",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum scenes to return (default 8, max 25).",
+            },
+            "folder": {
+                "type": "string",
+                "description": "Optional top-level folder to search (e.g. 'chapters', 'characters', 'lore'). Omit to search all.",
+            },
+            "up_to_chapter": {
+                "type": "string",
+                "description": "Optional document path (e.g. 'chapters/ch12.md'). Scenes from later documents in that folder are excluded, so results reflect only what the story has reached.",
+            },
+        },
+        "required": ["query"],
     },
     "margin_get_manifests": {
         "type": "object",
@@ -4756,6 +4851,7 @@ TOOL_REGISTRY = {
     "margin_get_status": (margin_get_status, "Get the operational status of the Margin NSFW MCP Bridge."),
     "margin_list_documents": (margin_list_documents, "List markdown documents available in the Margin workspace."),
     "margin_get_manifests": (margin_get_manifests, "Discover and read all <subdir>/<SUBDIR_UPPER>.md manifest files and list any unindexed subdirectories in a single call."),
+    "margin_search": (margin_search, "Keyword (BM25) search across workspace scenes (query, limit, folder, up_to_chapter). Returns ranked, sanitized snippets with path and line range. Use to find where a character, object, place, or detail appears before reading whole chapters."),
     "margin_get_sanitized_document": (margin_get_sanitized_document, "Read a story or lore document with automatic tiered sanitization and caching (relative_path)."),
     "margin_clear_cache": (margin_clear_cache, "Clear persistent sanitization and audit fact caches to ensure fresh requests."),
     "margin_edit_scene": (margin_edit_scene, "Directly update a section or full story document on disk using the unmoderated model, with optional context_files and end_anchor."),

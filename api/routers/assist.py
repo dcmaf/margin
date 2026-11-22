@@ -931,6 +931,7 @@ def _bridge_directive(request_label: str) -> str:
         "1. MANIFEST DISCOVERY & DOCUMENT INSPECTION:\n"
         "   - Call `margin_get_manifests()` to inspect all workspace `<subdir>/<SUBDIR_UPPER>.md` manifests (`chapters/CHAPTERS.md`, `characters/CHARACTERS.md`, `styles/STYLES.md`, and any user-defined subdirectory manifests) plus any unindexed subdirectories in a single call.\n"
         "   - Call `margin_get_sanitized_document(relative_path)` when inspecting story chapters or documents.\n"
+        "   - Call `margin_search(query, up_to_chapter=<active chapter path>)` to find where a character, object, place, or earlier detail appears across chapters (keyword match: use the words the text would contain). It returns sanitized snippets with paths and line ranges; read the matching chapters before relying on them. Use it to stay consistent with established facts instead of reading every chapter.\n"
         "2. CONTEXT SELECTION & STYLE INFERENCE:\n"
         f"   - From the discovered manifests, select relevant reference files based on the active context and {request_label} (e.g., character sheets, adjacent chapters for continuity, or user-defined folder entries).\n"
         f"   - Never assume hardcoded style filenames. Always inspect `styles/STYLES.md` (via `margin_get_manifests`): if the user explicitly references a style in {request_label}, select that style file; otherwise, infer one or more fitting style files from `styles/STYLES.md` based on the scene context and prompt.\n"
