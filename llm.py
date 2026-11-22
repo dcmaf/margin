@@ -179,22 +179,47 @@ class LLMClient:
         else:
             return self._blocking_generate(url, headers, payload, reasoning_added=reasoning_added)
 
+    def _finalize_usage(self, payload: dict) -> None:
+        """Ensure self.last_usage has non-zero token counts when content/prompts exist."""
+        prompt_chars = sum(len(str(m.get("content") or "")) for m in payload.get("messages", []))
+        completion_chars = len(self.last_thinking_output or "") + len(self.last_raw_content or "")
+        est_prompt = max(1, int(round(prompt_chars / 3.8))) if prompt_chars > 0 else 0
+        est_completion = max(1, int(round(completion_chars / 3.8))) if completion_chars > 0 else 0
+
+        if not isinstance(self.last_usage, dict):
+            self.last_usage = {
+                "prompt_tokens": est_prompt,
+                "completion_tokens": est_completion,
+                "total_tokens": est_prompt + est_completion,
+            }
+        else:
+            p_tok = self.last_usage.get("prompt_tokens") or 0
+            c_tok = self.last_usage.get("completion_tokens") or 0
+            if p_tok == 0 and est_prompt > 0:
+                p_tok = est_prompt
+            if c_tok == 0 and est_completion > 0:
+                c_tok = est_completion
+            t_tok = max(self.last_usage.get("total_tokens") or 0, p_tok + c_tok)
+            self.last_usage = {
+                **self.last_usage,
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": t_tok,
+            }
+
     def _blocking_generate(self, url: str, headers: dict, payload: dict, reasoning_added: bool = False) -> str:
         """Blocking (non-streaming) generation."""
         payload["stream"] = False
         response = self._post(url, headers, payload, reasoning_added, timeout=self.timeout)
         response.raise_for_status()
         data = response.json()
-        self.last_usage = data.get("usage") or {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0
-        }
+        self.last_usage = data.get("usage")
         self.last_model_used = data.get("model", self.model)
         choice = data["choices"][0]
         self.last_finish_reason = choice.get("finish_reason")
         msg_obj = choice["message"]
         self._extract_and_save_thinking(msg_obj)
+        self._finalize_usage(payload)
         content = msg_obj.get("content", "")
         return self._clean_reasoning(content)
 
@@ -205,6 +230,7 @@ class LLMClient:
         reasoning block styles. Supports auto/on/off thinking modes and custom tag pairs.
         """
         full_content = ""
+        self.last_usage = None
         self.last_thinking_output = ""
         self.last_raw_content = ""
         self.last_finish_reason = None
@@ -340,8 +366,9 @@ class LLMClient:
                                                 else:
                                                     thinking_buffer = curr
 
-                                if finish_reason in ("stop", "length", "content_filter"):
-                                    break
+                                # Note: Do not break immediately on finish_reason because OpenAI-compatible
+                                # streaming with stream_options={"include_usage": True} emits a final usage
+                                # chunk after the finish_reason chunk and before data: [DONE].
                         except json.JSONDecodeError:
                             continue
 
@@ -366,6 +393,7 @@ class LLMClient:
                 raise EndpointTimeout(self._inactivity_message(e))
             raise RuntimeError(f"LMStudio API error: {e}")
         finally:
+            self._finalize_usage(payload)
             # Closing the generator early (e.g. a thinking circuit breaker) must also
             # drop the HTTP stream so the endpoint stops generating tokens.
             if response is not None:
@@ -403,17 +431,14 @@ class LLMClient:
         response = self._post(url, headers, payload, reasoning_added, timeout=timeout or self.timeout)
         response.raise_for_status()
         data = response.json()
-        self.last_usage = data.get("usage") or {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0
-        }
+        self.last_usage = data.get("usage")
         
         self.last_model_used = data.get("model", self.model)
         choice = data["choices"][0]
         self.last_finish_reason = choice.get("finish_reason")
         msg_obj = choice["message"]
         self._extract_and_save_thinking(msg_obj)
+        self._finalize_usage(payload)
         content = msg_obj.get("content", "")
         return self._clean_reasoning(content)
 
@@ -440,17 +465,14 @@ class LLMClient:
         response = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
         response.raise_for_status()
         data = response.json()
-        self.last_usage = data.get("usage") or {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0
-        }
+        self.last_usage = data.get("usage")
         
         self.last_model_used = data.get("model", self.model)
         choice = data["choices"][0]
         self.last_finish_reason = choice.get("finish_reason")
         msg_obj = choice["message"]
         self._extract_and_save_thinking(msg_obj)
+        self._finalize_usage(payload)
         content = msg_obj.get("content", "")
         return self._clean_reasoning(content)
 

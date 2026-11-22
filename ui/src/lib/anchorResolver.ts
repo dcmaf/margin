@@ -19,26 +19,47 @@ function normalizeQuotesAndDashes(str: string): string {
     .replace(/[\u2013\u2014\u2015]/g, '-')
 }
 
-export function resolveIssueAnchor(
+/**
+ * Strips Markdown formatting delimiters (italics, bold, code, strikethrough, links)
+ * that may be present in review prompt quotes extracted from raw Markdown on disk,
+ * allowing them to match against ProseMirror text content which renders without raw delimiters.
+ */
+export function stripMarkdownFormatting(str: string): string {
+  if (!str) return ''
+  let res = str
+
+  // 1. Markdown links: [text](url) -> text
+  res = res.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+
+  // 2. Bold italic: ***text*** or ___text___ -> text
+  res = res.replace(/(\*{3}|_{3})(.*?)\1/g, '$2')
+
+  // 3. Bold: **text** or __text__ -> text
+  res = res.replace(/(\*{2}|_{2})(.*?)\1/g, '$2')
+
+  // 4. Italic: *text* or _text_ -> text
+  res = res.replace(/(\*|_)(.*?)\1/g, '$2')
+
+  // 5. Strikethrough: ~~text~~ -> text
+  res = res.replace(/~~(.*?)~~/g, '$1')
+
+  // 6. Inline code: `text` -> text
+  res = res.replace(/`([^`]+)`/g, '$1')
+
+  // 7. Strip leading or trailing unpaired markdown boundary markers (*, _, ~, `)
+  res = res.replace(/^[*_~`]+/, '').replace(/[*_~`]+$/, '')
+
+  return res
+}
+
+function findAnchorMatch(
   editor: Editor,
-  prefix: string,
-  quote: string,
-  suffix: string
+  blocks: ReturnType<typeof extractTextBlocks>,
+  pCanon: string,
+  qCanon: string,
+  sCanon: string
 ): AnchorMatch | null {
-  if (!editor || !editor.state || !editor.state.doc) return null
-
-  const normPrefix = normalizeNewlines(prefix || '')
-  const normQuote = normalizeNewlines(quote || '')
-  const normSuffix = normalizeNewlines(suffix || '')
-
-  if (!normQuote.trim()) return null
-
-  const blocks = extractTextBlocks(editor.state.doc)
-  if (blocks.length === 0) return null
-
-  const qCanon = normalizeQuotesAndDashes(normQuote)
-  const pCanon = normalizeQuotesAndDashes(normPrefix)
-  const sCanon = normalizeQuotesAndDashes(normSuffix)
+  if (!qCanon.trim()) return null
 
   // -------------------------------------------------------------
   // Tier 1: In-Block Exact Compound Match (prefix + quote + suffix)
@@ -162,6 +183,48 @@ export function resolveIssueAnchor(
   if (fullIdx !== -1) {
     const targetOffset = pCanon && sCanon ? fullIdx + pCanon.length : fullIdx
     return mapCharOffsetToDocRange(editor, targetOffset, qCanon.length)
+  }
+
+  return null
+}
+
+export function resolveIssueAnchor(
+  editor: Editor,
+  prefix: string,
+  quote: string,
+  suffix: string
+): AnchorMatch | null {
+  if (!editor || !editor.state || !editor.state.doc) return null
+
+  const normPrefix = normalizeNewlines(prefix || '')
+  const normQuote = normalizeNewlines(quote || '')
+  const normSuffix = normalizeNewlines(suffix || '')
+
+  if (!normQuote.trim()) return null
+
+  const blocks = extractTextBlocks(editor.state.doc)
+  if (blocks.length === 0) return null
+
+  const qCanon = normalizeQuotesAndDashes(normQuote)
+  const pCanon = normalizeQuotesAndDashes(normPrefix)
+  const sCanon = normalizeQuotesAndDashes(normSuffix)
+
+  // 1. First attempt: exact match with verbatim canonical inputs
+  const directMatch = findAnchorMatch(editor, blocks, pCanon, qCanon, sCanon)
+  if (directMatch) return directMatch
+
+  // 2. Second attempt: strip Markdown formatting delimiters (*, _, **, __, ~~, `, links)
+  // Markdown documents render into ProseMirror without raw syntax asterisks/delimiters
+  const qClean = stripMarkdownFormatting(normQuote)
+  const pClean = stripMarkdownFormatting(normPrefix)
+  const sClean = stripMarkdownFormatting(normSuffix)
+
+  if (qClean.trim() && (qClean !== normQuote || pClean !== normPrefix || sClean !== normSuffix)) {
+    const qCleanCanon = normalizeQuotesAndDashes(qClean)
+    const pCleanCanon = normalizeQuotesAndDashes(pClean)
+    const sCleanCanon = normalizeQuotesAndDashes(sClean)
+    const cleanMatch = findAnchorMatch(editor, blocks, pCleanCanon, qCleanCanon, sCleanCanon)
+    if (cleanMatch) return cleanMatch
   }
 
   return null

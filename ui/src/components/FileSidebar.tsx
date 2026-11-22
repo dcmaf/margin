@@ -710,9 +710,17 @@ export function FileSidebar({
     // Portaled menus are position snapshots — dismiss on scroll/resize. Only real ones:
     // code dispatches synthetic resizes (the selection menu re-centres itself when the
     // editor remounts on a file switch, which right-click triggers), and those must not
-    // close a menu that just opened.
+    // close a menu that just opened. Scrolling inside a menu does not dismiss it either.
     const handleViewportChange = (e: Event) => {
       if (!e.isTrusted) return
+      if (
+        e.target &&
+        ((switcherMenuRef.current && (switcherMenuRef.current === e.target || switcherMenuRef.current.contains(e.target as Node))) ||
+          (ctxMenuRef.current && (ctxMenuRef.current === e.target || ctxMenuRef.current.contains(e.target as Node))) ||
+          (createMenuRef.current && (createMenuRef.current === e.target || createMenuRef.current.contains(e.target as Node))))
+      ) {
+        return
+      }
       setShowCreateMenu(false)
       setShowSwitcher(false)
       setCtxMenu(null)

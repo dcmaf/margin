@@ -23,6 +23,7 @@ class ReviewRequest(BaseModel):
     message: str = "Review chapter for continuity, pacing, character voice, and style."
     max_issues: int = Field(default=10, ge=1, le=50)
     session_id: Optional[str] = None
+    harness: Optional[str] = None
 
 
 class ReviewRegenerateRequest(BaseModel):
@@ -40,6 +41,7 @@ class ReviewRegenerateRequest(BaseModel):
     reference_chapters: List[str] = Field(default_factory=list)
     category: str = ""
     session_id: Optional[str] = None
+    harness: Optional[str] = None
 
 
 # Echo detection: 8-word runs copied from the manuscript, measured over the latest thinking window
@@ -384,6 +386,11 @@ def build_review_planner_prompts(
     ]
     if manifests_text:
         user_prompt_lines.append(f"AVAILABLE_CONTEXT:\n{manifests_text}\n")
+    user_prompt_lines.append(
+        "CRITICAL REMINDER: Keep internal thinking ultra-concise (strictly under 150 words, 2–3 short bullet lines). "
+        "Do NOT evaluate every manifest entry one by one or critique the chapter in thinking. "
+        "Conclude thinking immediately and output ONLY the JSON plan.\n"
+    )
     user_prompt = "\n".join(user_prompt_lines)
     return system_prompt, user_prompt
 
@@ -1238,6 +1245,182 @@ def _extract_json_objects(text: str, key: str) -> List[Dict[str, Any]]:
     return results
 
 
+def _extract_individual_issues(text: str) -> List[Dict[str, Any]]:
+    """Fallback scanner to extract complete individual issue dictionaries from truncated or messy JSON."""
+    results = []
+    # Find positions where "exact_quote" occurs
+    matches = list(re.finditer(r'["\']exact_quote["\']\s*:', text))
+    for m in matches:
+        eq_pos = m.start()
+        # Find opening brace before this key
+        open_pos = text.rfind('{', 0, eq_pos)
+        if open_pos == -1:
+            continue
+        # Find closing brace by balancing braces
+        depth = 0
+        in_string = False
+        escape = False
+        close_pos = -1
+        for i in range(open_pos, len(text)):
+            c = text[i]
+            if escape:
+                escape = False
+                continue
+            if c == '\\':
+                escape = True
+                continue
+            if c == '"':
+                in_string = not in_string
+                continue
+            if not in_string:
+                if c == '{':
+                    depth += 1
+                elif c == '}':
+                    depth -= 1
+                    if depth == 0:
+                        close_pos = i
+                        break
+        if close_pos != -1:
+            candidate = text[open_pos : close_pos + 1]
+            try:
+                obj = json.loads(candidate)
+                if isinstance(obj, dict) and "exact_quote" in obj:
+                    results.append(obj)
+            except Exception:
+                pass
+    return results
+
+
+def parse_review_issues(raw_output: str, max_issues: int) -> List[Dict[str, Any]]:
+    """Parse JSON issues array from the review generator output, with robust recovery for truncated or dirty JSON."""
+    if not raw_output or not raw_output.strip():
+        return []
+
+    # 1. Clean out any reasoning tags that might be in the output
+    clean = re.sub(r'<think>[\s\S]*?</think>', '', raw_output, flags=re.IGNORECASE)
+    clean = re.sub(r'<\|?channel\|?>[\s\S]*?<[\|/]?channel[\|>]', '', clean, flags=re.IGNORECASE)
+
+    issues_raw = None
+
+    # 2. First, check for ```json ... ``` or ``` ... ``` code fences from last to first
+    fence_matches = re.findall(r"```(?:json)?\s*([\s\S]*?)\s*```", clean, re.IGNORECASE)
+    for fence in reversed(fence_matches):
+        fence_clean = fence.strip()
+        try:
+            parsed = json.loads(fence_clean)
+            if isinstance(parsed, list):
+                issues_raw = parsed
+                break
+            if isinstance(parsed, dict) and isinstance(parsed.get("issues"), list):
+                issues_raw = parsed["issues"]
+                break
+        except Exception:
+            pass
+
+        s_idx = fence_clean.find("[")
+        e_idx = fence_clean.rfind("]")
+        if s_idx != -1 and e_idx > s_idx:
+            try:
+                parsed = json.loads(fence_clean[s_idx : e_idx + 1])
+                if isinstance(parsed, list):
+                    issues_raw = parsed
+                    break
+            except Exception:
+                pass
+
+    # 3. If no fence matched, search for JSON array [ ... ] iterating backwards over all '['
+    if issues_raw is None:
+        open_brackets = [m.start() for m in re.finditer(r"\[", clean)]
+        for s_idx in reversed(open_brackets):
+            e_idx = clean.rfind("]")
+            if e_idx > s_idx:
+                try:
+                    parsed = json.loads(clean[s_idx : e_idx + 1])
+                    if isinstance(parsed, list):
+                        issues_raw = parsed
+                        break
+                except Exception:
+                    pass
+
+    # 4. Check for { "issues": [...] } iterating backwards over all '{'
+    if issues_raw is None:
+        open_braces = [m.start() for m in re.finditer(r"\{", clean)]
+        for b_idx in reversed(open_braces):
+            e_brace = clean.rfind("}")
+            if e_brace > b_idx:
+                try:
+                    parsed = json.loads(clean[b_idx : e_brace + 1])
+                    if isinstance(parsed, dict) and isinstance(parsed.get("issues"), list):
+                        issues_raw = parsed["issues"]
+                        break
+                except Exception:
+                    pass
+
+    # 5. Robust Fallback: If full JSON parse failed (e.g. truncated JSON or syntax glitch),
+    # extract individual issue objects using regex / balanced braces
+    if not isinstance(issues_raw, list) or len(issues_raw) == 0:
+        extracted = _extract_individual_issues(clean)
+        if extracted:
+            issues_raw = extracted
+
+    if not isinstance(issues_raw, list):
+        return []
+
+    parsed_issues = []
+    for idx, item in enumerate(issues_raw):
+        if not isinstance(item, dict):
+            continue
+        exact_quote = str(item.get("exact_quote") or item.get("target_quote") or "").strip()
+        if not exact_quote:
+            continue
+
+        raw_source_ref = item.get("source_ref")
+        source_ref = None
+        if isinstance(raw_source_ref, str) and raw_source_ref.strip():
+            # Could be "characters/elena.md:24" or "characters/elena.md"
+            parts = raw_source_ref.strip().rsplit(":", 1)
+            if len(parts) == 2 and parts[1].isdigit():
+                source_ref = {"file": parts[0], "line_hint": int(parts[1])}
+            else:
+                source_ref = {"file": raw_source_ref.strip()}
+        elif isinstance(raw_source_ref, dict):
+            f_val = str(raw_source_ref.get("file") or raw_source_ref.get("filePath") or "").strip()
+            if f_val:
+                source_ref = {"file": f_val}
+                if raw_source_ref.get("excerpt"):
+                    source_ref["excerpt"] = str(raw_source_ref["excerpt"]).strip()
+                line_val = raw_source_ref.get("line_hint") or raw_source_ref.get("line")
+                if line_val is not None and str(line_val).isdigit():
+                    source_ref["line_hint"] = int(line_val)
+
+        prefix = str(item.get("prefix") or item.get("prefix_context") or "")
+        suffix = str(item.get("suffix") or item.get("suffix_context") or "")
+
+        issue = {
+            "id": str(item.get("id") or f"issue-{idx + 1}-{uuid.uuid4().hex[:6]}"),
+            "chapter": str(item.get("chapter") or ""),
+            "category": str(item.get("category") or "general").lower(),
+            "diagnosis": str(item.get("diagnosis") or ""),
+            "prefix": prefix,
+            "exact_quote": exact_quote,
+            "suffix": suffix,
+            "suggested_replacement": str(item.get("suggested_replacement") or ""),
+            "status": "pending",
+        }
+        if source_ref:
+            issue["source_ref"] = source_ref
+        # Raw here; the harness review normalizes them (harness_issue_alternatives) once anchored
+        if isinstance(item.get("alternatives"), list):
+            issue["alternatives"] = item["alternatives"]
+
+        parsed_issues.append(issue)
+        if len(parsed_issues) >= max_issues:
+            break
+
+    return parsed_issues
+
+
+
 def parse_compose_output(raw_output: str) -> Dict[str, Dict[str, Any]]:
     """Map finding ref -> {diagnosis, revised_passage | suggested_replacement, alternatives?}."""
     clean = re.sub(r"<think>[\s\S]*?</think>", "", raw_output or "", flags=re.IGNORECASE)
@@ -1457,6 +1640,43 @@ def revision_span(chapter: NumberedChapter, finding: TriageFinding, revised: str
     start, end = lo + change[0], lo + change[1]
     prefix, suffix = derive_prefix_suffix(chapter, start, end)
     return {"prefix": prefix, "exact_quote": chapter.text[start:end], "suffix": suffix, "suggested_replacement": change[2]}
+
+
+MAX_HARNESS_ALTERNATIVES = 4
+# MCP privacy redactions and the bridge's harness-safe placeholders, never real prose
+_HARNESS_PLACEHOLDER_RE = re.compile(
+    r"\[(?:INTIMATE SCENE|MCP_REDACTED|REDACTED|Persisted directly|Unsanitized replacement)", re.IGNORECASE
+)
+
+
+def harness_issue_alternatives(issue: Dict[str, Any]) -> List[Dict[str, str]]:
+    """A harness issue's `alternatives` in the pipeline's span form, ready for the editor.
+
+    Harnesses (and the MCP bridge) write each alternative as another replacement for the
+    issue's own `exact_quote`, or as an object with `suggested_replacement` and optionally its
+    own `exact_quote`/`prefix`/`suffix`. Empty, duplicate and placeholder ones are dropped.
+    """
+    quote = str(issue.get("exact_quote") or "")
+    seen = {str(issue.get("suggested_replacement") or "").strip()}
+    out: List[Dict[str, str]] = []
+    for alt in issue.get("alternatives") or []:
+        if isinstance(alt, str):
+            alt = {"suggested_replacement": alt}
+        if not isinstance(alt, dict):
+            continue
+        replacement = str(alt.get("suggested_replacement") or alt.get("replacement") or "").strip()
+        if not replacement or replacement in seen or _HARNESS_PLACEHOLDER_RE.search(replacement):
+            continue
+        seen.add(replacement)
+        alt_quote = str(alt.get("exact_quote") or "").strip()
+        if alt_quote and alt_quote != quote:
+            span = {"prefix": str(alt.get("prefix") or ""), "exact_quote": alt_quote, "suffix": str(alt.get("suffix") or "")}
+        else:
+            span = {"prefix": str(issue.get("prefix") or ""), "exact_quote": quote, "suffix": str(issue.get("suffix") or "")}
+        out.append({**span, "suggested_replacement": replacement})
+        if len(out) >= MAX_HARNESS_ALTERNATIVES:
+            break
+    return out
 
 
 def build_issue(

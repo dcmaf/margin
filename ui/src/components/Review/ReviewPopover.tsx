@@ -12,11 +12,15 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
+  Search,
+  ExternalLink,
 } from 'lucide-react'
 import { RewriteIcon } from '../Editor/brandIcons'
 import { AssistTelemetryModal, type AssistLogEntry } from '../AssistTelemetryModal'
+import { CitationPreviewModal, parseSourceRef } from './CitationPreviewModal'
 import { useReviewIssueStore, type ReviewIssue, type SuggestionVersion } from '../../stores/reviewIssueStore'
 import { useEditorStore, type FileEntry } from '../../stores/editorStore'
+import { useSettingsStore } from '../../stores/settingsStore'
 import { API_BASE } from '../../lib/api'
 import { toast } from '../../stores/toastStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
@@ -98,6 +102,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
   const lastReviewTelemetryLog = useReviewIssueStore(s => s.lastReviewTelemetryLog)
   const currentFilePath = useEditorStore(s => s.currentFilePath)
   const openedFiles = useEditorStore(s => s.openedFiles)
+  const mode = useEditorStore(s => s.mode)
 
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null)
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number } | null>(null)
@@ -112,6 +117,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
   const [isRefining, setIsRefining] = useState(false)
   const [refineInstruction, setRefineInstruction] = useState('')
   const [isTelemetryModalOpen, setIsTelemetryModalOpen] = useState(false)
+  const [isCitationModalOpen, setIsCitationModalOpen] = useState(false)
 
   const activeIssue = issues.find(i => i.id === selectedIssueId)
   // Regenerate/Refine requests are tracked per issue, so selecting another issue shows its own suggestion
@@ -139,12 +145,15 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
   const refineInputRef = useRef<HTMLTextAreaElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
 
+  if (mode !== 'review') return null
+
   // Reset manual drag offset, refine state, and telemetry modal whenever the active issue changes
   useEffect(() => {
     setDragOffset(null)
     setIsRefining(false)
     setRefineInstruction('')
     setIsTelemetryModalOpen(false)
+    setIsCitationModalOpen(false)
     setCurrentIssueTelemetryLog(activeIssue?.lastTelemetryLog || null)
     setFallbackTelemetryLog(null)
   }, [selectedIssueId])
@@ -505,6 +514,8 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
           reference_chapters: reviewReferenceChapters || [],
           category: activeIssue.category,
           session_id: reviewSessionId || undefined,
+          // The selected harness writes the revision unless the MCP bridge sends it to the endpoint
+          harness: useSettingsStore.getState().settings?.default_harness || undefined,
         }),
       })
 
@@ -566,6 +577,8 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
           reference_chapters: reviewReferenceChapters || [],
           category: activeIssue.category,
           session_id: reviewSessionId || undefined,
+          // The selected harness writes the revision unless the MCP bridge sends it to the endpoint
+          harness: useSettingsStore.getState().settings?.default_harness || undefined,
         }),
       })
 
@@ -722,6 +735,30 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
           )}
         </div>
       </div>
+
+      {/* Source Citation Badge */}
+      {activeIssue.source_ref && (() => {
+        const { filePath, lineHint } = parseSourceRef(activeIssue.source_ref)
+        const label = `${filePath.split('/').pop() || filePath}${lineHint ? `:${lineHint}` : ''}`
+        return (
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] select-none">
+            <button
+              type="button"
+              data-testid="citation-badge-btn"
+              onClick={e => {
+                e.stopPropagation()
+                setIsCitationModalOpen(true)
+              }}
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[5px] bg-[var(--bg-subtle)] border border-[var(--border-subtle)] hover:border-[var(--accent-brown)] text-[var(--text-accent)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title="Inspect cited source passage"
+            >
+              <Search className="w-3 h-3 text-[var(--accent-brown)]" />
+              <span className="font-mono text-[10.5px]">Ref: [{label}]</span>
+              <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+            </button>
+          </div>
+        )
+      })()}
 
       {/* Diff Preview */}
       <div className="flex flex-col gap-2 bg-[var(--bg)] border border-[var(--border-subtle)] rounded-[6px] p-2.5 font-mono text-[11px] leading-relaxed max-h-[220px] overflow-y-auto select-text">
@@ -975,6 +1012,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
               </button>
               <button
                 type="button"
+                data-testid="review-regenerate-button"
                 onMouseDown={e => {
                   e.preventDefault()
                   e.stopPropagation()
@@ -1043,6 +1081,11 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
         isOpen={isTelemetryModalOpen}
         onClose={() => setIsTelemetryModalOpen(false)}
         log={activeTelemetryLog}
+      />
+      <CitationPreviewModal
+        isOpen={isCitationModalOpen}
+        onClose={() => setIsCitationModalOpen(false)}
+        sourceRef={activeIssue?.source_ref || null}
       />
     </>
   )

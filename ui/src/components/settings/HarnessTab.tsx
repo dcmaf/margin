@@ -4,7 +4,7 @@ import type { AppSettings } from '../../stores/settingsStore'
 import { API_BASE } from '../../lib/api'
 import { HarnessIcon } from '../HarnessIcon'
 import { Dropdown } from '../Dropdown'
-import { FilterSection, SectionLabel } from './shared'
+import { FilterSection, SectionLabel, SectionCard, Row, Toggle } from './shared'
 
 function HarnessConfigDialog({
   harness,
@@ -97,6 +97,11 @@ export function HarnessesSettings({ settings, updateSettings, query }: { setting
     updateSettings({ harnesses: { ...(settings.harnesses || {}), [id]: { ...(settings.harnesses?.[id] || {}), ...config } } })
   }
 
+  const activeEndpointId = settings.active_endpoint
+  const activeEndpoint = activeEndpointId ? settings.endpoints?.[activeEndpointId] : null
+  const isEndpointConfigured = Boolean(activeEndpoint && activeEndpoint.url)
+  const isNsfwEndpointEnabled = settings.nsfw_mcp_enabled !== false
+
   return (
     <div className="flex flex-col gap-6">
       <FilterSection query={query} keywords="harness agent terminal executable model context">
@@ -136,6 +141,54 @@ export function HarnessesSettings({ settings, updateSettings, query }: { setting
             </div>
           ))}
           </div>
+        </section>
+      </FilterSection>
+
+      <FilterSection query={query} keywords="harness endpoint nsfw review edit bridge delegation">
+        <section>
+          <SectionLabel description="Use an unmoderated local or private endpoint to process sensitive, intimate, or explicit scenes during harness editing, and to power deep manuscript review functions.">
+            NSFW editing and review functions
+          </SectionLabel>
+          <SectionCard>
+            <Row
+              label="Use endpoint for NSFW editing and review functions"
+              description={
+                isEndpointConfigured
+                  ? "When enabled, delegates intimate rewrites to the active endpoint and provides review functions via the MCP bridge."
+                  : "Disabled — no endpoint configured. Set up an active endpoint in Settings > Endpoints first."
+              }
+              control={
+                <Toggle
+                  checked={isEndpointConfigured && isNsfwEndpointEnabled}
+                  disabled={!isEndpointConfigured}
+                  onChange={(checked) => updateSettings({ nsfw_mcp_enabled: checked })}
+                  label="Use endpoint for NSFW editing and review functions"
+                />
+              }
+            />
+            {isEndpointConfigured && activeEndpoint && (
+              <div className="px-4 py-3 bg-[var(--bg-elevated)]/20 flex flex-col gap-2 text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[12px] font-medium text-[var(--text-heading)] flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  Active Endpoint: <span className="font-mono text-[var(--text)]">{activeEndpointId}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 font-mono text-[11px]">
+                  <div>
+                    <span className="text-[var(--text-muted)] block font-sans text-[10px] uppercase tracking-wider">URL</span>
+                    <span className="truncate block" title={activeEndpoint.url}>{activeEndpoint.url}</span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-muted)] block font-sans text-[10px] uppercase tracking-wider">Model</span>
+                    <span className="truncate block" title={activeEndpoint.model || 'Default'}>{activeEndpoint.model || 'Default'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-muted)] block font-sans text-[10px] uppercase tracking-wider">Context Window</span>
+                    <span className="truncate block">{activeEndpoint.context_window ? `${activeEndpoint.context_window.toLocaleString()} tokens` : 'Default'}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </SectionCard>
         </section>
       </FilterSection>
       {configDialog && (

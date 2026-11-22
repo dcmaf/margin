@@ -12,6 +12,7 @@ describe('ReviewExtension', () => {
   beforeEach(() => {
     useEditorStore.setState({
       currentFilePath: 'chapters/01-arrival.md',
+      mode: 'review',
     })
 
     const initialIssue: ReviewIssue = {
@@ -178,6 +179,30 @@ describe('ReviewExtension', () => {
     // Reanchoring should keep it pending
     useReviewIssueStore.getState().reanchorActiveIssues(editor, 'chapters/01-arrival.md')
     expect(useReviewIssueStore.getState().issues[0].status).toBe('pending')
+  })
+
+  it('clears decorations when switched to edit or chat mode and restores them in review mode', () => {
+    // In review mode, decorations exist
+    let pluginState = reviewPluginKey.getState(editor.state)
+    expect(pluginState?.decorations.find().length).toBe(1)
+
+    // Switch to edit mode and sync decorations
+    useEditorStore.setState({ mode: 'edit' })
+    editor.commands.syncReviewDecorations()
+    pluginState = reviewPluginKey.getState(editor.state)
+    expect(pluginState?.decorations.find().length).toBe(0)
+
+    // Switch to chat mode and sync decorations
+    useEditorStore.setState({ mode: 'chat' })
+    editor.commands.syncReviewDecorations()
+    pluginState = reviewPluginKey.getState(editor.state)
+    expect(pluginState?.decorations.find().length).toBe(0)
+
+    // Return to review mode and sync decorations
+    useEditorStore.setState({ mode: 'review' })
+    editor.commands.syncReviewDecorations()
+    pluginState = reviewPluginKey.getState(editor.state)
+    expect(pluginState?.decorations.find().length).toBe(1)
   })
 })
 

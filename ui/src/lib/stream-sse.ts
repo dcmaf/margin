@@ -29,7 +29,23 @@ export async function streamSSE(
 
   while (true) {
     const { done, value } = await reader.read()
-    if (done) break
+    if (done) {
+      buffer += decoder.decode()
+      if (buffer.trim()) {
+        const remainingLines = buffer.split('\n')
+        for (const line of remainingLines) {
+          const clean = line.trim()
+          if (!clean.startsWith('data: ')) continue
+          try {
+            const data = JSON.parse(clean.slice(6))
+            onEvent(data.status, data)
+          } catch (e) {
+            console.error('Error parsing stream chunk:', e)
+          }
+        }
+      }
+      break
+    }
     buffer += decoder.decode(value, { stream: true })
     const lines = buffer.split('\n')
     buffer = lines.pop() || ''

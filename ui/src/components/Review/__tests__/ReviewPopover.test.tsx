@@ -46,6 +46,7 @@ describe('ReviewPopover Refine button and input bar', () => {
 
     useEditorStore.setState({
       currentFilePath: 'chapters/chapter-1.md',
+      mode: 'review',
       openedFiles: [
         {
           name: 'chapter-1.md',
@@ -298,14 +299,23 @@ describe('ReviewPopover Refine button and input bar', () => {
       total_tokens: 162,
     }
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        suggested_replacement: 'weary and visibly shaken',
-        log_id: 'simple_test_refine_123',
-        log: mockTelemetryLog,
-      }),
-    } as Response)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
+      const urlStr = String(url)
+      if (urlStr.includes('/api/assist/review/refine')) {
+        return {
+          ok: true,
+          json: async () => ({
+            suggested_replacement: 'weary and visibly shaken',
+            log_id: 'simple_test_refine_123',
+            log: mockTelemetryLog,
+          }),
+        } as Response
+      }
+      return {
+        ok: true,
+        json: async () => [],
+      } as Response
+    })
 
     await act(async () => {
       root.render(<ReviewPopover editor={mockEditor} />)
@@ -362,14 +372,23 @@ describe('ReviewPopover Refine button and input bar', () => {
       total_tokens: 155,
     }
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        suggested_replacement: 'Miller stepped quietly through the doorway.',
-        log_id: 'simple_test_regen_456',
-        log: mockTelemetryLog,
-      }),
-    } as Response)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
+      const urlStr = String(url)
+      if (urlStr.includes('/api/assist/review/regenerate')) {
+        return {
+          ok: true,
+          json: async () => ({
+            suggested_replacement: 'Miller stepped quietly through the doorway.',
+            log_id: 'simple_test_regen_456',
+            log: mockTelemetryLog,
+          }),
+        } as Response
+      }
+      return {
+        ok: true,
+        json: async () => [],
+      } as Response
+    })
 
     await act(async () => {
       root.render(<ReviewPopover editor={mockEditor} />)
@@ -379,25 +398,36 @@ describe('ReviewPopover Refine button and input bar', () => {
     expect(telemetryBtn.disabled).toBe(true)
 
     // Find regenerate button
-    const buttons = Array.from(document.body.querySelectorAll('button'))
-    const regenBtn = buttons.find(b => b.textContent?.includes('Regenerate'))
-    expect(regenBtn).not.toBeUndefined()
+    const regenBtn = document.body.querySelector('[data-testid="review-regenerate-button"]') as HTMLButtonElement
+    expect(regenBtn).not.toBeNull()
 
     await act(async () => {
-      regenBtn!.click()
+      regenBtn.click()
     })
 
     // Telemetry button should now be enabled
-    expect(telemetryBtn.disabled).toBe(false)
+    const updatedTelemetryBtn = document.body.querySelector('[data-testid="review-telemetry-button"]') as HTMLButtonElement
+    expect(updatedTelemetryBtn.disabled).toBe(false)
 
     // Click telemetry button
     await act(async () => {
-      telemetryBtn.click()
+      updatedTelemetryBtn.click()
     })
 
     expect(document.body.textContent).toContain('Telemetry & Context')
     expect(document.body.textContent).toContain('Miller stepped quietly through the doorway.')
     expect(document.body.textContent).toContain('Regenerate alternative suggestion')
+  })
+
+  it('renders nothing when mode is not review', async () => {
+    useEditorStore.setState({ mode: 'edit' })
+
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+
+    expect(document.body.querySelector('[data-testid="review-refine-button"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="review-popover"]')).toBeNull()
   })
 
   it('clicking Accept button applies suggestion and isolates mousedown events', async () => {

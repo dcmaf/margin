@@ -805,6 +805,7 @@ class FileStorageService:
             "active_endpoint": None,
             "default_harness": "none",
             "harnesses": {},
+            "nsfw_mcp_enabled": True,
             "theme": "light",
             "theme_family": "sand",
             "text_style": "system",

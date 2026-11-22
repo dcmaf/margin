@@ -84,6 +84,21 @@ describe('reviewStore', () => {
     expect(useReviewIssueStore.getState().issues[0].suggested_replacement).toBe('A Brand New Replacement')
   })
 
+  it('updates suggested replacement and issue telemetry without overwriting lastReviewTelemetryLog', () => {
+    const issue = createDummyIssue('issue-1')
+    const originalReviewLog = { id: 'orig-rev-log', mode: 'review_harness', output: 'Original review' }
+    const regenLog = { id: 'regen-log', mode: 'review_regenerate', output: 'Regenerated replacement' }
+
+    useReviewIssueStore.getState().setIssues([issue])
+    useReviewIssueStore.getState().setLastReviewTelemetryLog(originalReviewLog)
+
+    useReviewIssueStore.getState().updateIssueReplacement('issue-1', 'A Brand New Replacement', regenLog)
+
+    expect(useReviewIssueStore.getState().issues[0].suggested_replacement).toBe('A Brand New Replacement')
+    expect(useReviewIssueStore.getState().issues[0].lastTelemetryLog).toEqual(regenLog)
+    expect(useReviewIssueStore.getState().lastReviewTelemetryLog).toEqual(originalReviewLog)
+  })
+
   it('persists and restores state from localStorage', () => {
     useReviewIssueStore.getState().setActiveWorkspaceKey('my-workspace')
     useReviewIssueStore.getState().setPromptInput('Focus on style guidelines')
