@@ -59,6 +59,7 @@ def test_bridge_attached_with_directive_when_endpoint_configured(workspace, mode
     assert seen["config_existed"]
     assert any(a.startswith("--allowedTools=") and "mcp__margin-nsfw-bridge" in a for a in seen["argv"])
     assert seen["prompt"].startswith("--- MARGIN NSFW & MCP BRIDGE DIRECTIVE ---")
+    assert "margin_search(" in seen["prompt"]
 
 
 @pytest.mark.parametrize("mode", ["chat", "edit"])
