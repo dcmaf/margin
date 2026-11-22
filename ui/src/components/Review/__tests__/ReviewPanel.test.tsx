@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ReviewPanel } from '../ReviewPanel'
+import { ReviewPanel, getReviewLogSummaryText } from '../ReviewPanel'
 import { useReviewIssueStore, type ReviewIssue } from '../../../stores/reviewIssueStore'
 import { useEditorStore } from '../../../stores/editorStore'
 import { saveCurrentFile } from '../../../lib/saveFile'
@@ -262,7 +262,7 @@ describe('ReviewPanel sorting', () => {
     const failedLog = {
       id: 'log-failed-123',
       timestamp: '2026-10-13T18:00:00Z',
-      mode: 'review',
+      mode: 'review' as const,
       system_prompt: 'System prompt',
       user_prompt: 'User prompt',
       output: 'Failure: Request timed out after 300s',
@@ -287,6 +287,168 @@ describe('ReviewPanel sorting', () => {
     })
 
     expect(onOpenTelemetryMock).toHaveBeenCalledWith(failedLog)
+  })
+
+  it('renders telemetry button when review log is present and not working', async () => {
+    const mockLog = {
+      id: 'rev-log-1',
+      timestamp: '2026-10-12T10:00:00Z',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: '',
+      total_tokens: 1500,
+    }
+
+    await act(async () => {
+      root.render(
+        <ReviewPanel
+          latestReviewLog={mockLog}
+          onOpenTelemetry={vi.fn()}
+          isWorking={false}
+        />
+      )
+    })
+
+    const telemetryBtn = container.querySelector('[data-testid="open-telemetry-button"]')
+    expect(telemetryBtn).not.toBeNull()
+    expect(telemetryBtn?.textContent).toContain('Telemetry')
+    expect(telemetryBtn?.textContent).toContain('1,500 toks')
+  })
+
+  it('removes telemetry button at start of a new review when logs and identifiers are cleared', async () => {
+    const mockLog = {
+      id: 'rev-log-1',
+      timestamp: '2026-10-12T10:00:00Z',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: '',
+      total_tokens: 1500,
+    }
+
+    // 1. Initial review finished with telemetry button visible
+    await act(async () => {
+      root.render(
+        <ReviewPanel
+          latestReviewLog={mockLog}
+          onOpenTelemetry={vi.fn()}
+          isWorking={false}
+        />
+      )
+    })
+    expect(container.querySelector('[data-testid="open-telemetry-button"]')).not.toBeNull()
+
+    // 2. Start of new review: previous review logs are reset to null and review starts
+    await act(async () => {
+      useReviewIssueStore.getState().clearAllIssues()
+      root.render(
+        <ReviewPanel
+          latestReviewLog={null}
+          onOpenTelemetry={vi.fn()}
+          isWorking={true}
+        />
+      )
+    })
+
+    // Telemetry button must be removed!
+    expect(container.querySelector('[data-testid="open-telemetry-button"]')).toBeNull()
+
+    // 3. Even after working transition, if no review log exists yet, button remains absent
+    await act(async () => {
+      root.render(
+        <ReviewPanel
+          latestReviewLog={null}
+          onOpenTelemetry={vi.fn()}
+          isWorking={false}
+        />
+      )
+    })
+    expect(container.querySelector('[data-testid="open-telemetry-button"]')).toBeNull()
+  })
+
+  it('suppresses JSON output from getReviewLogSummaryText while preserving commentary and thinking', () => {
+    // 1. Raw JSON output is completely suppressed
+    const rawJsonLog = {
+      id: 'log-1',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: '{\n  "issues": [\n    {"id": "issue-1"}\n  ]\n}',
+      timestamp: '2026-10-18T00:00:00Z',
+    }
+    expect(getReviewLogSummaryText(rawJsonLog)).toBe('')
+
+    // 2. Code-fenced JSON output is suppressed
+    const fencedJsonLog = {
+      id: 'log-2',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: '```json\n{\n  "issues": []\n}\n```',
+      timestamp: '2026-10-18T00:00:00Z',
+    }
+    expect(getReviewLogSummaryText(fencedJsonLog)).toBe('')
+
+    // 3. Preceding narrative commentary before JSON is preserved
+    const commentaryWithJsonLog = {
+      id: 'log-3',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: 'The timeline in chapter 1 matches well.\n\n```json\n{\n  "issues": []\n}\n```',
+      timestamp: '2026-10-18T00:00:00Z',
+    }
+    expect(getReviewLogSummaryText(commentaryWithJsonLog)).toBe('The timeline in chapter 1 matches well.')
+
+    // 4. Preceding commentary before unfenced JSON is preserved
+    const unfencedCommentaryLog = {
+      id: 'log-4',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: 'Character voice is consistent throughout.\n{\n  "issues": []\n}',
+      timestamp: '2026-10-18T00:00:00Z',
+    }
+    expect(getReviewLogSummaryText(unfencedCommentaryLog)).toBe('Character voice is consistent throughout.')
+
+    // 5. Thinking output is preferred and preserved
+    const thinkingLog = {
+      id: 'log-5',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      thinking_output: 'Auditing dialogue against character profile...',
+      output: '{\n  "issues": []\n}',
+      timestamp: '2026-10-18T00:00:00Z',
+    }
+    expect(getReviewLogSummaryText(thinkingLog)).toBe('Auditing dialogue against character profile...')
+  })
+
+  it('does not render ThinkingDropdown with raw JSON when latestReviewLog has JSON output', async () => {
+    const rawJsonLog = {
+      id: 'log-json',
+      mode: 'review' as const,
+      system_prompt: '',
+      user_prompt: '',
+      output: '{\n  "issues": [\n    {"id": "issue-1"}\n  ]\n}',
+      timestamp: '2026-10-18T00:00:00Z',
+      success: true,
+    }
+
+    await act(async () => {
+      root.render(
+        <ReviewPanel
+          latestReviewLog={rawJsonLog}
+          onOpenTelemetry={vi.fn()}
+          isWorking={false}
+        />
+      )
+    })
+
+    // Neither the JSON text nor a ThinkingDropdown containing JSON should be in the DOM
+    expect(container.textContent).not.toContain('"issues"')
+    expect(container.querySelector('[data-testid="thinking-dropdown"]')).toBeNull()
   })
 })
 

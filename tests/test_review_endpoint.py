@@ -490,6 +490,54 @@ class TestReviewModeBackend(unittest.TestCase):
                     planner_data = json.loads(call_kwargs["planner_output"])
                     self.assertIn("characters/elena.md", planner_data.get("context_needed", []))
 
+    @patch("api.routers.review.resolve_simple_assist_client")
+    @patch("api.routers.review._log_simple_assist")
+    def test_post_review_sse_timeout_error_handling(self, mock_log_assist, mock_resolve_client):
+        import requests
+        mock_llm = MagicMock()
+        mock_llm.model = "venice/dolphin-2.9.2-qwen2-72b"
+        mock_llm.last_model_used = "venice/dolphin-2.9.2-qwen2-72b"
+
+        def mock_generate(system_prompt, user_prompt, temperature=0.1, **kwargs):
+            if "USER_INSTRUCTION" in user_prompt:
+                return json.dumps({
+                    "chapters_needed": ["chapters/01-arrival.md"],
+                    "context_needed": [],
+                    "reasoning": "Check arrival.",
+                })
+            else:
+                raise requests.exceptions.ReadTimeout("HTTPSConnectionPool(host='api.venice.ai', port=443): Read timed out. (read timeout=300)")
+
+        mock_llm.generate_to_completion.side_effect = mock_generate
+        mock_resolve_client.return_value = mock_llm
+        mock_log_assist.return_value = {"id": "err-log-999"}
+
+        with patch.object(self.storage, "get_settings", return_value=self.mock_settings):
+            with patch("api.routers.review.storage", self.storage):
+                with patch("api.services.review_service.storage", self.storage):
+                    res = self.client.post(
+                        "/api/assist/review",
+                        json={
+                            "active_file": "chapters/01-arrival.md",
+                            "message": "Audit continuity",
+                            "max_issues": 5,
+                            "session_id": "session-timeout-456",
+                        },
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    self.assertIn("text/event-stream", res.headers.get("content-type", ""))
+
+                    body_text = res.text
+                    self.assertIn('"status": "error"', body_text)
+                    self.assertIn("exceeded 300s", body_text)
+                    self.assertIn("err-log-999", body_text)
+
+                    mock_log_assist.assert_called_once()
+                    call_kwargs = mock_log_assist.call_args[1]
+                    self.assertEqual(call_kwargs["mode"], "review")
+                    self.assertEqual(call_kwargs["success"], False)
+                    self.assertEqual(call_kwargs["session_id"], "session-timeout-456")
+
     def test_resolve_file_with_path_variations(self):
         from api.services.review_service import resolve_file_with_path, load_workspace_manifests
 
@@ -651,6 +699,66 @@ class TestReviewModeBackend(unittest.TestCase):
         self.assertEqual(res.status_code, 500)
         self.assertIn("same suggestion again", res.json()["detail"])
 
+    def _post_harness_revision(self, bridge_on, frames, returncode=0):
+        """Regenerate in harness mode; returns (response, argv the harness ran with or None, endpoint client mock)."""
+        (self.workspace_path / "chapters" / "03-door.md").write_text(
+            "Quietly, the door opened into the hallway.", encoding="utf-8"
+        )
+        ran = {}
+
+        async def fake_run_harness(argv, cwd, stop_event, queue, extra_env=None):
+            ran["argv"] = argv
+            for frame in frames:
+                await queue.put(("chunk", json.dumps(frame) + "\n"))
+            await queue.put(("done", returncode))
+
+        endpoint_llm = MagicMock()
+        endpoint_llm.generate_to_completion.return_value = json.dumps(
+            {"revised_passage": "Quietly, Miller shoved the door open into the hallway."}
+        )
+        with patch("api.routers.review.run_harness", side_effect=fake_run_harness), \
+                patch("api.services.harness_env.which_harness", return_value="/bin/claude"), \
+                patch("api.routers.review.is_endpoint_configured", return_value=bridge_on), \
+                patch("api.routers.review.resolve_simple_assist_client", return_value=endpoint_llm) as resolve:
+            res = self._post_revision("regenerate", {
+                "active_file": "chapters/03-door.md", "quote": "the door opened", "diagnosis": "Passive voice",
+                "prefix": "Quietly, ", "suffix": " into", "previous_replacement": "the door was opened",
+                "harness": "claude-code",
+            })
+        return res, ran.get("argv"), resolve
+
+    def test_harness_revision_uses_the_harness_model_when_the_bridge_is_off(self):
+        frames = [
+            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "A: eased. Pick: A"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": json.dumps(
+                {"revised_passage": "Quietly, Miller eased the door open into the hallway."})}]}},
+            {"type": "result", "usage": {"input_tokens": 900, "output_tokens": 40}},
+        ]
+        res, argv, resolve = self._post_harness_revision(False, frames)
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["suggested_replacement"], "Miller eased the door open")
+        resolve.assert_not_called()
+        # one plain turn: the regenerate prompt, no MCP bridge
+        self.assertIn("FINDING:", argv.stdin_data.decode("utf-8"))  # the prompt goes on stdin
+        self.assertNotIn("--mcp-config", argv)
+        log = res.json()["log"]
+        self.assertTrue(log["model_used"].startswith("claude-code:"))
+        self.assertIn("Regenerate (Claude Code)", log["user_prompt"])
+        self.assertIn("Pick: A", log["thinking_output"])
+
+    def test_harness_revision_uses_the_endpoint_when_the_bridge_is_on(self):
+        res, argv, resolve = self._post_harness_revision(True, [])
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["suggested_replacement"], "Miller shoved the door open")
+        self.assertIsNone(argv)
+        resolve.assert_called_once()
+
+    def test_harness_revision_reports_a_failed_cli(self):
+        frames = [{"type": "result", "is_error": True, "result": "Not logged in"}]
+        res, _, _ = self._post_harness_revision(False, frames, returncode=1)
+        self.assertEqual(res.status_code, 500)
+        self.assertIn("Claude Code exited with code 1", res.json()["detail"])
+
     def test_refine_target_uses_editor_text_when_the_saved_sentence_differs(self):
         saved = "Intro line here. She *said* nine sharp. The end."
         # Markdown markers and spacing differences still count as the same sentence
@@ -721,7 +829,7 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertIn("plan_resolved", body_text)
                     self.assertIn("generating", body_text)
                     self.assertIn('"status": "error"', body_text)
-                    self.assertIn("timed out after 300 seconds", body_text)
+                    self.assertIn("timed out after 300", body_text)
                     self.assertIn("simple_failure_123", body_text)
 
                     # Verify failure telemetry was captured
@@ -730,7 +838,7 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertEqual(call_kwargs["mode"], "review")
                     self.assertFalse(call_kwargs["success"])
                     self.assertEqual(call_kwargs["session_id"], "sess-timeout-test")
-                    self.assertIn("timed out after 300 seconds", call_kwargs["response"])
+                    self.assertIn("timed out after 300", call_kwargs["response"])
                     self.assertIn("USER_INSTRUCTION:\nAudit continuity", call_kwargs["planner_user_prompt"])
                     self.assertIsNotNone(call_kwargs["planner_system_prompt"])
                     self.assertIn("characters/elena.md", call_kwargs["planner_output"])
@@ -1401,6 +1509,106 @@ class TestReviewModeBackend(unittest.TestCase):
         self.assertIn("F1 brief: keep the time exact.", kwargs["thinking_output"])
         self.assertIn("### Compose batch 1/1", kwargs["user_prompt"])
         self.assertNotIn("stop-me", _active_stop_events)
+
+    @patch("llm.requests.post")
+    def test_llm_stream_captures_post_finish_usage_and_fallback(self, mock_post):
+        import llm
+
+        # Case 1: Provider emits finish_reason="stop" in one SSE chunk and usage in the next chunk before [DONE]
+        sse_lines_with_usage = [
+            b'data: {"model":"aion-3.5","choices":[{"delta":{"reasoning_content":"Quick note. "},"finish_reason":null}]}',
+            b'data: {"model":"aion-3.5","choices":[{"delta":{"content":"{\\"issues\\":[]}"},"finish_reason":"stop"}]}',
+            b'data: {"model":"aion-3.5","choices":[],"usage":{"prompt_tokens":420,"completion_tokens":85,"total_tokens":505}}',
+            b'data: [DONE]',
+        ]
+        mock_resp_1 = MagicMock()
+        mock_resp_1.iter_lines.return_value = iter(sse_lines_with_usage)
+        mock_post.return_value = mock_resp_1
+
+        client = llm.LLMClient(base_url="http://localhost:1234", model="aion-3.5")
+        chunks = list(client.generate(system_prompt="Sys", user_prompt="User", stream=True))
+        self.assertTrue(any(k == "thinking" for k, _ in chunks))
+        self.assertTrue(any(k == "chunk" for k, _ in chunks))
+        self.assertEqual(client.last_usage["prompt_tokens"], 420)
+        self.assertEqual(client.last_usage["completion_tokens"], 85)
+        self.assertEqual(client.last_usage["total_tokens"], 505)
+
+        # Case 2: Provider omits usage chunk entirely -> fallback estimation populates non-zero tokens
+        sse_lines_no_usage = [
+            b'data: {"model":"aion-3.5","choices":[{"delta":{"reasoning_content":"Thinking text here."},"finish_reason":null}]}',
+            b'data: {"model":"aion-3.5","choices":[{"delta":{"content":"{\\"issues\\":[]}"},"finish_reason":"length"}]}',
+            b'data: [DONE]',
+        ]
+        mock_resp_2 = MagicMock()
+        mock_resp_2.iter_lines.return_value = iter(sse_lines_no_usage)
+        mock_post.return_value = mock_resp_2
+
+        chunks2 = list(client.generate(system_prompt="System prompt text", user_prompt="User prompt text", stream=True))
+        self.assertGreaterEqual(len(chunks2), 2)
+        self.assertGreater(client.last_usage["prompt_tokens"], 0)
+        self.assertGreater(client.last_usage["completion_tokens"], 0)
+        self.assertEqual(
+            client.last_usage["total_tokens"],
+            client.last_usage["prompt_tokens"] + client.last_usage["completion_tokens"],
+        )
+
+    @patch("api.routers.review.resolve_simple_assist_client")
+    def test_post_review_stop_endpoint_signals_cancellation(self, mock_resolve_client):
+        from api.routers.assist import _active_stop_events
+
+        mock_llm = MagicMock()
+        mock_llm.model = "qwen2.5-7b"
+        mock_llm.last_model_used = "qwen2.5-7b"
+
+        session_id = "test-stop-session-789"
+        stop_signaled_chunks = []
+
+        def fake_generate_with_stop(system_prompt, user_prompt, stream=True, temperature=0.1, stop_event=None, **kwargs):
+            if "USER_INSTRUCTION" in user_prompt:
+                yield ("chunk", json.dumps({"chapters_needed": ["01-arrival.md"], "context_needed": []}))
+            else:
+                # Stage 2: simulate an ongoing stream that terminates when stop_event is set
+                for i in range(50):
+                    if i == 2:
+                        # Call stop endpoint via client while session is active
+                        stop_res = self.client.post(f"/api/assist/review/stop/{session_id}")
+                        self.assertEqual(stop_res.status_code, 200)
+                        self.assertEqual(stop_res.json().get("status"), "ok")
+                        if stop_event and stop_event.is_set():
+                            stop_signaled_chunks.append("stopped")
+                    yield ("thinking", f"Thinking iteration {i}. ")
+
+        mock_llm.generate.side_effect = fake_generate_with_stop
+        mock_resolve_client.return_value = mock_llm
+
+        with patch.object(self.storage, "get_settings", return_value=self.mock_settings):
+            with patch("api.routers.review.storage", self.storage):
+                with patch("api.services.review_service.storage", self.storage):
+                    res = self.client.post(
+                        "/api/assist/review",
+                        json={
+                            "active_file": "chapters/01-arrival.md",
+                            "message": "Full critique",
+                            "session_id": session_id,
+                        },
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    body_text = res.text
+                    # Planning and generating were emitted
+                    self.assertIn('"status": "planning"', body_text)
+                    self.assertIn('"status": "generating"', body_text)
+                    # Chunks up to iteration 1 were emitted, but stream aborted immediately when stop was signaled
+                    self.assertIn("Thinking iteration 1.", body_text)
+                    self.assertNotIn("Thinking iteration 2.", body_text)
+                    self.assertNotIn("Thinking iteration 49.", body_text)
+                    # No complete or error event was emitted because cancellation was graceful
+                    self.assertNotIn('"status": "issues"', body_text)
+                    self.assertNotIn('"status": "complete"', body_text)
+                    self.assertNotIn('"status": "error"', body_text)
+                    # Verify stop was detected
+                    self.assertIn("stopped", stop_signaled_chunks)
+                    # Verify session was cleaned up from _active_stop_events
+                    self.assertNotIn(session_id, _active_stop_events)
 
 
 class TestReviewContextScaling(unittest.TestCase):

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from 'tiptap-markdown'
-import { resolveIssueAnchor } from '../anchorResolver'
+import { resolveIssueAnchor, stripMarkdownFormatting } from '../anchorResolver'
 
 describe('anchorResolver (4-Tier Matching Engine)', () => {
   let editor: Editor
@@ -130,5 +130,70 @@ Miller did not answer immediately. The clock in the hall struck nine times. It h
       expect(matchedText).not.toContain('hesitation')
       expect(matchedText).not.toContain(prefix)
     }
+  })
+
+  it('Resolves italic quote surrounded by asterisks in markdown (*quote*) against ProseMirror document text', () => {
+    const mdEditor = new Editor({
+      extensions: [StarterKit, Markdown.configure({ html: false })],
+      content: 'He looked at her and said, *I will never forget this.* Then he walked away.',
+    })
+
+    // In the review response, the quote has asterisks from markdown italics: *I will never forget this.*
+    const match = resolveIssueAnchor(mdEditor, 'said, ', '*I will never forget this.*', ' Then')
+    expect(match).not.toBeNull()
+    if (match) {
+      const text = mdEditor.state.doc.textBetween(match.from, match.to)
+      expect(text).toBe('I will never forget this.')
+    }
+    mdEditor.destroy()
+  })
+
+  it('Resolves italic quote when asterisks leak into prefix and suffix boundaries', () => {
+    const mdEditor = new Editor({
+      extensions: [StarterKit, Markdown.configure({ html: false })],
+      content: 'She whispered, *keep this secret*, before leaving.',
+    })
+
+    // Boundary asterisks split across prefix / suffix
+    const match = resolveIssueAnchor(mdEditor, 'whispered, *', 'keep this secret*', ' before')
+    expect(match).not.toBeNull()
+    if (match) {
+      const text = mdEditor.state.doc.textBetween(match.from, match.to)
+      expect(text).toBe('keep this secret')
+    }
+    mdEditor.destroy()
+  })
+
+  it('Resolves bold and code markdown quotes against document text', () => {
+    const mdEditor = new Editor({
+      extensions: [StarterKit, Markdown.configure({ html: false })],
+      content: 'Take note of **bold action** and `console.log` in the file.',
+    })
+
+    const boldMatch = resolveIssueAnchor(mdEditor, 'note of ', '**bold action**', ' and')
+    expect(boldMatch).not.toBeNull()
+    if (boldMatch) {
+      expect(mdEditor.state.doc.textBetween(boldMatch.from, boldMatch.to)).toBe('bold action')
+    }
+
+    const codeMatch = resolveIssueAnchor(mdEditor, 'and ', '`console.log`', ' in')
+    expect(codeMatch).not.toBeNull()
+    if (codeMatch) {
+      expect(mdEditor.state.doc.textBetween(codeMatch.from, codeMatch.to)).toBe('console.log')
+    }
+    mdEditor.destroy()
+  })
+
+  it('stripMarkdownFormatting strips various markdown formatting delimiters cleanly', () => {
+    expect(stripMarkdownFormatting('*italic text*')).toBe('italic text')
+    expect(stripMarkdownFormatting('_italic text_')).toBe('italic text')
+    expect(stripMarkdownFormatting('**bold text**')).toBe('bold text')
+    expect(stripMarkdownFormatting('__bold text__')).toBe('bold text')
+    expect(stripMarkdownFormatting('***bold italic***')).toBe('bold italic')
+    expect(stripMarkdownFormatting('~~strike~~')).toBe('strike')
+    expect(stripMarkdownFormatting('`inline code`')).toBe('inline code')
+    expect(stripMarkdownFormatting('[chapter 1](chapter-1.md)')).toBe('chapter 1')
+    expect(stripMarkdownFormatting('*unclosed leading')).toBe('unclosed leading')
+    expect(stripMarkdownFormatting('unclosed trailing*')).toBe('unclosed trailing')
   })
 })

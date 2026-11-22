@@ -22,8 +22,8 @@ TASK:
 4. Provide a brief `reasoning` explaining why the selected chapters and reference files are needed.
 
 REASONING & THINKING BUDGET:
-- Keep internal deliberation/thinking concise and focused (STRICTLY under 300 words).
-- Quickly determine required files based on the criteria above and immediately output the JSON plan.
+- Keep internal deliberation/thinking ultra-concise (STRICTLY under 150 words, 2–3 short bullet lines total).
+- Do NOT evaluate every manifest entry one by one or critique the chapter in thinking. Quickly note only the required filenames and immediately output the JSON plan.
 
 OUTPUT SCHEMA:
 

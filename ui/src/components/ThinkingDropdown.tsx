@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Copy, Check, Maximize2, Minimize2, ArrowDown, Clock } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { Copy, Check, Maximize2, Minimize2, ArrowDown, Clock, ExternalLink, X, ChevronRight, ChevronDown } from 'lucide-react'
 
 export interface ThinkingDropdownProps {
   text: string
+  title?: string
   defaultOpen?: boolean
   isOpen?: boolean
   onOpenChange?: (open: boolean) => void
@@ -92,6 +94,7 @@ function parseThinkingBlocks(rawText: string): ParsedBlock[] {
 
 export function ThinkingDropdown({
   text,
+  title: titleProp,
   defaultOpen = false,
   isOpen,
   onOpenChange,
@@ -99,9 +102,11 @@ export function ThinkingDropdown({
   elapsedSeconds,
 }: ThinkingDropdownProps) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen)
-  const [isExpanded, setIsExpanded] = useState(false)
+  const [isInlineExpanded, setIsInlineExpanded] = useState(false)
   const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted')
+  const [showModal, setShowModal] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [modalCopied, setModalCopied] = useState(false)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
 
   const open = isOpen !== undefined ? isOpen : internalOpen
@@ -118,6 +123,17 @@ export function ThinkingDropdown({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }, [text, open, isStreaming])
+
+  useEffect(() => {
+    if (!showModal) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowModal(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showModal])
 
   const handleToggle = () => {
     const next = !open
@@ -140,17 +156,25 @@ export function ThinkingDropdown({
     setShowScrollBottom(false)
   }
 
-  const handleCopy = async (e: React.MouseEvent) => {
+  const handleCopy = async (e: React.MouseEvent, isModal = false) => {
     e.stopPropagation()
     try {
-      await navigator.clipboard.writeText(text.replace(/<\/?think>/gi, '').trim())
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // Clipboard copy fallback
+      const copyText = text.replace(/<\/?think>/gi, '').trim()
+      await navigator.clipboard.writeText(copyText)
+      if (isModal) {
+        setModalCopied(true)
+        setTimeout(() => setModalCopied(false), 2000)
+      } else {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      }
+    } catch (err) {
+      console.warn('Failed to copy thinking text:', err)
     }
   }
 
+  const isReviewOutput = text.includes('### Review Output') || text.includes('## Review Report')
+  const title = titleProp || (isReviewOutput ? 'Review Output & Commentary' : 'Thought Process')
   const wordCount = text
     ? text.replace(/<\/?think>/gi, '').trim().split(/\s+/).filter(Boolean).length
     : 0
@@ -166,17 +190,11 @@ export function ThinkingDropdown({
           onClick={handleToggle}
           className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)] font-sans hover:text-[var(--text-secondary)] transition-colors select-none py-0.5 w-fit cursor-pointer"
         >
-          <svg
-            className={`w-2.5 h-2.5 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="m9 18 6-6-6-6" />
-          </svg>
+          {open ? (
+            <ChevronDown className="w-2.5 h-2.5" />
+          ) : (
+            <ChevronRight className="w-2.5 h-2.5" />
+          )}
 
           {isStreaming ? (
             <div className="flex items-center gap-1.5 text-[var(--accent-brown)] font-medium">
@@ -187,7 +205,7 @@ export function ThinkingDropdown({
               <span>Thinking…</span>
             </div>
           ) : (
-            <span>{text && !open ? 'Thought Process' : open ? 'Thought Process' : 'Thinking'}</span>
+            <span className="font-medium">{text ? title : 'Thinking'}</span>
           )}
 
           {typeof elapsedSeconds === 'number' && (
@@ -205,13 +223,13 @@ export function ThinkingDropdown({
 
           {!isStreaming && wordCount > 0 && (
             <span className="text-[9.5px] text-[var(--text-muted)] opacity-70 font-sans">
-              ({wordCount} words)
+              ({wordCount.toLocaleString()} words)
             </span>
           )}
         </button>
 
         {open && text && (
-          <div className="flex items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-1 text-[9.5px] text-[var(--text-muted)] shrink-0">
             <button
               type="button"
               onClick={() => setViewMode(v => (v === 'formatted' ? 'raw' : 'formatted'))}
@@ -222,27 +240,37 @@ export function ThinkingDropdown({
             </button>
             <button
               type="button"
-              onClick={handleCopy}
-              className="p-1 rounded hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)] transition-colors cursor-pointer"
+              onClick={e => handleCopy(e, false)}
+              className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               title="Copy thinking trace"
             >
-              {copied ? (
-                <Check className="w-3 h-3 text-green-500" />
+              {copied ? <Check className="w-2.5 h-2.5 text-emerald-500" /> : <Copy className="w-2.5 h-2.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation()
+                setIsInlineExpanded(prev => !prev)
+              }}
+              className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title={isInlineExpanded ? 'Collapse height' : 'Expand height in panel'}
+            >
+              {isInlineExpanded ? (
+                <Minimize2 className="w-2.5 h-2.5" />
               ) : (
-                <Copy className="w-3 h-3" />
+                <Maximize2 className="w-2.5 h-2.5" />
               )}
             </button>
             <button
               type="button"
-              onClick={() => setIsExpanded(e => !e)}
-              className="p-1 rounded hover:bg-[var(--bg-elevated)] hover:text-[var(--text-secondary)] transition-colors cursor-pointer"
-              title={isExpanded ? 'Collapse height' : 'Expand height'}
+              onClick={e => {
+                e.stopPropagation()
+                setShowModal(true)
+              }}
+              className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title="Open full commentary in modal"
             >
-              {isExpanded ? (
-                <Minimize2 className="w-3 h-3" />
-              ) : (
-                <Maximize2 className="w-3 h-3" />
-              )}
+              <ExternalLink className="w-2.5 h-2.5" />
             </button>
           </div>
         )}
@@ -255,7 +283,7 @@ export function ThinkingDropdown({
             ref={scrollRef}
             onScroll={handleScroll}
             className={`font-sans text-[11px] text-[var(--text-secondary)] leading-relaxed ${
-              isExpanded ? 'max-h-[380px]' : 'max-h-[170px]'
+              isInlineExpanded ? 'max-h-[500px]' : 'max-h-[170px]'
             } overflow-y-auto pl-3 pr-2 py-1.5 border-l-2 border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 rounded-r-[6px] select-text transition-all`}
           >
             {viewMode === 'raw' ? (
@@ -312,6 +340,66 @@ export function ThinkingDropdown({
           )}
         </div>
       )}
+
+      {/* Full Commentary Reading Modal */}
+      {showModal &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-text animate-fade-in"
+            onClick={() => setShowModal(false)}
+          >
+            <div
+              className="relative flex flex-col w-full max-w-3xl max-h-[85vh] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-xl shadow-2xl overflow-hidden animate-scale-in"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-[13px] font-semibold text-[var(--text-heading)]">
+                    {title}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] font-mono bg-[var(--bg-hover)] px-2 py-0.5 rounded border border-[var(--border-subtle)]">
+                    {wordCount.toLocaleString()} words · {text.length.toLocaleString()} chars
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={e => handleCopy(e, true)}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] rounded border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                    title="Copy all text"
+                  >
+                    {modalCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        <span className="text-emerald-500 font-medium">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowModal(false)}
+                    className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] rounded transition-colors cursor-pointer"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 overflow-y-auto p-6 font-mono text-[12px] text-[var(--text)] leading-relaxed whitespace-pre-wrap select-text bg-[var(--bg-editor)]">
+                {text}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

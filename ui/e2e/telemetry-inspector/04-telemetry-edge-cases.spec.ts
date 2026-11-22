@@ -40,6 +40,12 @@ test.describe('Telemetry Inspector - Single-Agent Mode, Backdrop Dismissal & Fal
     await gotoApp(page)
     await selectFileInSidebar(page, 'chapter-1.md')
 
+    // Switch to Chat mode
+    const modeBtn = page.getByTestId('mode-switcher-button')
+    await expect(modeBtn).toBeVisible({ timeout: 10000 })
+    await modeBtn.click()
+    await pace(page, 200)
+
     // 2. Trigger prompt
     await sendAssistPrompt(page, 'What is the significance of the citadel gates?')
 
@@ -113,6 +119,12 @@ test.describe('Telemetry Inspector - Single-Agent Mode, Backdrop Dismissal & Fal
 
     await gotoApp(page)
     await selectFileInSidebar(page, 'chapter-1.md')
+
+    // Switch to Chat mode
+    const modeBtn2 = page.getByTestId('mode-switcher-button')
+    await expect(modeBtn2).toBeVisible({ timeout: 10000 })
+    await modeBtn2.click()
+    await pace(page, 200)
 
     await sendAssistPrompt(page, 'Backdrop test question')
 

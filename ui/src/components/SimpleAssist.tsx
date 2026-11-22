@@ -10,11 +10,13 @@ import {
   ChevronRight,
   Clock,
   Code2,
+  Copy,
   Eye,
   MessageSquare,
   MousePointer2,
   Settings,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react'
@@ -40,7 +42,7 @@ import { getStoredCurrentMode } from '../lib/sessionRestoration'
 interface SimpleLogEntry {
   id: string
   timestamp: string
-  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review'
+  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review' | 'review_harness'
   session_id?: string
   system_prompt: string
   user_prompt: string
@@ -527,11 +529,15 @@ export function SimpleAssist() {
     setIsReviewing,
     setReviewProgress,
     setReviewError,
+    reviewThinkingText,
     setReviewThinkingText,
     reviewPrompt,
     setReviewPrompt,
     reviewLogId,
     setReviewLogId,
+    lastReviewTelemetryLog,
+    setLastReviewTelemetryLog,
+    reviewSessionId,
     setReviewSessionId,
     setReviewAuthorGoal,
     setReviewContextFiles,
@@ -591,7 +597,125 @@ export function SimpleAssist() {
   const [showStartReviewModal, setShowStartReviewModal] = useState(false)
   const [suggestionProgress, setSuggestionProgress] = useState<{ ready: number; total: number } | null>(null)
   const harnessMenuRef = useRef<HTMLDivElement>(null)
-  const [activeToolRows, setActiveToolRows] = useState<Array<{ tool: string; detail: string }>>([])
+  interface ActiveToolRow {
+    tool: string
+    detail: string
+    action?: string
+    state?: 'running' | 'done' | 'error'
+    duration_s?: number
+    error?: string
+    path?: string
+    start_time?: string
+    end_time?: string
+  }
+  interface HoveredToolInfo {
+    tool: ActiveToolRow
+    rect: DOMRect
+  }
+  const [activeToolRows, setActiveToolRows] = useState<Array<ActiveToolRow>>([])
+  const [hoveredTool, setHoveredTool] = useState<HoveredToolInfo | null>(null)
+  const [copiedDetail, setCopiedDetail] = useState(false)
+  const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const handleToolMouseEnter = useCallback((tool: ActiveToolRow, el: HTMLElement) => {
+    if (hoverTimeoutRef.current) {
+      clearTimeout(hoverTimeoutRef.current)
+      hoverTimeoutRef.current = null
+    }
+    const rect = el.getBoundingClientRect()
+    setHoveredTool({ tool, rect })
+  }, [])
+
+  const handleToolMouseLeave = useCallback(() => {
+    if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current)
+    hoverTimeoutRef.current = setTimeout(() => {
+      setHoveredTool(null)
+    }, 150)
+  }, [])
+
+  const cancelLeaveTimer = useCallback(() => {
+    if (hoverTimeoutRef.current) {
+      clearTimeout(hoverTimeoutRef.current)
+      hoverTimeoutRef.current = null
+    }
+  }, [])
+
+  const handleCopyDetail = useCallback((detail: string) => {
+    navigator.clipboard.writeText(detail).then(() => {
+      setCopiedDetail(true)
+      setTimeout(() => setCopiedDetail(false), 1500)
+    }).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current)
+    }
+  }, [])
+
+  const hoverPosition = useMemo(() => {
+    if (!hoveredTool) return { top: 0, left: 0, width: 380 }
+    const cardWidth = Math.min(420, window.innerWidth - 32)
+    let left = hoveredTool.rect.left - cardWidth - 10
+    if (left < 10) {
+      if (hoveredTool.rect.right + cardWidth + 10 <= window.innerWidth) {
+        left = hoveredTool.rect.right + 10
+      } else {
+        left = Math.max(10, window.innerWidth - cardWidth - 16)
+      }
+    }
+    let top = hoveredTool.rect.top
+    if (top + 280 > window.innerHeight) {
+      top = Math.max(10, window.innerHeight - 290)
+    }
+    return { top, left, width: cardWidth }
+  }, [hoveredTool])
+
+  const handleIncomingToolCall = useCallback((data: any) => {
+    const toolName = String(data.tool || 'tool')
+    const detail = String(data.detail || '')
+    const action = data.action ? String(data.action) : ''
+    const state = (data.state as 'running' | 'done' | 'error') || 'done'
+    const dur = data.duration_s != null && !isNaN(data.duration_s) ? Number(data.duration_s) : undefined
+    const err = data.error ? String(data.error) : undefined
+    const path = data.path ? String(data.path) : undefined
+    const startTime = data.start_time ? String(data.start_time) : undefined
+    const endTime = data.end_time ? String(data.end_time) : undefined
+
+    setActiveToolRows(prev => {
+      const revIdx = [...prev].reverse().findIndex(r => r.tool === toolName && r.state === 'running')
+      if (revIdx !== -1) {
+        const actualIdx = prev.length - 1 - revIdx
+        const updated = [...prev]
+        updated[actualIdx] = {
+          ...updated[actualIdx],
+          detail: detail || updated[actualIdx].detail,
+          action: action || updated[actualIdx].action,
+          state,
+          duration_s: dur ?? updated[actualIdx].duration_s,
+          error: err ?? updated[actualIdx].error,
+          path: path ?? updated[actualIdx].path,
+          start_time: startTime ?? updated[actualIdx].start_time,
+          end_time: endTime ?? updated[actualIdx].end_time,
+        }
+        return updated
+      }
+      return [
+        ...prev,
+        {
+          tool: toolName,
+          detail,
+          action,
+          state,
+          duration_s: dur,
+          error: err,
+          path,
+          start_time: startTime,
+          end_time: endTime,
+        },
+      ]
+    })
+  }, [])
   const harnessBaseRef = useRef('')
   const harnessLabel = (id: string) => harnessList.find(h => h.id === id)?.name ?? id
   const hasSelection = !!pendingEditSelection
@@ -667,12 +791,23 @@ export function SimpleAssist() {
       abortRef.current.abort()
       abortRef.current = null
     }
+    const currentReviewSid = reviewSessionId
     if (isReviewing) {
       setIsReviewing(false)
       setIsWorking(false)
       setIsPlanning(false)
       setIsGenerating(false)
       setReviewProgress(null)
+    }
+    if (currentReviewSid) {
+      try {
+        await fetch(`${API_BASE}/api/assist/review/stop/${currentReviewSid}`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(10000),
+        })
+      } catch (err) {
+        console.error('Failed to call review stop endpoint', err)
+      }
     }
     if (activeSessionId) {
       try {
@@ -795,8 +930,18 @@ export function SimpleAssist() {
   )
 
   const displayLogs = useMemo(() =>
-    filteredLogs.filter(l => l.mode !== 'edit_plan'),
-    [filteredLogs]
+    filteredLogs.filter(l => {
+      if (l.mode === 'edit_plan') return false
+      if (l.mode === 'review' || l.mode === 'review_harness') return false
+      if (mode === 'chat') {
+        return l.mode === 'chat'
+      }
+      if (mode === 'edit') {
+        return l.mode === 'edit_write' || !l.mode
+      }
+      return false
+    }),
+    [filteredLogs, mode]
   )
 
 
@@ -843,14 +988,18 @@ export function SimpleAssist() {
   const latestReviewLog = useMemo(() => {
     // The previous run's telemetry is not this run's; show none until the new run logs
     if (isReviewing && !reviewLogId) return null
+    if (lastReviewTelemetryLog) return lastReviewTelemetryLog
     if (reviewLogId) {
       const match = historyLogs.find(l => l.id === reviewLogId)
       if (match) return match
     }
-    const sessionMatch = filteredLogs.slice().reverse().find(l => l.mode === 'review')
-    if (sessionMatch) return sessionMatch
-    return historyLogs.slice().reverse().find(l => l.mode === 'review') || null
-  }, [historyLogs, filteredLogs, reviewLogId, isReviewing])
+    if (reviewSessionId) {
+      const reviewMatches = historyLogs.filter(l => l.session_id === reviewSessionId)
+      const mainReview = reviewMatches.find(l => l.mode === 'review_harness' || l.mode === 'review')
+      if (mainReview) return mainReview
+    }
+    return null
+  }, [historyLogs, reviewLogId, reviewSessionId, lastReviewTelemetryLog, isReviewing])
 
   const loadInitialData = useEffectEvent(() => {
     fetchLogs()
@@ -1082,6 +1231,7 @@ export function SimpleAssist() {
         ref_files: currentRefFiles.map(f => ({ name: f.name, path: f.path })),
         available_files: openedFiles.map(f => ({ name: f.name, path: f.path })),
         active_filename: activeFilename,
+        active_file_path: currentFilePath || undefined,
       }
 
       if (localHasSelection) {
@@ -1156,11 +1306,11 @@ export function SimpleAssist() {
               liveEditor.commands.setTextSelection(currentEndPos)
             }
             }
-          } else if (status === 'tool') {
+          } else if (status === 'tool' || status === 'tool_call') {
             // All four harnesses stream structured events and emit tool rows.
             setIsPlanning(false)
             setIsGenerating(true)
-            setActiveToolRows(prev => [...prev, { tool: String(data.tool || 'tool'), detail: String(data.detail || '') }])
+            handleIncomingToolCall(data)
             // Write/edit tool landed on disk → refresh the sidebar tree
             // (reads/globs are noise; the open document stays on the
             // merge-at-done path, this syncs added and deleted files).
@@ -1363,12 +1513,12 @@ export function SimpleAssist() {
             setIsPlanning(false)
             setIsGenerating(true)
             setStreamingChatText(prev => prev + (data.chunk as string))
-          } else if (status === 'tool') {
+          } else if (status === 'tool' || status === 'tool_call') {
             flushThinkingBuffer(false)
             // All four harnesses stream structured events and emit tool rows.
             setIsPlanning(false)
             setIsGenerating(true)
-            setActiveToolRows(prev => [...prev, { tool: String(data.tool || 'tool'), detail: String(data.detail || '') }])
+            handleIncomingToolCall(data)
             // Write/edit tool landed on disk → refresh the sidebar tree
             // (reads/globs are noise; the open document stays on the
             // merge-at-done path, this syncs added and deleted files).
@@ -1435,8 +1585,8 @@ export function SimpleAssist() {
       return
     }
 
-    // A new review replaces the triage queue, so confirm in-app when one exists
-    if (reviewIssues.length > 0) {
+    // A new review replaces the triage queue and its telemetry, so confirm in-app when either exists
+    if (reviewIssues.length > 0 || Boolean(lastReviewTelemetryLog) || Boolean(reviewLogId)) {
       setShowStartReviewModal(true)
       return
     }
@@ -1466,6 +1616,7 @@ export function SimpleAssist() {
     setReviewThinkingText('')
     thinkingBufferRef.current = ''
     reviewStageHeadersRef.current = new Set()
+    setStreamingChatText('')
 
     abortRef.current = new AbortController()
 
@@ -1495,16 +1646,19 @@ export function SimpleAssist() {
       setActiveInstruction(message)
       setReviewPrompt(message)
       setReviewAuthorGoal(message)
-      setReviewSessionId(activeSessionId)
+      const reviewRunSessionId = `rev_${crypto.randomUUID()}`
+      setReviewSessionId(reviewRunSessionId)
       setPlannerContextFiles([])
       setReviewContextFiles([])
       setReviewReferenceChapters([])
+      setActiveHarness(harness)
       const body = {
         active_file: currentFilePath,
         active_filename: activeFilename,
         message,
         max_issues: maxIssues,
-        session_id: activeSessionId,
+        session_id: reviewRunSessionId,
+        harness: harness,
       }
 
       if (inputRef.current) {
@@ -1516,6 +1670,7 @@ export function SimpleAssist() {
       let issuesReceived = 0
       let streamFinished = false
       let streamErrorMessage: string | null = null
+      let reviewNarrativeBuffer = ''
 
       await streamSSE(
         `${API_BASE}/api/assist/review`,
@@ -1524,8 +1679,21 @@ export function SimpleAssist() {
           if (status === 'planning') {
             setIsPlanning(true)
             setIsGenerating(false)
-            setReviewProgress('Stage 1: Analyzing context and manifests...')
-            appendStageHeader('Stage 1: Planning')
+            setReviewProgress(data?.harness ? `Autonomous Review: Launching ${harnessLabel(String(data.harness || ''))}...` : 'Stage 1: Analyzing context and manifests...')
+            appendStageHeader(data?.harness ? `Autonomous review: ${harnessLabel(String(data.harness))}` : 'Stage 1: Planning')
+          } else if (status === 'tool' || status === 'tool_call') {
+            handleIncomingToolCall(data)
+            const toolName = data.tool || 'tool'
+            const action = data.action ? ` - ${data.action}` : ''
+            const detail = data.detail ? ` (${data.detail})` : ''
+            const dur = data.duration_s ? ` [${data.duration_s}s]` : ''
+            if (data.state === 'running') {
+              setReviewProgress(`Running tool: ${toolName}${detail}${action}`)
+            } else if (data.state === 'error') {
+              setReviewProgress(`Tool error: ${toolName}${detail}${dur} (${data.error || 'Failed'})`)
+            } else {
+              setReviewProgress(`Completed: ${toolName}${detail}${action}${dur}`)
+            }
           } else if (status === 'plan_resolved') {
             const chNeeded = Array.isArray(data.chapters_needed) ? data.chapters_needed.length : 1
             const ctxNeeded = Array.isArray(data.context_needed) ? data.context_needed.length : 0
@@ -1576,6 +1744,37 @@ export function SimpleAssist() {
             flushThinkingBuffer(true)
             setIsPlanning(false)
             setIsGenerating(true)
+            const chunk = String(data.chunk || '')
+            if (chunk) {
+              setStreamingChatText(prev => prev + chunk)
+              const isEndpointReview = harness === 'none'
+              if (!isEndpointReview) {
+                reviewNarrativeBuffer += chunk
+                const fenceIdx = reviewNarrativeBuffer.indexOf('```')
+                const narrative = fenceIdx !== -1 ? reviewNarrativeBuffer.slice(0, fenceIdx).trim() : reviewNarrativeBuffer.trim()
+                if (narrative) {
+                  setReviewThinkingText(narrative)
+                  setStreamingThinkingText(narrative)
+                }
+              } else {
+                // When running an endpoint review, suppress displaying the JSON output in the streaming response in the review panel
+                reviewNarrativeBuffer += chunk
+                const jsonStartIdx = reviewNarrativeBuffer.search(/```|\{|\[/)
+                if (jsonStartIdx > 0) {
+                  const narrative = reviewNarrativeBuffer.slice(0, jsonStartIdx).trim()
+                  if (narrative) {
+                    setReviewThinkingText(narrative)
+                    setStreamingThinkingText(narrative)
+                  }
+                } else if (jsonStartIdx === -1) {
+                  const trimmed = reviewNarrativeBuffer.trim()
+                  if (trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('```') && !trimmed.startsWith('"')) {
+                    setReviewThinkingText(trimmed)
+                    setStreamingThinkingText(trimmed)
+                  }
+                }
+              }
+            }
             const approxTokens = Math.round(Number(data.char_count || 0) / 4)
             const hundreds = Math.floor(approxTokens / 100) * 100
             const nextProgress =
@@ -1600,6 +1799,7 @@ export function SimpleAssist() {
                   exact_quote: iss.exact_quote || '',
                   suffix: iss.suffix || '',
                   suggested_replacement: iss.suggested_replacement || '',
+                  source_ref: iss.source_ref || null,
                   status: 'pending',
                 },
                 iss.alternatives
@@ -1619,6 +1819,9 @@ export function SimpleAssist() {
             if (data?.log_id) {
               setReviewLogId(String(data.log_id))
             }
+            if (data?.log) {
+              setLastReviewTelemetryLog(data.log)
+            }
             setReviewProgress(null)
           } else if (status === 'error') {
             streamFinished = true
@@ -1626,7 +1829,10 @@ export function SimpleAssist() {
             if (data?.log_id) {
               setReviewLogId(String(data.log_id))
             }
-            const detailMsg = String(data.detail || 'Review failed')
+            if (data?.log) {
+              setLastReviewTelemetryLog(data.log)
+            }
+            const detailMsg = String(data.detail || data.message || 'Review failed')
             streamErrorMessage = detailMsg
             throw new Error(detailMsg)
           }
@@ -1674,6 +1880,7 @@ export function SimpleAssist() {
       setIsGenerating(false)
       setIsReviewing(false)
       setPlannerContextFiles([])
+      setActiveHarness('none')
       setActiveInstruction('')
       setStreamingThinkingText('')
       setReviewProgress(null)
@@ -2493,12 +2700,12 @@ export function SimpleAssist() {
               </div>
               {/* Context Readings Logs */}
               {isWorking && activeRefFiles.map((file) => (
-                <div key={file.path} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <div key={file.path} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1 min-w-0 overflow-hidden">
+                  <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
                     <circle cx="12" cy="12" r="3" />
                   </svg>
-                  <span>Reading {file.name}</span>
+                  <span className="truncate min-w-0 break-all">Reading {file.name}</span>
                 </div>
               ))}
               {/* Planner context files */}
@@ -2510,31 +2717,92 @@ export function SimpleAssist() {
                 .map((filepath) => {
                   const name = filepath.split('/').pop() || filepath
                   return (
-                    <div key={filepath} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <div key={filepath} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1 min-w-0 overflow-hidden">
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
                         <circle cx="12" cy="12" r="3" />
                       </svg>
-                      <span>Reading {name}</span>
+                      <span className="truncate min-w-0 break-all">Reading {name}</span>
                     </div>
                   )
                 })}
+
+              {/* Harness tool calls (structured harnesses) */}
+              {isWorking && activeToolRows.map((t, i) => (
+                <div
+                  key={`review-htool-${i}`}
+                  className="group relative flex items-start gap-1.5 text-[11.5px] text-[var(--text-secondary)] font-sans py-0.5 px-1 rounded hover:bg-[var(--bg-elevated)]/60 cursor-pointer transition-colors"
+                  title={`${t.tool}${t.action ? ` - ${t.action}` : ''}${t.detail ? ` (${t.detail})` : ''}`}
+                  onMouseEnter={(e) => handleToolMouseEnter(t, e.currentTarget)}
+                  onMouseLeave={handleToolMouseLeave}
+                >
+                  <div className="mt-1 shrink-0 flex items-center justify-center">
+                    {t.state === 'running' ? (
+                      <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
+                    ) : t.state === 'error' ? (
+                      <span className="w-2 h-2 rounded-full bg-rose-500" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 break-words whitespace-normal leading-snug">
+                    <span className={`font-mono text-[11px] font-semibold mr-1.5 ${
+                      t.state === 'error'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : t.state === 'running'
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-[var(--text-heading)]'
+                    }`}>
+                      {t.state === 'running' ? '▶' : t.state === 'error' ? '✗' : '✓'} {t.tool}
+                    </span>
+                    {t.action && (
+                      <span className="text-[var(--text)] text-[11px] mr-1">
+                        {t.action}
+                      </span>
+                    )}
+                    {t.detail && (
+                      <span className="font-mono text-[10.5px] text-[var(--text-muted)] break-all">
+                        ({t.detail})
+                      </span>
+                    )}
+                    {t.duration_s !== undefined && (
+                      <span className="text-[10px] text-[var(--text-muted)] ml-1 font-mono shrink-0">
+                        [{t.duration_s}s]
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
           {/* Phase-aware review status indicator */}
           {isWorking && (
-            <div className="flex items-center gap-2 text-xs font-serif italic py-1 px-1 select-none">
-              <div className={`status-indicator-square ${isPlanning ? 'animate-planning' : isGenerating ? 'animate-generating-pulse' : ''}`}>
+            <div className="flex items-center gap-2 text-xs font-serif italic py-1 px-1 select-none min-w-0">
+              <div className={`status-indicator-square shrink-0 mt-0.5 ${isPlanning ? 'animate-planning' : isGenerating ? 'animate-generating-pulse' : ''}`}>
                 <div className={`status-indicator-inner ${isGenerating ? 'animate-orbit' : ''}`} />
               </div>
-              <span className="animate-shimmer">
+              <span
+                className="animate-shimmer break-words whitespace-normal leading-snug flex-1 min-w-0"
+                title={reviewProgress || (isPlanning ? 'Planning review context...' : isGenerating ? 'Generating editorial feedback...' : 'Reviewing chapter...')}
+              >
                 {reviewProgress || (isPlanning ? 'Planning review context...' : isGenerating ? 'Generating editorial feedback...' : 'Reviewing chapter...')}
               </span>
-              <span className="font-mono text-[10.5px] not-italic text-[var(--accent-brown)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[4px] ml-auto tabular-nums flex items-center gap-1 shadow-2xs">
-                <Clock className="w-3 h-3 text-[var(--accent-brown)]" />
-                <span>{formatElapsed(elapsedSeconds)}</span>
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto not-italic">
+                <span className="font-mono text-[10.5px] text-[var(--accent-brown)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[4px] tabular-nums flex items-center gap-1 shadow-2xs">
+                  <Clock className="w-3 h-3 text-[var(--accent-brown)]" />
+                  <span>{formatElapsed(elapsedSeconds)}</span>
+                </span>
+                <button
+                  data-testid="cancel-active-review-button"
+                  onClick={() => handleStop()}
+                  className="px-2 py-0.5 rounded-[4px] bg-[var(--bg-elevated)] hover:bg-[var(--danger-bg)] border border-[var(--border-subtle)] hover:border-[var(--danger-muted)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--danger)] transition-colors cursor-pointer shadow-2xs flex items-center gap-1"
+                  title="Cancel review"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>Cancel</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -2569,7 +2837,7 @@ export function SimpleAssist() {
           <ReviewPanel
             latestReviewLog={latestReviewLog}
             onOpenTelemetry={log => setSelectedTelemetryLog(log as AssistLogEntry)}
-            thinkingText={streamingThinkingText}
+            thinkingText={streamingThinkingText || reviewThinkingText}
             isWorking={isWorking}
             elapsedSeconds={elapsedSeconds}
             suggestionProgress={suggestionProgress}
@@ -2698,12 +2966,12 @@ export function SimpleAssist() {
                 </div>
                 {/* Context Readings Logs */}
                 {activeRefFiles.map((file) => (
-                  <div key={file.path} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <div key={file.path} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1 min-w-0 overflow-hidden">
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
                       <circle cx="12" cy="12" r="3" />
                     </svg>
-                    <span>Reading {file.name}</span>
+                    <span className="truncate min-w-0 break-all">Reading {file.name}</span>
                   </div>
                 ))}
                 {/* Planner context files — only show ones the user didn't already tag */}
@@ -2715,23 +2983,60 @@ export function SimpleAssist() {
                   .map((filepath) => {
                     const name = filepath.split('/').pop() || filepath
                     return (
-                      <div key={filepath} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
-                        <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <div key={filepath} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1 min-w-0 overflow-hidden">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z" />
                           <circle cx="12" cy="12" r="3" />
                         </svg>
-                        <span>Reading {name}</span>
+                        <span className="truncate min-w-0 break-all">Reading {name}</span>
                       </div>
                     )
                   })}
 
                 {/* Harness tool calls (structured harnesses) */}
                 {activeToolRows.map((t, i) => (
-                  <div key={`htool-${i}`} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                    </svg>
-                    <span>{t.tool}{t.detail ? ` ${t.detail}` : ''}</span>
+                  <div
+                    key={`htool-${i}`}
+                    className="group relative flex items-start gap-1.5 text-[11.5px] text-[var(--text-secondary)] font-sans py-0.5 px-1 rounded hover:bg-[var(--bg-elevated)]/60 cursor-pointer transition-colors"
+                    title={`${t.tool}${t.action ? ` - ${t.action}` : ''}${t.detail ? ` (${t.detail})` : ''}`}
+                    onMouseEnter={(e) => handleToolMouseEnter(t, e.currentTarget)}
+                    onMouseLeave={handleToolMouseLeave}
+                  >
+                    <div className="mt-1 shrink-0 flex items-center justify-center">
+                      {t.state === 'running' ? (
+                        <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
+                      ) : t.state === 'error' ? (
+                        <span className="w-2 h-2 rounded-full bg-rose-500" />
+                      ) : (
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 break-words whitespace-normal leading-snug">
+                      <span className={`font-mono text-[11px] font-semibold mr-1.5 ${
+                        t.state === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : t.state === 'running'
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-[var(--text-heading)]'
+                      }`}>
+                        {t.state === 'running' ? '▶' : t.state === 'error' ? '✗' : '✓'} {t.tool}
+                      </span>
+                      {t.action && (
+                        <span className="text-[var(--text)] text-[11px] mr-1">
+                          {t.action}
+                        </span>
+                      )}
+                      {t.detail && (
+                        <span className="font-mono text-[10.5px] text-[var(--text-muted)] break-all">
+                          ({t.detail})
+                        </span>
+                      )}
+                      {t.duration_s !== undefined && (
+                        <span className="text-[10px] text-[var(--text-muted)] ml-1 font-mono shrink-0">
+                          [{t.duration_s}s]
+                        </span>
+                      )}
+                    </div>
                   </div>
                 ))}
 
@@ -2836,6 +3141,7 @@ export function SimpleAssist() {
         log={selectedTelemetryLog}
       />
 
+      {/* Start Review Confirmation Modal */}
       <StartReviewConfirmModal
         isOpen={showStartReviewModal}
         onClose={() => setShowStartReviewModal(false)}
@@ -2846,6 +3152,126 @@ export function SimpleAssist() {
         pendingCount={reviewIssues.filter(i => i.status === 'pending').length}
         totalCount={reviewIssues.length}
       />
+
+      {/* Floating Hover Card for Active Tool Calls */}
+      {hoveredTool && createPortal(
+        <div
+          style={{
+            position: 'fixed',
+            top: `${hoverPosition.top}px`,
+            left: `${hoverPosition.left}px`,
+            width: `${hoverPosition.width}px`,
+            zIndex: 9999,
+          }}
+          className="rounded-lg shadow-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs font-sans animate-in fade-in zoom-in-95 duration-100 select-text"
+          onMouseEnter={cancelLeaveTimer}
+          onMouseLeave={handleToolMouseLeave}
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[var(--border-subtle)]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                hoveredTool.tool.state === 'running'
+                  ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
+                  : hoveredTool.tool.state === 'error'
+                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+              }`}>
+                {hoveredTool.tool.state === 'running' ? (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+                    Running
+                  </>
+                ) : hoveredTool.tool.state === 'error' ? (
+                  <>✗ Failed</>
+                ) : (
+                  <>✓ Completed</>
+                )}
+              </span>
+              <span className="font-mono font-bold text-[12px] text-[var(--text-heading)] truncate">
+                {hoveredTool.tool.tool}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0 text-[10px] text-[var(--text-muted)] font-mono">
+              {hoveredTool.tool.duration_s !== undefined && (
+                <span className="flex items-center gap-0.5">
+                  <Clock size={11} />
+                  {hoveredTool.tool.duration_s}s
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Timestamps if present */}
+          {(hoveredTool.tool.start_time || hoveredTool.tool.end_time) && (
+            <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] mb-2 font-mono">
+              <span>{hoveredTool.tool.start_time ?? '—'}</span>
+              <span>→</span>
+              <span>{hoveredTool.tool.end_time ?? '—'}</span>
+            </div>
+          )}
+
+          {/* Action summary if present */}
+          {hoveredTool.tool.action && (
+            <div className="mb-2 text-[11.5px] text-[var(--text)] font-medium leading-relaxed">
+              {hoveredTool.tool.action}
+            </div>
+          )}
+
+          {/* Path if present */}
+          {hoveredTool.tool.path && (
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-mono bg-[var(--bg-editor)] px-2 py-1 rounded border border-[var(--border-subtle)] break-all">
+              <span className="text-[var(--text-muted)] shrink-0">Path:</span>
+              <span>{hoveredTool.tool.path}</span>
+            </div>
+          )}
+
+          {/* Detail / Full command / Arguments */}
+          {hoveredTool.tool.detail && (
+            <div className="mt-2">
+              <div className="flex items-center justify-between mb-1 text-[10.5px] text-[var(--text-muted)] font-medium">
+                <span>Command / Parameters:</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyDetail(hoveredTool.tool.detail)}
+                  className="flex items-center gap-1 hover:text-[var(--text-heading)] transition-colors px-1 py-0.5 rounded cursor-pointer"
+                  title="Copy command"
+                >
+                  {copiedDetail ? (
+                    <>
+                      <Check size={11} className="text-emerald-500" />
+                      <span className="text-emerald-500">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={11} />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="p-2 rounded bg-[var(--bg-editor)] border border-[var(--border-subtle)] font-mono text-[10.5px] text-[var(--text)] max-h-40 overflow-y-auto break-words whitespace-pre-wrap select-text leading-relaxed">
+                {hoveredTool.tool.detail}
+              </div>
+            </div>
+          )}
+
+          {/* Error Diagnostics if failed */}
+          {hoveredTool.tool.error && (
+            <div className="mt-2 p-2 rounded bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-[11px]">
+              <div className="flex items-center gap-1 font-semibold mb-1">
+                <AlertTriangle size={12} className="shrink-0" />
+                <span>Error Diagnostics:</span>
+              </div>
+              <div className="font-mono text-[10.5px] whitespace-pre-wrap break-words leading-relaxed select-text">
+                {hoveredTool.tool.error}
+              </div>
+            </div>
+          )}
+        </div>,
+        document.body
+      )}
     </div>
   )
 }

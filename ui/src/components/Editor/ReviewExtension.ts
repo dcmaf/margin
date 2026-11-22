@@ -48,6 +48,11 @@ function revisionBadge(issueId: string, revision: RevisionStatus, title: string)
 }
 
 function buildDecorations(doc: any, anchors: ActiveIssueAnchor[], selectedId: string | null): DecorationSet {
+  const mode = useEditorStore.getState().mode
+  if (mode !== 'review') {
+    return DecorationSet.empty
+  }
+
   const decos: Decoration[] = []
   const docSize = doc.content.size
   const revisions = useReviewIssueStore.getState().revisionStatus
@@ -96,6 +101,9 @@ function buildDecorations(doc: any, anchors: ActiveIssueAnchor[], selectedId: st
 }
 
 function getActiveChapterIssues(): ReviewIssue[] {
+  const mode = useEditorStore.getState().mode
+  if (mode !== 'review') return []
+
   const currentPath = useEditorStore.getState().currentFilePath
   if (!currentPath) return []
   const normCurrent = currentPath.replace(/\\/g, '/')
@@ -267,13 +275,19 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
             if (meta?.type === 'SYNC') {
               const activeIssues = getActiveChapterIssues()
               const selectedId = useReviewIssueStore.getState().selectedIssueId
-              const anchors: ActiveIssueAnchor[] = activeIssues.map(iss => ({
-                id: iss.id,
-                from: iss.range!.from,
-                to: iss.range!.to,
-                category: iss.category,
-                status: (iss.status as 'pending' | 'applied' | 'dismissed') || 'pending',
-              }))
+              const docSize = newEditorState.doc.content.size
+              const anchors: ActiveIssueAnchor[] = []
+              for (const iss of activeIssues) {
+                if (iss.range && iss.range.from < iss.range.to && iss.range.to <= docSize) {
+                  anchors.push({
+                    id: iss.id,
+                    from: iss.range.from,
+                    to: iss.range.to,
+                    category: iss.category,
+                    status: (iss.status as 'pending' | 'applied' | 'dismissed') || 'pending',
+                  })
+                }
+              }
 
               return {
                 decorations: buildDecorations(newEditorState.doc, anchors, selectedId),

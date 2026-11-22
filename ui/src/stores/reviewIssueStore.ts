@@ -3,6 +3,12 @@ import type { Editor } from '@tiptap/core'
 import { resolveIssueAnchor } from '../lib/anchorResolver'
 import { normalizeWorkspaceKey } from '../lib/sessionRestoration'
 
+export interface ReviewSourceRef {
+  file: string
+  excerpt?: string
+  line_hint?: number
+}
+
 export interface ReviewIssue {
   id: string
   chapter: string
@@ -15,6 +21,7 @@ export interface ReviewIssue {
   status: 'pending' | 'applied' | 'dismissed' | 'stale'
   range?: { from: number; to: number } | null
   lastTelemetryLog?: any | null
+  source_ref?: ReviewSourceRef | string | null
   /** Every suggestion offered for this issue, oldest first; absent until the first revision. */
   history?: SuggestionVersion[]
   historyIndex?: number
@@ -226,10 +233,12 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
 
   setLastReviewTelemetryLog: (log: any | null) => {
     set({ lastReviewTelemetryLog: log })
+    persistState(get())
   },
 
   setReviewSessionId: (id: string | null) => {
     set({ reviewSessionId: id })
+    persistState(get())
   },
 
   setMaxIssues: (n: number) => {
@@ -348,7 +357,6 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
           ...(history ? { history } : {}),
         }
       }),
-      ...(telemetryLog ? { lastReviewTelemetryLog: telemetryLog } : {}),
     }))
     persistState(get())
   },
@@ -373,7 +381,6 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
           ...(telemetryLog !== undefined ? { lastTelemetryLog: telemetryLog } : {}),
         }
       }),
-      ...(telemetryLog ? { lastReviewTelemetryLog: telemetryLog } : {}),
     }))
     persistState(get())
   },

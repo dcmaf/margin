@@ -27,6 +27,20 @@ app.include_router(harnesses.router)
 app.include_router(images.router)
 app.include_router(export.router)
 
+from fastapi import APIRouter
+from api.routers.review import (
+    clear_sanitization_cache_endpoint,
+    get_sanitization_cache_status,
+    get_sanitization_logs,
+    stop_review_generation,
+)
+review_compat_router = APIRouter(prefix="/api/review", tags=["review-compat"])
+review_compat_router.add_api_route("/clear-sanitization-cache", clear_sanitization_cache_endpoint, methods=["POST"])
+review_compat_router.add_api_route("/sanitization-cache-status", get_sanitization_cache_status, methods=["GET"])
+review_compat_router.add_api_route("/sanitization-logs", get_sanitization_logs, methods=["GET"])
+review_compat_router.add_api_route("/stop/{session_id}", stop_review_generation, methods=["POST"])
+app.include_router(review_compat_router)
+
 @app.get("/")
 def root():
     return {"message": "SLM Writing Engine API is running"}

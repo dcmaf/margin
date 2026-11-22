@@ -23,19 +23,51 @@ from api.services import context_injector
 from api.services import harness_env
 from api.services import prompt_files
 from api.services.harness_registry import HARNESS_DESCRIPTORS
+from api.services.harness_mcp import (
+    is_endpoint_configured,
+    create_ephemeral_mcp_config,
+    cleanup_ephemeral_mcp_config,
+    clear_shared_session_marker,
+    codex_mcp_overrides,
+    harness_mcp_env,
+    mcp_allow_rules,
+    write_shared_session_marker,
+)
 
 router = APIRouter(prefix="/api/assist", tags=["assist"])
 logger = logging.getLogger(__name__)
 
 
+class HarnessArgv(list):
+    """A harness command line plus the prompt bytes to pipe to its stdin.
+
+    The prompt never goes in argv: Windows caps a command line at 32,767 chars and
+    review/revision prompts carrying chapter text exceed it (WinError 206 "The filename
+    or extension is too long"). Carrying stdin on the argv keeps the two together
+    through every caller down to run_harness.
+    """
+
+    stdin_data: Optional[bytes] = None
+
+
+def _encode_harness_prompt(prompt_stdin: str, prompt: str) -> bytes:
+    if prompt_stdin == "agy_stream_json":
+        # One NDJSON line = one turn; json.dumps escapes the prompt's newlines.
+        return (json.dumps({"event": "user", "message": {"content": prompt}}) + "\n").encode("utf-8")
+    return prompt.encode("utf-8")
+
+
 def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "edit",
-                         resume_id: Optional[str] = None) -> list:
+                         resume_id: Optional[str] = None,
+                         mcp_config_path: Optional[str] = None) -> HarnessArgv:
     """Build argv for a harness, honoring custom executable paths in settings
     (`harnesses: { "<id>": { "executable": "/custom/path" } }`).
 
     resume_id continues a previous harness conversation (one Margin session
     maps to one harness session) instead of starting cold: no assembled
     history is needed in the prompt and the agent keeps its file context.
+    mcp_config_path passes a transient MCP server configuration file to the harness.
+    The prompt is returned in `.stdin_data`, not argv (see HarnessArgv).
     """
     desc = HARNESS_DESCRIPTORS.get(harness_id)
     if not desc:
@@ -48,7 +80,7 @@ def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "e
         raise ValueError(
             f"{desc['name']} not found — install it or set a custom path in Settings > Harnesses"
         )
-    argv = [exe]
+    argv = HarnessArgv([exe])
     if desc.get("subcommand"):
         argv.append(desc["subcommand"])
     if resume_id:
@@ -67,21 +99,27 @@ def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "e
         argv += [desc["agent_flag"], agent]
     if desc.get("format_args"):
         argv += list(desc["format_args"])
-    # Workspace scope BEFORE the prompt: agy's --print swallows the next
-    # arg, so the prompt must always be last.
+    # MCP bridge (before workspace and prompt): a config-file flag where the CLI has one,
+    # inline config overrides for codex. opencode gets it through the environment
+    # (harness_mcp_env), so the callers add that to the process env.
+    if mcp_config_path and desc.get("mcp_config_flag"):
+        argv += [desc["mcp_config_flag"], str(mcp_config_path)]
+        rules = mcp_allow_rules(str(mcp_config_path))
+        if rules and desc.get("mcp_allow_flag"):
+            # "=" form: --allowedTools is variadic and would otherwise swallow the next args
+            argv.append(f"{desc['mcp_allow_flag']}={','.join(rules)}")
+    elif mcp_config_path and desc.get("mcp_transport") == "codex_overrides":
+        argv += codex_mcp_overrides(str(mcp_config_path))
+    # Workspace scope BEFORE the prompt args: agy's --print swallows the next
+    # arg, so prompt_args must always be last.
     if desc.get("workspace_flag"):
         argv += [desc["workspace_flag"], cwd]
     if desc.get("extra_args"):
         argv += list(desc["extra_args"])
-    if desc.get("prompt_flag"):
-        argv += [desc["prompt_flag"], prompt]
-    else:
-        # "--" forces everything after to parse as the positional message.
-        # Without it, a prompt starting with "-" (e.g. our "--- MARGIN
-        # DIRECTIVE ---" header) is parsed as flags and the CLI dumps help.
-        argv += ["--", prompt]
     if desc.get("cwd_flag"):
         argv += [desc["cwd_flag"], cwd]
+    argv += list(desc.get("prompt_args") or [])
+    argv.stdin_data = _encode_harness_prompt(desc.get("prompt_stdin", "text"), prompt)
     return argv
 
 # Agent CLIs emit terminal formatting (colors, spinners: ✗ ✱ → $).
@@ -122,13 +160,67 @@ def _tool_event_path(state: dict) -> str:
     return ""
 
 
+def _format_tool_parameters(params: dict) -> tuple:
+    """Format dictionary parameters into a readable summary string and extracted primary path."""
+    if not isinstance(params, dict):
+        return "", ""
+    path = ""
+    for key in ("TargetFile", "AbsolutePath", "FilePath", "Path", "relative_path", "chapter_file", "file_path", "chapter"):
+        if params.get(key):
+            path = str(params[key]).replace("\\", "/")
+            break
+
+    parts = []
+    priority_order = [
+        "relative_path", "chapter_file", "file_path", "chapter",
+        "character_name", "character", "character_a", "character_b",
+        "TargetFile", "AbsolutePath", "FilePath", "Path",
+        "StartLine", "EndLine", "CommandLine", "question",
+        "insert_after_anchor", "tone", "folder"
+    ]
+    all_keys = list(params.keys())
+    sorted_keys = sorted(
+        all_keys,
+        key=lambda k: (priority_order.index(k) if k in priority_order else 999, k)
+    )
+
+    for k in sorted_keys:
+        if k in ("toolAction", "toolSummary") or params[k] is None or params[k] == "":
+            continue
+        v = params[k]
+        v_str = str(v).strip().replace("\\", "/")
+        if ("/" in v_str or "\\" in str(v)) and not v_str.endswith("/"):
+            try:
+                ws_res = storage.workspace_dir.resolve().as_posix()
+                if v_str.lower().startswith(ws_res.lower()):
+                    v_clean = v_str[len(ws_res):].lstrip("/")
+                else:
+                    v_clean = v_str.split("/")[-1]
+            except Exception:
+                v_clean = v_str.split("/")[-1]
+        elif k in ("question", "editorial_instruction", "narrative_beats", "Prompt", "CommandLine"):
+            v_clean = v_str[:1000]
+        else:
+            v_clean = v_str[:250]
+        parts.append(f"{k}: {v_clean}")
+
+    detail = ", ".join(parts) if parts else ""
+    return detail, path
+
+
 def _queue_tool(tool: str, inp: dict):
     """Build a ('tool', {...}) queue item shared by all structured parsers."""
     state = {"input": inp}
+    now_iso = datetime.utcnow().isoformat()
     return ("tool", {
         "tool": tool,
         "detail": _summarize_tool_input(tool, state),
         "path": _tool_event_path(state) or None,
+        "timestamp": now_iso,
+        "start_time": now_iso,
+        "end_time": now_iso,
+        "duration_s": 0.1,
+        "state": "done",
     })
 
 
@@ -164,6 +256,75 @@ def _harness_run_ok(saw_error_text: bool, did_write: bool) -> bool:
     return not (saw_error_text and not did_write)
 
 
+def _record_tool_call(tool_calls: list, qval: dict) -> None:
+    """Record or update a tool call in tool_calls ensuring exactly one entry per tool invocation."""
+    st = qval.get("state", "done")
+    tool_name = qval.get("tool", "tool")
+    detail = qval.get("detail", "")
+    now_iso = datetime.utcnow().isoformat()
+
+    if st == "running":
+        matching_idx = None
+        for i in reversed(range(len(tool_calls))):
+            if tool_calls[i].get("tool") == tool_name and tool_calls[i].get("state") == "running":
+                if not detail or tool_calls[i].get("detail") == detail:
+                    matching_idx = i
+                    break
+        if matching_idx is not None:
+            tool_calls[matching_idx].update({k: v for k, v in qval.items() if v is not None})
+        else:
+            entry = dict(qval)
+            if not entry.get("start_time"):
+                entry["start_time"] = entry.get("timestamp") or now_iso
+            tool_calls.append(entry)
+    else:  # "done" or "error"
+        matching_idx = None
+        for i in reversed(range(len(tool_calls))):
+            if tool_calls[i].get("tool") == tool_name and tool_calls[i].get("state") == "running":
+                if not detail or tool_calls[i].get("detail") == detail:
+                    matching_idx = i
+                    break
+        if matching_idx is not None:
+            calc_dur = qval.get("duration_s")
+            if calc_dur is None and tool_calls[matching_idx].get("start_time"):
+                try:
+                    calc_dur = round(max(0.1, time.time() - datetime.fromisoformat(tool_calls[matching_idx]["start_time"]).timestamp()), 1)
+                except Exception:
+                    calc_dur = 0.1
+            tool_calls[matching_idx].update({
+                "state": st,
+                "end_time": qval.get("end_time") or now_iso,
+                "duration_s": calc_dur or 0.1,
+                "error": qval.get("error"),
+            })
+            if qval.get("detail"):
+                tool_calls[matching_idx]["detail"] = qval["detail"]
+            if qval.get("action"):
+                tool_calls[matching_idx]["action"] = qval["action"]
+            if qval.get("path"):
+                tool_calls[matching_idx]["path"] = qval["path"]
+            if qval.get("result"):
+                tool_calls[matching_idx]["result"] = qval["result"]
+            if qval.get("parameters"):
+                tool_calls[matching_idx]["parameters"] = qval["parameters"]
+            if qval.get("cached") is not None:
+                tool_calls[matching_idx]["cached"] = qval["cached"]
+            if qval.get("status") is not None:
+                tool_calls[matching_idx]["status"] = qval["status"]
+        else:
+            if tool_calls and tool_calls[-1].get("tool") == tool_name and tool_calls[-1].get("detail") == detail:
+                tool_calls[-1].update({k: v for k, v in qval.items() if v is not None})
+                if not tool_calls[-1].get("end_time"):
+                    tool_calls[-1]["end_time"] = qval.get("end_time") or now_iso
+            else:
+                entry = dict(qval)
+                if not entry.get("start_time"):
+                    entry["start_time"] = entry.get("timestamp") or now_iso
+                if not entry.get("end_time"):
+                    entry["end_time"] = entry["start_time"]
+                tool_calls.append(entry)
+
+
 def _parse_opencode_line(line: str):
     """Parse one `opencode run --format json` line into queue items.
 
@@ -176,6 +337,8 @@ def _parse_opencode_line(line: str):
         return []
     try:
         d = json.loads(line)
+        if not isinstance(d, dict):
+            return [("chunk", _strip_ansi(line))]
     except Exception:
         return [("chunk", _strip_ansi(line))]
     items = []
@@ -223,20 +386,20 @@ def _parse_opencode_line(line: str):
     return items
 
 
-def _parse_agy_line(line: str):
+def _parse_agy_line(line: str, state: Optional[dict] = None):
     """Parse one `agy --output-format stream-json` line.
 
-    step_update frames stream agent_response text as incremental deltas and
-    report tool steps (Gemini-style parameter keys, e.g. TargetFile) — tools
-    emit on their DONE frame only, so each call yields one row. The result
-    frame carries final usage and failure status. init frames and non-JSON
-    stderr noise are dropped.
+    step_update frames stream agent_response text as incremental deltas,
+    thinking/reasoning frames, and tool steps (both RUNNING and DONE/ERROR).
+    The result frame carries final usage and failure status.
     """
     line = line.strip()
     if not line:
         return []
     try:
         d = json.loads(line)
+        if not isinstance(d, dict):
+            return [("chunk", _strip_ansi(line))]
     except Exception:
         return []
     items = []
@@ -253,24 +416,211 @@ def _parse_agy_line(line: str):
             delta = step.get("text_delta") or ""
             if delta:
                 items.append(("chunk", delta))
-        elif "reasoning" in stype:
-            delta = step.get("text_delta") or ""
+        elif "reasoning" in stype or "thought" in stype or "thinking" in stype:
+            delta = step.get("text_delta") or step.get("thinking") or step.get("thought") or ""
             if delta:
                 items.append(("thinking", delta))
-        elif stype == "tool" and step.get("state") == "DONE":
+        elif stype == "tool":
+            raw_state = str(step.get("state") or "").upper()
+            has_result = bool(step.get("result") or step.get("tool_result") or step.get("output"))
+            tool_name = step.get("tool_name", "tool")
             params = (step.get("tool_info") or {}).get("parameters") or {}
             path = ""
-            # Gemini-style capitalized keys: writes use TargetFile, reads
-            # (view_file) use AbsolutePath.
-            for key in ("TargetFile", "AbsolutePath", "FilePath", "Path"):
-                if params.get(key):
-                    path = str(params[key])
-                    break
-            detail = path.split("/")[-1] if path else str(params.get("Command") or "")[:80]
+            detail = ""
+            action = str(params.get("toolAction") or params.get("toolSummary") or "")
+
+            # Specialized handling for call_mcp_tool vs direct tools
+            if tool_name == "call_mcp_tool":
+                actual_tool = params.get("ToolName") or "mcp_tool"
+                args_raw = params.get("Arguments")
+                if args_raw is None:
+                    # If arguments weren't nested under 'Arguments', extract non-wrapper parameters
+                    args_raw = {k: v for k, v in params.items() if k not in ("ServerName", "ToolName", "toolAction", "toolSummary")}
+
+                if isinstance(args_raw, str):
+                    try:
+                        args_raw = json.loads(args_raw)
+                    except Exception:
+                        pass
+                if isinstance(args_raw, dict):
+                    detail, path = _format_tool_parameters(args_raw)
+                    if not action:
+                        action = str(args_raw.get("toolAction") or args_raw.get("toolSummary") or "")
+                    params = {**args_raw, "ToolName": actual_tool}
+                tool_name = actual_tool
+            else:
+                detail, path = _format_tool_parameters(params)
+                if not detail and action:
+                    detail = action
+
+            tool_key = f"{tool_name}:{detail or path}"
+            curr_time = time.time()
+            curr_iso = datetime.utcnow().isoformat()
+            duration_s = None
+            start_time = None
+            end_time = None
+
+            is_running_state = (
+                not has_result
+                and raw_state not in ("DONE", "COMPLETED", "SUCCESS", "FINISHED", "ERROR", "FAILED")
+            )
+
+            if state is not None and isinstance(state, dict):
+                timing_map = state.setdefault("tool_times", {})
+                start_iso_map = state.setdefault("tool_start_isos", {})
+                last_start = state.get("last_tool_start")
+                last_start_iso = state.get("last_tool_start_iso")
+                if is_running_state:
+                    timing_map[tool_key] = curr_time
+                    timing_map[tool_name] = curr_time
+                    start_iso_map[tool_key] = curr_iso
+                    start_iso_map[tool_name] = curr_iso
+                    state["last_tool_start"] = curr_time
+                    state["last_tool_start_iso"] = curr_iso
+                    tool_status = "running"
+                    start_time = curr_iso
+                    end_time = None
+                elif raw_state in ("ERROR", "FAILED"):
+                    t0 = timing_map.pop(tool_key, None) or timing_map.pop(tool_name, None) or last_start
+                    s_iso = start_iso_map.pop(tool_key, None) or start_iso_map.pop(tool_name, None) or last_start_iso or curr_iso
+                    duration_s = round(max(0.1, curr_time - t0), 1) if t0 else None
+                    tool_status = "error"
+                    start_time = s_iso
+                    end_time = curr_iso
+                else:
+                    t0 = timing_map.pop(tool_key, None) or timing_map.pop(tool_name, None) or last_start
+                    s_iso = start_iso_map.pop(tool_key, None) or start_iso_map.pop(tool_name, None) or last_start_iso or curr_iso
+                    duration_s = round(max(0.1, curr_time - t0), 1) if t0 else None
+                    tool_status = "done"
+                    start_time = s_iso
+                    end_time = curr_iso
+            else:
+                if is_running_state:
+                    tool_status = "running"
+                    start_time = curr_iso
+                    end_time = None
+                else:
+                    tool_status = "error" if raw_state in ("ERROR", "FAILED") else "done"
+                    start_time = curr_iso
+                    end_time = curr_iso
+
+            if duration_s is None:
+                for d_key in ("duration_s", "duration", "elapsed_s", "elapsed", "execution_time"):
+                    if step.get(d_key):
+                        try:
+                            duration_s = round(float(step[d_key]), 1)
+                            break
+                        except (ValueError, TypeError):
+                            pass
+
+            step_result = (
+                step.get("result")
+                or step.get("tool_result")
+                or step.get("output")
+                or step.get("content")
+                or (step.get("tool_info") or {}).get("result")
+                or (step.get("tool_info") or {}).get("output")
+                or ""
+            )
+            is_step_error = (
+                tool_status == "error"
+                or raw_state in ("ERROR", "FAILED")
+                or bool(step.get("is_error"))
+                or bool(step.get("isError"))
+                or (isinstance(step_result, dict) and (step_result.get("isError") or step_result.get("is_error")))
+            )
+
+            err_text = None
+            if step.get("error"):
+                err_val = step["error"]
+                err_text = err_val.get("message") if isinstance(err_val, dict) else str(err_val)
+            elif step.get("error_message"):
+                err_text = str(step["error_message"])
+            elif step.get("status_message") and is_step_error:
+                err_text = str(step["status_message"])
+            elif (step.get("tool_info") or {}).get("error"):
+                t_err = (step.get("tool_info") or {})["error"]
+                err_text = t_err.get("message") if isinstance(t_err, dict) else str(t_err)
+            elif (step.get("tool_info") or {}).get("message") and is_step_error:
+                err_text = str((step.get("tool_info") or {})["message"])
+            elif d.get("error"):
+                d_err = d["error"]
+                err_text = d_err.get("message") if isinstance(d_err, dict) else str(d_err)
+            elif step.get("message") and is_step_error:
+                err_text = str(step["message"])
+            elif isinstance(step_result, dict):
+                if step_result.get("error") or step_result.get("message"):
+                    err_text = str(step_result.get("error") or step_result.get("message"))
+                elif step_result.get("content"):
+                    c_val = step_result["content"]
+                    if isinstance(c_val, list) and c_val:
+                        first_c = c_val[0]
+                        if isinstance(first_c, dict) and first_c.get("text"):
+                            txt = str(first_c["text"]).strip()
+                            if is_step_error or txt.lower().startswith("error"):
+                                err_text = txt
+                    elif isinstance(c_val, str) and (is_step_error or c_val.lower().startswith("error")):
+                        err_text = c_val.strip()
+            elif isinstance(step_result, str) and step_result.strip():
+                s_lower = step_result.lower()
+                if (
+                    is_step_error
+                    or step_result.strip().lower().startswith("error:")
+                    or "timed out" in s_lower
+                    or "context deadline exceeded" in s_lower
+                    or "exception:" in s_lower
+                    or "traceback" in s_lower
+                    or "failed:" in s_lower
+                    or "not found" in s_lower
+                    or "permission denied" in s_lower
+                ):
+                    is_step_error = True
+                    err_text = step_result.strip()
+
+            if is_step_error:
+                tool_status = "error"
+                if not err_text:
+                    raw_msg = (
+                        step.get("message")
+                        or step.get("error")
+                        or step.get("error_message")
+                        or d.get("error")
+                        or d.get("message")
+                        or ""
+                    )
+                    if raw_msg:
+                        err_text = str(raw_msg)
+                    else:
+                        act_str = f" ({action})" if action else (f" on {path}" if path else "")
+                        err_text = f"Tool '{tool_name}' terminated with error state{act_str}"
+
+            if tool_status in ("done", "error"):
+                if not end_time:
+                    end_time = curr_iso
+                if not start_time:
+                    start_time = end_time
+
+            res_str = step_result if isinstance(step_result, str) else json.dumps(step_result) if step_result else ""
+            is_cached = bool(
+                step.get("cached")
+                or (isinstance(step_result, dict) and (step_result.get("cached") or step_result.get("status") == "cached"))
+                or ("[CACHED]" in res_str or '"cached": true' in res_str or '"status": "cached"' in res_str)
+            )
+
             items.append(("tool", {
-                "tool": step.get("tool_name", "tool"),
+                "tool": tool_name,
                 "detail": detail,
+                "action": action,
+                "state": tool_status,
+                "duration_s": duration_s,
+                "error": err_text,
+                "cached": True if is_cached else None,
+                "result": step_result if isinstance(step_result, str) else json.dumps(step_result) if step_result else None,
+                "parameters": params,
                 "path": _tool_event_path({"input": {"path": path}}) or (path or None),
+                "timestamp": start_time or curr_iso,
+                "start_time": start_time or curr_iso,
+                "end_time": end_time,
             }))
         return items
     if event == "result":
@@ -302,6 +652,8 @@ def _parse_claude_line(line: str):
         return []
     try:
         d = json.loads(line)
+        if not isinstance(d, dict):
+            return [("chunk", _strip_ansi(line))]
     except Exception:
         return []
     items = []
@@ -344,6 +696,8 @@ def _parse_codex_line(line: str, state: dict):
         return []
     try:
         d = json.loads(line)
+        if not isinstance(d, dict):
+            return [("chunk", _strip_ansi(line))]
     except Exception:
         return []
     items = []
@@ -368,16 +722,42 @@ def _parse_codex_line(line: str, state: dict):
                 p = change.get("path") or ""
                 if not p:
                     continue
+                now_iso = datetime.utcnow().isoformat()
                 items.append(("tool", {
                     "tool": change.get("kind", "edit"),
                     "detail": p.split("/")[-1],
                     "path": _tool_event_path({"input": {"path": p}}) or p,
+                    "timestamp": now_iso,
+                    "start_time": now_iso,
+                    "end_time": now_iso,
+                    "duration_s": 0.1,
+                    "state": "done",
                 }))
         elif itype == "command_execution" and etype == "item.completed":
             cmd = str(item.get("command") or "")[:80]
-            items.append(("tool", {"tool": "bash", "detail": cmd, "path": None}))
+            now_iso = datetime.utcnow().isoformat()
+            items.append(("tool", {
+                "tool": "bash",
+                "detail": cmd,
+                "path": None,
+                "timestamp": now_iso,
+                "start_time": now_iso,
+                "end_time": now_iso,
+                "duration_s": 0.1,
+                "state": "done",
+            }))
         elif itype == "mcp_tool_call" and etype == "item.completed":
-            items.append(("tool", {"tool": item.get("tool") or "mcp", "detail": item.get("server") or "", "path": None}))
+            now_iso = datetime.utcnow().isoformat()
+            items.append(("tool", {
+                "tool": item.get("tool") or "mcp",
+                "detail": item.get("server") or "",
+                "path": None,
+                "timestamp": now_iso,
+                "start_time": now_iso,
+                "end_time": now_iso,
+                "duration_s": 0.1,
+                "state": "done",
+            }))
     elif etype == "turn.completed":
         toks = d.get("usage") or {}
         items.append(("usage", {
@@ -399,21 +779,44 @@ def _parse_codex_line(line: str, state: dict):
     return items
 
 
-def _run_harness_sync(argv: list, cwd: str, stop_event: threading.Event, queue: asyncio.Queue,
-                       loop: asyncio.AbstractEventLoop):
+def _feed_harness_stdin(proc: subprocess.Popen, data: bytes) -> None:
+    """Write the prompt and close stdin (EOF ends the prompt; nothing else is ever sent).
+
+    Runs on its own thread: a prompt bigger than the pipe buffer would otherwise block
+    while the CLI blocks writing stdout that nobody reads yet.
+    """
     try:
+        proc.stdin.write(data)
+    except (BrokenPipeError, OSError):
+        pass  # the CLI exited early; its output and exit code report why
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+
+def _run_harness_sync(argv: list, cwd: str, stop_event: threading.Event, queue: asyncio.Queue,
+                       loop: asyncio.AbstractEventLoop, extra_env: Optional[Dict[str, str]] = None):
+    stdin_data = getattr(argv, "stdin_data", None)
+    try:
+        proc_env = harness_env.normalized_env()
+        if extra_env:
+            proc_env.update(extra_env)
         proc = subprocess.Popen(
-            argv,
+            list(argv),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
             cwd=cwd,
-            env=harness_env.normalized_env(),
+            env=proc_env,
             bufsize=0,
         )
     except Exception as e:
         loop.call_soon_threadsafe(queue.put_nowait, ("error", e))
         return
+    if stdin_data is not None:
+        threading.Thread(target=_feed_harness_stdin, args=(proc, stdin_data), daemon=True).start()
 
     def _watch_stop():
         while proc.poll() is None:
@@ -448,9 +851,15 @@ def _run_harness_sync(argv: list, cwd: str, stop_event: threading.Event, queue: 
             pass
 
 
-async def run_harness(argv: list, cwd: str, stop_event: threading.Event, queue: asyncio.Queue):
+async def run_harness(
+    argv: list,
+    cwd: str,
+    stop_event: threading.Event,
+    queue: asyncio.Queue,
+    extra_env: Optional[Dict[str, str]] = None,
+):
     loop = asyncio.get_running_loop()
-    await asyncio.to_thread(_run_harness_sync, argv, cwd, stop_event, queue, loop)
+    await asyncio.to_thread(_run_harness_sync, argv, cwd, stop_event, queue, loop, extra_env)
 
 def resolve_simple_assist_client() -> llm.LLMClient:
     """Return an LLMClient configured with the active endpoint from settings.
@@ -507,29 +916,76 @@ def _tagged_paths(payload) -> List[str]:
     return seen
 
 
+_BRIDGE_MODES = ("edit", "chat")
+
+
+def _bridge_directive(request_label: str) -> str:
+    """Standing instructions for a harness run with the margin-nsfw-bridge attached.
+
+    `request_label` names where the user's request sits in the prompt
+    (edit mode: `INSTRUCTION`; chat mode: the USER MESSAGE).
+    """
+    return (
+        "--- MARGIN NSFW & MCP BRIDGE DIRECTIVE ---\n"
+        "The `margin-nsfw-bridge` MCP server is active in your session.\n"
+        "1. MANIFEST DISCOVERY & DOCUMENT INSPECTION:\n"
+        "   - Call `margin_get_manifests()` to inspect all workspace `<subdir>/<SUBDIR_UPPER>.md` manifests (`chapters/CHAPTERS.md`, `characters/CHARACTERS.md`, `styles/STYLES.md`, and any user-defined subdirectory manifests) plus any unindexed subdirectories in a single call.\n"
+        "   - Call `margin_get_sanitized_document(relative_path)` when inspecting story chapters or documents.\n"
+        "2. CONTEXT SELECTION & STYLE INFERENCE:\n"
+        f"   - From the discovered manifests, select relevant reference files based on the active context and {request_label} (e.g., character sheets, adjacent chapters for continuity, or user-defined folder entries).\n"
+        f"   - Never assume hardcoded style filenames. Always inspect `styles/STYLES.md` (via `margin_get_manifests`): if the user explicitly references a style in {request_label}, select that style file; otherwise, infer one or more fitting style files from `styles/STYLES.md` based on the scene context and prompt.\n"
+        "3. DELEGATED EDITING WITH CONTEXT:\n"
+        "   - When rewriting or drafting intimate, sensitive, or explicit scenes, delegate them to `margin_edit_scene(relative_path, section_anchor, editorial_instruction, context_files=[...], end_anchor=...)` or `margin_draft_scene(relative_path, insert_after_anchor, narrative_beats, tone=..., context_files=[...])` instead of writing them directly.\n"
+        "   - Pass your selected style guide(s) and relevant character/chapter/domain file paths in `context_files` so the unmoderated editor model receives their full contents directly.\n"
+        "   - For whole-chapter edits, pass `section_anchor=\"FULL_DOCUMENT\"`. For multi-paragraph edits, pass both `section_anchor` and `end_anchor`.\n"
+        "-------------------------------------------\n\n"
+    )
+
+
 def _workspace_index_line() -> str:
     """One-line pointer to the workspace's manifest indexes, for harness prompts.
 
     Pointers, not contents: harnesses read what they need themselves, and the
-    manifests tell a fresh agent where characters/chapters/styles live.
+    manifests tell a fresh agent where characters/chapters/styles and arbitrary
+    user-defined subdirectories live.
     """
     s = storage.get_settings()
     ignored = set(s.get("ignored_ref_files") or [])
     names = []
+    unindexed = []
+    excluded_dirs = {"outputs", "assets", "prompts"}
     try:
-        for f in sorted(storage.workspace_dir.glob("*/*.md")):
-            if f.name != f"{f.parent.name.upper()}.md":
+        for d in sorted(storage.workspace_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not d.is_dir() or d.name.startswith(".") or d.name.lower() in excluded_dirs:
                 continue
-            rel = f"{f.parent.name}/{f.name}"
-            if is_blocked(rel, ignored):
-                continue
-            names.append(rel)
+            expected_manifest_upper = f"{d.name.upper()}.MD"
+            manifest_file = next(
+                (f for f in d.glob("*.md") if f.name.upper() == expected_manifest_upper),
+                None,
+            )
+            if manifest_file is not None:
+                rel = f"{d.name}/{manifest_file.name}"
+                if not is_blocked(rel, ignored):
+                    names.append(rel)
+            else:
+                has_md = any(
+                    not is_blocked(f"{d.name}/{f.name}", ignored)
+                    for f in d.glob("*.md")
+                )
+                if has_md:
+                    unindexed.append(f"{d.name}/")
     except Exception as e:
         print(f"Error scanning workspace indexes: {e}")
         return ""
-    if not names:
+    if not names and not unindexed:
         return ""
-    return "Workspace indexes (read to orient yourself): " + ", ".join(names)
+    line = ""
+    if names:
+        line = "Workspace indexes (read to orient yourself): " + ", ".join(names)
+    if unindexed:
+        suffix = "Unindexed folders: " + ", ".join(unindexed)
+        line = f"{line} | {suffix}" if line else suffix
+    return line
 
 
 def _inject_pinned_ref_files(system_parts: list, already_seen: set) -> list:
@@ -578,6 +1034,7 @@ class SimpleAssistRequest(BaseModel):
     ref_files: Optional[List[Dict[str, Any]]] = None
     available_files: List[Dict[str, str]] = Field(default_factory=list)
     active_filename: Optional[str] = None
+    active_file_path: Optional[str] = None
     skip_planner: bool = False
     harness: Optional[str] = "api" 
 
@@ -591,6 +1048,25 @@ def get_simple_logs():
 def delete_session_logs(session_id: str):
     storage.delete_simple_ai_logs_by_session(session_id)
     return {"status": "ok"}
+
+
+@router.get("/sanitization-logs")
+def get_assist_sanitization_logs(session_id: Optional[str] = None):
+    from api.routers.review import get_sanitization_logs
+    return get_sanitization_logs(session_id=session_id)
+
+
+@router.get("/sanitization-cache-status")
+def get_assist_sanitization_cache_status():
+    from api.routers.review import get_sanitization_cache_status
+    return get_sanitization_cache_status()
+
+
+@router.post("/clear-sanitization-cache")
+def clear_assist_sanitization_cache():
+    from api.routers.review import clear_sanitization_cache_endpoint
+    return clear_sanitization_cache_endpoint()
+
 
 _active_stop_events: Dict[str, threading.Event] = {}
 
@@ -631,6 +1107,7 @@ def _log_simple_assist(
     planner_tokens: Optional[Dict[str, Any]] = None,
     planner_model: Optional[str] = None,
     planner_thinking_output: Optional[str] = None,
+    context_window: Optional[int] = None,
 ) -> Dict[str, Any]:
     log_entry = {
         "id": f"simple_{uuid.uuid4().hex}",
@@ -678,6 +1155,8 @@ def _log_simple_assist(
         log_entry["planner_tokens"] = planner_tokens
     if planner_model is not None:
         log_entry["planner_model"] = planner_model
+    if context_window is not None:
+        log_entry["context_window"] = context_window
     storage.save_simple_ai_log(log_entry)
     return log_entry
 
@@ -1029,23 +1508,64 @@ async def simple_assist(payload: SimpleAssistRequest):
         if payload.session_id:
             _active_stop_events[payload.session_id] = stop_event
 
+        mcp_cfg_path = None
+        marker_sid: Optional[str] = None  # set once the shared session marker is written
         try:
             if payload.harness and payload.harness not in ("api", "none"):
                 yield {"data": json.dumps({"status": "generating"})}
+                eff_sid = payload.session_id or f"assist_{uuid.uuid4().hex[:8]}"
+                endpoint_active = is_endpoint_configured()
+                # Chat harnesses edit files too, so they get the bridge (sanitized
+                # reads, scene search, delegated explicit edits) just like edit mode.
+                if endpoint_active and mode in _BRIDGE_MODES:
+                    mcp_cfg_path = create_ephemeral_mcp_config(eff_sid, harness_id=payload.harness)
+                else:
+                    cleanup_ephemeral_mcp_config(storage.workspace_dir / ".agents" / "mcp_config.json")
                 # Resolve the active file first and flush the editor buffer
                 # so the agent operates on fresh file state.
                 active_path = None
-                if payload.active_filename:
+                if payload.active_file_path:
+                    active_path = next(
+                        (f.get("path") for f in (payload.available_files or [])
+                         if f.get("path") == payload.active_file_path),
+                        payload.active_file_path,
+                    )
+                elif payload.active_filename:
                     active_path = next(
                         (f.get("path") for f in (payload.available_files or [])
                          if f.get("name") == payload.active_filename),
                         None,
                     )
-                    if active_path:
-                        try:
+                if active_path:
+                    try:
+                        # Guard against cross-file overwrites when a stale buffer from a
+                        # different file is submitted alongside a newly selected active_path.
+                        should_flush = True
+                        incoming = (payload.content or "").strip()
+                        if incoming:
+                            try:
+                                existing_disk = storage.read_input_file(active_path).strip()
+                            except Exception:
+                                existing_disk = ""
+                            if existing_disk and existing_disk != incoming:
+                                for other_f in (payload.available_files or []):
+                                    other_path = other_f.get("path")
+                                    if not other_path or other_path == active_path:
+                                        continue
+                                    try:
+                                        if storage.read_input_file(other_path).strip() == incoming:
+                                            should_flush = False
+                                            print(
+                                                f"Skipping pre-flush for {active_path}: payload content "
+                                                f"matches {other_path}, preventing cross-file overwrite."
+                                            )
+                                            break
+                                    except Exception:
+                                        continue
+                        if should_flush:
                             storage.update_input_file(active_path, payload.content)
-                        except Exception as e:
-                            print(f"Harness pre-flush failed for {active_path}: {e}")
+                    except Exception as e:
+                        print(f"Harness pre-flush failed for {active_path}: {e}")
                 loop = asyncio.get_running_loop()
                 harness_t0 = time.perf_counter()
                 if mode == "edit":
@@ -1083,7 +1603,9 @@ async def simple_assist(payload: SimpleAssistRequest):
                     # answer with prose instead of editing (12 reads, 0 edits
                     # observed on opencode build).
                     system_prompt = load_simple_prompt("harness-edit.md").strip()
-                    harness_prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
+                    nsfw_edit_directive = _bridge_directive("`INSTRUCTION`") if endpoint_active else ""
+                    base_harness_prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
+                    harness_prompt = f"{nsfw_edit_directive}{base_harness_prompt}"
                 else:
                     # Same chat composition as the endpoint path minus history
                     # (the resumed harness conversation remembers it), plus a
@@ -1099,6 +1621,8 @@ async def simple_assist(payload: SimpleAssistRequest):
                         parts.append(index_line)
                     parts.append(f"--- USER MESSAGE ---\n{user_message}")
                     harness_prompt = "\n\n".join(parts)
+                    if endpoint_active:
+                        harness_prompt = _bridge_directive("the USER MESSAGE") + harness_prompt
                 # Resume the harness conversation for this Margin session when
                 # one exists — follow-ups continue with full context instead
                 # of re-reading the workspace. First turns start fresh.
@@ -1110,12 +1634,19 @@ async def simple_assist(payload: SimpleAssistRequest):
                 argv = _resolve_harness_argv(
                     payload.harness, harness_prompt, workspace, mode=mode,
                     resume_id=resume_id,
+                    mcp_config_path=str(mcp_cfg_path) if mcp_cfg_path else None,
                 )
                 loop = asyncio.get_running_loop()
                 hqueue: asyncio.Queue = asyncio.Queue()
                 stream = HARNESS_DESCRIPTORS[payload.harness].get("stream")
                 codex_state: dict = {}
-                loop.create_task(run_harness(argv, workspace, stop_event, hqueue))
+                agy_state: dict = {}
+                extra_env = {"MARGIN_WORKSPACE_DIR": workspace}
+                extra_env["MARGIN_SESSION_ID"] = eff_sid
+                extra_env.update(harness_mcp_env(payload.harness, str(mcp_cfg_path) if mcp_cfg_path else None))
+                write_shared_session_marker(eff_sid, Path(workspace))
+                marker_sid = eff_sid
+                loop.create_task(run_harness(argv, workspace, stop_event, hqueue, extra_env=extra_env))
                 full_harness_output = ""
                 full_harness_thinking = ""
                 harness_returncode = 0
@@ -1144,7 +1675,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                                 elif stream == "claude":
                                     events = _parse_claude_line(line)
                                 elif stream == "agy":
-                                    events = _parse_agy_line(line)
+                                    events = _parse_agy_line(line, agy_state)
                                 else:
                                     events = _parse_opencode_line(line)
                                 for qtype, qval in events:
@@ -1155,10 +1686,20 @@ async def simple_assist(payload: SimpleAssistRequest):
                                         full_harness_thinking += qval
                                         yield {"data": json.dumps({"status": "thinking_chunk", "chunk": qval})}
                                     elif qtype == "tool":
-                                        tool_calls.append(qval)
+                                        _record_tool_call(tool_calls, qval)
                                         if _is_write_tool(qval["tool"], qval.get("path"), qval.get("detail") or ""):
                                             did_write = True
-                                        tool_evt = {"status": "tool", "tool": qval["tool"], "detail": qval["detail"]}
+                                        tool_evt = {
+                                            "status": "tool",
+                                            "tool": qval["tool"],
+                                            "detail": qval.get("detail", ""),
+                                            "action": qval.get("action", ""),
+                                            "state": qval.get("state", "done"),
+                                            "start_time": qval.get("start_time"),
+                                            "end_time": qval.get("end_time"),
+                                            "duration_s": qval.get("duration_s"),
+                                            "error": qval.get("error"),
+                                        }
                                         if qval.get("path"):
                                             tool_evt["path"] = qval["path"]
                                         yield {"data": json.dumps(tool_evt)}
@@ -1208,6 +1749,16 @@ async def simple_assist(payload: SimpleAssistRequest):
                     storage.set_harness_session(
                         payload.session_id, payload.harness, harness_session_id
                     )
+                for tc in tool_calls:
+                    if tc.get("state") == "running":
+                        tc["state"] = "done"
+                        if not tc.get("end_time"):
+                            tc["end_time"] = datetime.utcnow().isoformat()
+                        if tc.get("duration_s") is None and tc.get("start_time"):
+                            try:
+                                tc["duration_s"] = round(max(0.1, datetime.fromisoformat(tc["end_time"]).timestamp() - datetime.fromisoformat(tc["start_time"]).timestamp()), 1)
+                            except Exception:
+                                tc["duration_s"] = 0.1
                 await loop.run_in_executor(
                     None,
                     lambda: _log_simple_assist(
@@ -1231,6 +1782,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                         thinking_output=full_harness_thinking or None,
                         tool_calls=tool_calls or None,
                         duration_s=round(time.perf_counter() - harness_t0, 2),
+                        context_window=HARNESS_DESCRIPTORS.get(payload.harness, {}).get("context_window"),
                     )
                 )
                 yield {"data": json.dumps({"status": "harness_done", "harness": payload.harness})}
@@ -1501,6 +2053,10 @@ async def simple_assist(payload: SimpleAssistRequest):
         finally:
             if payload.session_id and payload.session_id in _active_stop_events:
                 del _active_stop_events[payload.session_id]
+            if mcp_cfg_path:
+                cleanup_ephemeral_mcp_config(mcp_cfg_path)
+            if marker_sid:
+                clear_shared_session_marker(marker_sid)
 
     return EventSourceResponse(event_generator())
 

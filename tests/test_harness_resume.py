@@ -1,5 +1,9 @@
+import asyncio
 import json
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,7 +40,7 @@ class TestResumeArgv(unittest.TestCase):
         argv = assist._resolve_harness_argv(
             "opencode", "do it", "/tmp/w", mode="edit", resume_id="ses_abc")
         self.assertTrue(_subseq(argv, ["run", "--session", "ses_abc"]))
-        self.assertEqual(argv[-1], "do it")
+        self.assertEqual(argv.stdin_data, b"do it")
 
     def test_opencode_fresh_has_no_resume(self):
         argv = assist._resolve_harness_argv("opencode", "do it", "/tmp/w")
@@ -46,20 +50,88 @@ class TestResumeArgv(unittest.TestCase):
         argv = assist._resolve_harness_argv(
             "claude-code", "do it", "/tmp/w", mode="chat", resume_id="sid-1")
         self.assertTrue(_subseq(argv, ["--resume", "sid-1"]))
-        self.assertEqual(argv[-1], "do it")
+        # -p with no positional: the prompt comes from stdin
+        self.assertEqual(argv[-1], "-p")
+        self.assertEqual(argv.stdin_data, b"do it")
 
     def test_codex_resume_subcommand(self):
         argv = assist._resolve_harness_argv(
             "codex", "do it", "/tmp/w", mode="edit", resume_id="tid-1")
         self.assertTrue(_subseq(argv, ["exec", "resume", "tid-1"]))
-        self.assertEqual(argv[-1], "do it")
+        self.assertEqual(argv[-1], "-")
+        self.assertEqual(argv.stdin_data, b"do it")
 
     def test_agy_resume_flag_before_print(self):
         argv = assist._resolve_harness_argv(
             "agy", "do it", "/tmp/w", mode="edit", resume_id="cid-1")
         self.assertTrue(_subseq(argv, ["--conversation", "cid-1"]))
-        # agy's --print swallows the next arg, so the prompt stays last.
-        self.assertEqual(argv[-2:], ["--print", "do it"])
+        # agy's --print swallows the next arg, so it stays last (with an empty value)
+        self.assertEqual(argv[-4:], ["--input-format", "stream-json", "--print", ""])
+        self.assertIn("--output-format", argv)  # stream-json input requires it
+        self.assertEqual(json.loads(argv.stdin_data.decode("utf-8")),
+                         {"event": "user", "message": {"content": "do it"}})
+
+
+class TestPromptNeverInArgv(unittest.TestCase):
+    """Regression: the prompt went in argv, and on Windows a command line over 32,767
+    chars fails with WinError 206 "The filename or extension is too long"."""
+
+    HARNESSES = ("opencode", "claude-code", "codex", "agy")
+
+    def setUp(self):
+        for patcher in (
+            mock.patch.object(assist.harness_env, "which_harness",
+                              return_value="/usr/bin/harness"),
+            mock.patch.object(assist.storage, "get_settings", return_value={}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_long_prompt_keeps_command_line_short(self):
+        prompt = "--- MARGIN DIRECTIVE ---\n" + ("Chapter text. " * 5000) + "\nsmart “quotes” é"
+        self.assertGreater(len(prompt), 40000)
+        for harness in self.HARNESSES:
+            argv = assist._resolve_harness_argv(harness, prompt, "/tmp/w", mode="review")
+            self.assertLess(len(subprocess.list2cmdline(argv)), 2000, harness)
+            self.assertFalse(any("Chapter text." in a for a in argv), harness)
+
+    def test_stdin_round_trips_prompt(self):
+        prompt = "--- MARGIN ---\nline two\n“é”"
+        for harness in self.HARNESSES:
+            data = assist._resolve_harness_argv(harness, prompt, "/tmp/w").stdin_data.decode("utf-8")
+            if harness == "agy":
+                self.assertEqual(data.count("\n"), 1)  # exactly one NDJSON turn
+                data = json.loads(data)["message"]["content"]
+            self.assertEqual(data, prompt, harness)
+
+
+class TestRunHarnessFeedsStdin(unittest.TestCase):
+
+    def test_large_prompt_reaches_child_stdin(self):
+        # A real child that echoes stdin's length; the prompt exceeds both the Windows
+        # command-line cap and a pipe buffer, so it also guards the writer-thread deadlock.
+        script = "import sys; d = sys.stdin.buffer.read(); sys.stdout.write(str(len(d)))"
+        argv = assist.HarnessArgv([sys.executable, "-c", script])
+        argv.stdin_data = b"x" * 200_000
+
+        async def run():
+            queue: asyncio.Queue = asyncio.Queue()
+            await asyncio.wait_for(
+                assist.run_harness(argv, tempfile.gettempdir(), threading.Event(), queue), timeout=30)
+            out, rc = "", None
+            while not queue.empty():
+                kind, val = queue.get_nowait()
+                if kind == "chunk":
+                    out += val
+                elif kind == "done":
+                    rc = val
+                elif kind == "error":
+                    raise val
+            return out, rc
+
+        out, rc = asyncio.run(run())
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "200000")
 
     def test_unknown_harness_raises(self):
         with self.assertRaises(ValueError):

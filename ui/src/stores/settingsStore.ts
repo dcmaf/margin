@@ -25,6 +25,7 @@ export interface AppSettings {
   active_endpoint: string | null
   default_harness?: string
   harnesses?: Record<string, { executable?: string; model?: string; context_window?: number }>
+  nsfw_mcp_enabled?: boolean
   is_thinking?: boolean
   theme?: 'light' | 'dark' | 'system'
   theme_family?: 'sand' | 'notion' | 'sage' | 'blue' | 'rose'

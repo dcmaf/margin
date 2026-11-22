@@ -175,6 +175,8 @@ export function NovelEditor({
     }
   }, [flushSave])
 
+  const mode = useEditorStore((s) => s.mode)
+
   const refreshSlash = (editor: Editor) => {
     if (isDeleted) {
       setSlash(null)
@@ -391,6 +393,12 @@ export function NovelEditor({
     }
   }, [editor, setEditor])
 
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      editor.commands.syncReviewDecorations?.()
+    }
+  }, [editor, mode])
+
   const reanchorActiveIssues = useReviewIssueStore((s) => s.reanchorActiveIssues)
   useEffect(() => {
     if (editor && !editor.isDestroyed && currentFilePath) {
@@ -484,7 +492,7 @@ export function NovelEditor({
     <div className={`bg-[var(--bg)] relative ${isDeleted ? 'editor-deleted-content' : ''}`}>
       <EditorContent editor={editor} />
       {!isDeleted && showInlinePopup && <WritingBubbleMenu />}
-      {!isDeleted && <ReviewPopover editor={editor} />}
+      {!isDeleted && mode === 'review' && <ReviewPopover editor={editor} />}
       <ImageGenerateDialogHost />
       <TelemetryViewerHost />
       {editor && !isDeleted && slash && createPortal(

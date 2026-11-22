@@ -9,16 +9,20 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Search,
+  ExternalLink,
 } from 'lucide-react'
-import { useReviewIssueStore, type ReviewIssue } from '../../stores/reviewIssueStore'
+import { useReviewIssueStore, type ReviewIssue, type ReviewSourceRef } from '../../stores/reviewIssueStore'
 import { useEditorStore, type FileEntry } from '../../stores/editorStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
 import { openWorkspaceFile } from '../../lib/openFile'
 import { compareChapterPaths } from '../../lib/sessionRestoration'
 import { toast } from '../../stores/toastStore'
 import type { AssistLogEntry } from '../AssistTelemetryModal'
+import { API_BASE } from '../../lib/api'
 import { ClearQueueModal } from './ClearQueueModal'
 import { ThinkingDropdown } from '../ThinkingDropdown'
+import { CitationPreviewModal, parseSourceRef } from './CitationPreviewModal'
 
 export interface ReviewPanelProps {
   latestReviewLog?: AssistLogEntry | null
@@ -36,12 +40,40 @@ interface HoveredSnippet {
   rect: { top: number; bottom: number; left: number }
 }
 
+export function getReviewLogSummaryText(log?: AssistLogEntry | null): string {
+  if (!log || log.success === false) return ''
+  if (log.thinking_output) return log.thinking_output
+  if (log.planner_output) {
+    try {
+      const p = JSON.parse(log.planner_output)
+      if (p.reasoning) return String(p.reasoning)
+    } catch {}
+  }
+  if (log.output) {
+    const jsonStartIdx = log.output.search(/```|\{|\[/)
+    if (jsonStartIdx > 0) {
+      return log.output.slice(0, jsonStartIdx).trim()
+    }
+    if (jsonStartIdx === 0) {
+      return ''
+    }
+    const trimmed = log.output.trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('```') || trimmed.startsWith('"')) {
+      return ''
+    }
+    return trimmed
+  }
+  return ''
+}
+
 export function ReviewPanel({ latestReviewLog, onOpenTelemetry, thinkingText: propThinkingText, isWorking = false, elapsedSeconds, suggestionProgress }: ReviewPanelProps) {
   const {
     issues,
     selectedIssueId,
     selectedCategory,
     reviewThinkingText: storeThinkingText,
+    lastReviewTelemetryLog,
+    reviewLogId,
     setSelectedCategory,
     setSelectedIssueId,
     resolveIssue,
@@ -50,7 +82,24 @@ export function ReviewPanel({ latestReviewLog, onOpenTelemetry, thinkingText: pr
     clearChapterIssues,
   } = useReviewIssueStore()
 
-  const activeThinkingText = propThinkingText || storeThinkingText
+  const [fetchedLog, setFetchedLog] = useState<AssistLogEntry | null>(null)
+
+  useEffect(() => {
+    if (!latestReviewLog && !lastReviewTelemetryLog && reviewLogId) {
+      fetch(`${API_BASE}/api/assist/simple/logs`)
+        .then(r => r.ok ? r.json() : [])
+        .then((logs: AssistLogEntry[]) => {
+          const found = logs.find(l => l.id === reviewLogId)
+          if (found) setFetchedLog(found)
+        })
+        .catch(() => {})
+    } else if (!reviewLogId && !latestReviewLog && !lastReviewTelemetryLog) {
+      setFetchedLog(null)
+    }
+  }, [latestReviewLog, lastReviewTelemetryLog, reviewLogId])
+
+  const effectiveReviewLog = latestReviewLog || lastReviewTelemetryLog || fetchedLog || null
+  const activeThinkingText = propThinkingText || storeThinkingText || (isWorking ? '' : getReviewLogSummaryText(effectiveReviewLog))
 
   const currentFilePath = useEditorStore(s => s.currentFilePath)
   const editor = useEditorStore(s => s.editor)
@@ -59,6 +108,7 @@ export function ReviewPanel({ latestReviewLog, onOpenTelemetry, thinkingText: pr
   const [collapsedChapters, setCollapsedChapters] = useState<Record<string, boolean>>({})
   const [hoveredSnippet, setHoveredSnippet] = useState<HoveredSnippet | null>(null)
   const [showClearModal, setShowClearModal] = useState(false)
+  const [activeCitationSourceRef, setActiveCitationSourceRef] = useState<ReviewSourceRef | string | null>(null)
   const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const popupRef = useRef<HTMLDivElement>(null)
 
@@ -217,6 +267,8 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
         } catch (e) {
           console.warn('Could not scroll to issue position:', e)
         }
+        liveEditor.commands.setTextSelection({ from: range.from, to: range.to })
+        liveEditor.commands.syncReviewDecorations?.()
       }
     }
   }
@@ -288,8 +340,8 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
 
   return (
     <div className="flex-1 min-h-0 flex flex-col w-full h-full overflow-hidden gap-3 text-xs font-sans select-none">
-      {/* Empty State */}
-      {issues.length === 0 && !isWorking && !activeThinkingText && (
+      {/* Empty State when no review has been performed */}
+      {issues.length === 0 && !isWorking && !activeThinkingText && (!effectiveReviewLog || effectiveReviewLog.success === false) && !reviewLogId && (
         <div className="flex flex-col items-center justify-center p-8 text-center text-[var(--text-muted)] gap-2 my-auto select-none">
           <Sparkles className="w-8 h-8 opacity-30 stroke-[1.5]" />
           <p className="text-[12px] font-medium text-[var(--text-heading)]">No active review issues.</p>
@@ -310,14 +362,15 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
         </div>
       )}
 
-      {/* Triage Queue Header & Category Filters (remains visible while scrolling) */}
-      {(issues.length > 0 || activeThinkingText) && (
+      {/* Triage Queue Header & Category Filters (visible if issues exist, review output exists, or telemetry log exists) */}
+      {(issues.length > 0 || activeThinkingText || (effectiveReviewLog && effectiveReviewLog.success !== false) || reviewLogId) && (
         <div className="flex flex-col gap-2 shrink-0">
-          {/* Thinking process widget above triage queue header */}
+          {/* Thinking process / review commentary widget above triage queue header */}
           {activeThinkingText && (
             <div className="self-start w-full px-1">
               <ThinkingDropdown
                 text={activeThinkingText}
+                title={issues.length === 0 ? 'Review Output & Commentary' : 'Thought Process'}
                 defaultOpen={isWorking}
                 isStreaming={isWorking}
                 elapsedSeconds={elapsedSeconds}
@@ -325,42 +378,79 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
             </div>
           )}
 
-          {issues.length > 0 && (
-            <>
-              <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-2">
-              <span className="text-[12px] font-medium text-[var(--text-heading)]">Triage Queue</span>
-              <span className="text-[11px] text-[var(--text-muted)]">
-                ({pendingCount} pending / {issues.length} total)
+              <span className="text-[12px] font-medium text-[var(--text-heading)]">
+                {issues.length > 0 ? 'Triage Queue' : 'Review Results'}
               </span>
+              {issues.length > 0 && (
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  ({pendingCount} pending / {issues.length} total)
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
-              {latestReviewLog && onOpenTelemetry && (
+              {!isWorking && (effectiveReviewLog || reviewLogId) && onOpenTelemetry && (
                 <button
-                  onClick={() => onOpenTelemetry(latestReviewLog)}
+                  data-testid="open-telemetry-button"
+                  onClick={async () => {
+                    if (effectiveReviewLog) {
+                      onOpenTelemetry(effectiveReviewLog)
+                      return
+                    }
+                    if (reviewLogId) {
+                      try {
+                        const res = await fetch(`${API_BASE}/api/assist/simple/logs`)
+                        if (res.ok) {
+                          const logs = await res.json()
+                          const found = logs.find((l: any) => l.id === reviewLogId)
+                          if (found) {
+                            onOpenTelemetry(found)
+                            return
+                          }
+                        }
+                      } catch {}
+                    }
+                  }}
                   className="flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] transition-colors cursor-pointer shadow-2xs"
                   title="Open detailed review telemetry and context breakdown"
                 >
                   <Activity className="w-3 h-3 text-[var(--accent-brown)]" />
                   <span>Telemetry</span>
-                  {latestReviewLog.total_tokens ? (
-                    <span className="font-mono text-[9px] text-[var(--text-muted)]">
-                      · {latestReviewLog.total_tokens.toLocaleString()} toks
-                    </span>
-                  ) : null}
+                  {(() => {
+                    const logToks =
+                      effectiveReviewLog?.total_tokens && effectiveReviewLog.total_tokens > 0
+                        ? effectiveReviewLog.total_tokens
+                        : effectiveReviewLog
+                          ? Math.round(
+                              ((effectiveReviewLog.system_prompt?.length || 0) +
+                                (effectiveReviewLog.user_prompt?.length || 0) +
+                                (effectiveReviewLog.thinking_output?.length || 0) +
+                                (effectiveReviewLog.output?.length || 0)) /
+                                3.8
+                            )
+                          : 0
+                    return logToks > 0 ? (
+                      <span className="font-mono text-[9px] text-[var(--text-muted)]">
+                        · {logToks.toLocaleString()} toks
+                      </span>
+                    ) : null
+                  })()}
                 </button>
               )}
 
-              <button
-                data-testid="clear-all-issues-button"
-                onClick={() => setShowClearModal(true)}
-                className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
-                title="Clear all issues"
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>Clear All</span>
-              </button>
+              {issues.length > 0 && (
+                <button
+                  data-testid="clear-all-issues-button"
+                  onClick={() => setShowClearModal(true)}
+                  className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
+                  title="Clear all issues"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear All</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -378,7 +468,18 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
             </div>
           )}
 
-          {/* Dynamic Filter Pills */}
+
+          {issues.length === 0 && !isWorking && (
+            <div className="flex flex-col items-center justify-center p-6 text-center text-[var(--text-muted)] gap-1.5 select-none border border-[var(--border-subtle)] rounded-[8px] bg-[var(--bg-elevated)]/40 my-2 animate-fade-in">
+              <Check className="w-5 h-5 text-[var(--accent-brown)] opacity-70" />
+              <p className="text-[11.5px] font-medium text-[var(--text-heading)]">Review complete: no issues discovered.</p>
+              <p className="text-[10.5px] text-[var(--text-secondary)]">The chapter satisfies all verified continuity and style guidelines.</p>
+            </div>
+          )}
+
+          {issues.length > 0 && (
+            <>
+              {/* Dynamic Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 px-1 scrollbar-none">
             <button
               onClick={() => setSelectedCategory('all')}
@@ -538,6 +639,30 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                           >
                             &rarr; {issue.suggested_replacement}
                           </div>
+
+                          {/* Source Citation Badge if present */}
+                          {issue.source_ref && (() => {
+                            const { filePath, lineHint } = parseSourceRef(issue.source_ref)
+                            const label = `${filePath.split('/').pop() || filePath}${lineHint ? `:${lineHint}` : ''}`
+                            return (
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  data-testid={`citation-badge-${issue.id}`}
+                                  onClick={e => {
+                                    e.stopPropagation()
+                                    setActiveCitationSourceRef(issue.source_ref || null)
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--accent-brown)] text-[var(--text-accent)] text-[10px] transition-colors cursor-pointer"
+                                  title="Inspect cited source passage"
+                                >
+                                  <Search className="w-2.5 h-2.5 text-[var(--accent-brown)]" />
+                                  <span className="font-mono truncate max-w-[150px]">Ref: [{label}]</span>
+                                  <ExternalLink className="w-2 h-2 opacity-60" />
+                                </button>
+                              </div>
+                            )
+                          })()}
 
                           {/* Quick Actions */}
                           {isPending ? (
@@ -721,6 +846,13 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
         }}
         totalCount={issues.length}
         pendingCount={pendingCount}
+      />
+
+      {/* Source Citation Preview Modal */}
+      <CitationPreviewModal
+        isOpen={Boolean(activeCitationSourceRef)}
+        onClose={() => setActiveCitationSourceRef(null)}
+        sourceRef={activeCitationSourceRef}
       />
     </div>
   )
