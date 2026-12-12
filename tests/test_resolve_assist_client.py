@@ -24,7 +24,7 @@ class TestResolveSimpleAssistClient(unittest.TestCase):
     def resolve(self, settings):
         with patch.object(assist.storage, "get_settings", return_value=settings), \
              patch.object(assist.llm, "LLMClient", FakeClient):
-            return assist._resolve_simple_assist_client()
+            return assist.resolve_simple_assist_client()
 
     def test_valid_endpoint_builds_client_from_settings(self):
         ep = {"url": "http://localhost:1234/v1", "api_key": "k",
