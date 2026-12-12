@@ -24,15 +24,26 @@ export function toDisplaySrc(src: string): string {
   return `${API_BASE}/api/workspace/media/${cleaned}`
 }
 
-async function handleMediaResponse(res: Response): Promise<string> {
-  if (!res.ok) {
-    let detail = 'Image upload failed'
-    try {
-      const data = await res.json()
-      if (data?.detail) detail = data.detail
-    } catch { /* ignore */ }
-    throw new Error(detail)
+/** The API's `detail` message for a failed response, else `fallback`. */
+async function detailOr(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json()
+    if (data?.detail) return String(data.detail)
+  } catch {
+    // Body is not JSON (proxy error page, empty body): use the fallback.
   }
+  return fallback
+}
+
+/** The caller's signal (if any) combined with a hard timeout, so a
+ *  caller-supplied signal never removes the timeout. */
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+async function handleMediaResponse(res: Response): Promise<string> {
+  if (!res.ok) throw new Error(await detailOr(res, 'Image upload failed'))
   const data = await res.json()
   if (!data?.path) throw new Error('Image upload failed')
   return data.path as string
@@ -65,6 +76,8 @@ export interface GenerateImageInput {
   prompt: string
   styleName?: string | null
   referencePath?: string | null
+  /** Image provider entry id for this request only; null = the default. */
+  endpointId?: string | null
   signal?: AbortSignal
 }
 
@@ -73,6 +86,13 @@ export interface GenerateImageResult {
   /** ComfyUI seed actually submitted (mapped runs); otherwise null. */
   seed: number | null
 }
+
+/** Browser-side bound for one generation. The server enforces the real,
+ *  per-provider timeout (Settings → Imagine, up to 3600 s for slow local
+ *  ComfyUI or LM Studio runs — api/services/image_providers.py
+ *  MAX_GENERATION_TIMEOUT_S) and always answers first; this only guards
+ *  against a server that never responds. */
+const GENERATE_TIMEOUT_MS = (3600 + 120) * 1000
 
 /** Margin media boundary for AI generation: POST /api/images/generate. */
 export async function generateImage(input: GenerateImageInput): Promise<GenerateImageResult> {
@@ -83,20 +103,114 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       prompt: input.prompt,
       style_name: input.styleName ?? null,
       reference_path: input.referencePath ?? null,
+      endpoint_id: input.endpointId ?? null,
     }),
-    signal: input.signal ?? AbortSignal.timeout(180000),
+    signal: withTimeout(input.signal, GENERATE_TIMEOUT_MS),
   })
-  if (!res.ok) {
-    let detail = 'Image generation failed'
-    try {
-      const data = await res.json()
-      if (data?.detail) detail = data.detail
-    } catch { /* ignore */ }
-    throw new Error(detail)
-  }
+  if (!res.ok) throw new Error(await detailOr(res, 'Image generation failed'))
   const data = await res.json()
   if (!data?.path) throw new Error('Image generation failed')
-  return { path: data.path as string, seed: (data.seed as number | null) ?? null }
+  return {
+    path: data.path as string,
+    seed: (data.seed as number | null) ?? null,
+  }
+}
+
+export interface DraftImagePromptInput {
+  /** Manuscript text from the start of the document up to the insertion point. */
+  textBefore: string
+  /** What the author already typed — used as guidance. */
+  guidance?: string
+  styleName?: string | null
+  /** Image provider entry id whose prompt limit applies; null = the default. */
+  endpointId?: string | null
+  signal?: AbortSignal
+}
+
+export interface DraftImagePromptResult {
+  prompt: string
+  /** Provider prompt limit in characters (null = none known). */
+  limit: number | null
+  /** Characters available to the prompt after the look (null = no limit). */
+  budget: number | null
+  /** True when the model overshot and the prompt was trimmed to fit. */
+  trimmed: boolean
+  contextFiles: string[]
+}
+
+/** Draft an Imagine prompt from the scene: POST /api/images/prompt. */
+export async function draftImagePrompt(input: DraftImagePromptInput): Promise<DraftImagePromptResult> {
+  const res = await fetch(`${API_BASE}/api/images/prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text_before: input.textBefore,
+      guidance: input.guidance ?? '',
+      style_name: input.styleName ?? null,
+      endpoint_id: input.endpointId ?? null,
+    }),
+    // Above the server's own 270 s drafting deadline (api/routers/images.py
+    // _DRAFT_DEADLINE_S), so the server reports a timeout first.
+    signal: withTimeout(input.signal, 300000),
+  })
+  if (!res.ok) throw new Error(await detailOr(res, 'Prompt drafting failed'))
+  const data = await res.json()
+  if (!data?.prompt) throw new Error('Prompt drafting failed')
+  return {
+    prompt: data.prompt as string,
+    limit: (data.limit as number | null) ?? null,
+    budget: (data.budget as number | null) ?? null,
+    trimmed: Boolean(data.trimmed),
+    contextFiles: (data.context_files as string[]) ?? [],
+  }
+}
+
+export interface ImageOrigin {
+  /** False when the image has no generation log (uploaded or pruned). */
+  found: boolean
+  /** Original text-to-image prompt, following "Imagine again" edits back. */
+  prompt: string
+  style: string | null
+  /** True when the image was produced by an edit of an earlier image. */
+  edited: boolean
+}
+
+/** Look up the original prompt behind a generated image. */
+export async function getImageOrigin(path: string): Promise<ImageOrigin> {
+  const res = await fetch(`${API_BASE}/api/images/origin?path=${encodeURIComponent(path)}`, {
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!res.ok) throw new Error('Could not look up the original prompt')
+  const data = await res.json()
+  return {
+    found: Boolean(data?.found),
+    prompt: (data?.prompt as string) ?? '',
+    style: (data?.style as string | null) ?? null,
+    edited: Boolean(data?.edited),
+  }
+}
+
+/** Position of the first image showing `src`, or null when there is none. */
+export function findImagePos(editor: Editor, src: string): number | null {
+  let foundPos: number | null = null
+  editor.state.doc.descendants((node, pos) => {
+    if (foundPos != null) return false
+    if (node.type.name === 'image' && node.attrs.src === src) {
+      foundPos = pos
+      return false
+    }
+    return true
+  })
+  return foundPos
+}
+
+/** Swap the src of the image currently showing `fromSrc` (first match).
+ *  Returns false when that image is no longer in the document. */
+export function replaceImageSrc(editor: Editor, fromSrc: string, toSrc: string): boolean {
+  const foundPos = findImagePos(editor, fromSrc)
+  if (foundPos == null) return false
+  editor.chain().focus().setNodeSelection(foundPos).updateAttributes('image', { src: toSrc }).run()
+  return true
 }
 
 /** Insert a stored `assets/...` image at the current selection. */

@@ -1,11 +1,15 @@
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import Any, Dict, Optional
-from datetime import datetime, timezone
 
 from api.services.file_storage import storage
 from api.services.image_providers import (
     compose_final_prompt,
+    entry_model,
     extract_comfy_image_candidates,
     extract_comfy_seed_candidates,
     extract_comfy_text_candidates,
@@ -22,6 +26,37 @@ class GenerateImageRequest(BaseModel):
     prompt: str = ""
     style_name: Optional[str] = None
     reference_path: Optional[str] = None
+    # Per-request provider override (the Imagine dialog's picker); the
+    # saved default `active_image_endpoint` is never changed.
+    endpoint_id: Optional[str] = None
+
+
+class DraftPromptRequest(BaseModel):
+    # Manuscript text from the start of the chapter up to the insertion point.
+    text_before: str = ""
+    # Whatever the author already typed — treated as guidance, not replaced blindly.
+    guidance: str = ""
+    style_name: Optional[str] = None
+    endpoint_id: Optional[str] = None
+
+
+def _normalize_path(path: Optional[str]) -> str:
+    return (path or "").replace("\\", "/").strip()
+
+
+def _settings_for(endpoint_id: Optional[str]) -> Dict[str, Any]:
+    """Settings with the request's provider swapped in as the active one,
+    in memory only. Unknown ids are a client error, never a silent
+    fallback to a different provider."""
+    settings = storage.get_settings()
+    wanted = (endpoint_id or "").strip()
+    if wanted:
+        entries = settings.get("image_endpoints")
+        if not isinstance(entries, dict) or not isinstance(entries.get(wanted), dict):
+            raise HTTPException(status_code=400,
+                                detail=f"Image provider {wanted!r} no longer exists — pick another in the Imagine dialog.")
+        settings = {**settings, "active_image_endpoint": wanted}
+    return settings
 
 
 class ComfyAnalyzeRequest(BaseModel):
@@ -33,9 +68,70 @@ def get_image_styles():
     return {"styles": list_styles(storage.get_settings())}
 
 
+@router.get("/provider-defaults")
+def get_provider_defaults():
+    """Known provider/model prompt limits and generation timeouts, for the
+    settings placeholders. These backend tables are the only copy; the UI
+    matches against them."""
+    from api.services import image_prompt as ipr
+    from api.services import image_providers as ipv
+
+    return {
+        "limits": ipr.known_limits_table(),
+        # Built-in look prompts, so the Imagine dialogs can count the look's
+        # share of the limit (overrides and custom looks are in settings).
+        "builtin_styles": {k: v for k, v in ipv.BUILTIN_STYLES.items() if v},
+        "look_separator": ipr.LOOK_SEPARATOR,
+        "aliases": ipr.provider_aliases(),
+        "timeouts": {
+            "defaults": dict(ipv.DEFAULT_GENERATION_TIMEOUT_S),
+            "min": ipv.MIN_GENERATION_TIMEOUT_S,
+            "max": ipv.MAX_GENERATION_TIMEOUT_S,
+        },
+    }
+
+
 @router.get("/logs")
 def get_image_logs():
     return {"logs": storage.get_image_logs()}
+
+
+@router.get("/origin")
+def get_image_origin(path: str):
+    """The original text-to-image prompt and look behind an image.
+
+    Images re-made with "Imagine again" are logged with the *edit*
+    instruction and the image they edited as reference, so the chain is
+    followed back to the first text-only generation. `found` is false when
+    the image has no log (uploaded, or pruned from the 100-entry history)."""
+    logs = storage.get_image_logs()
+    by_path: Dict[str, Dict[str, Any]] = {}
+    for entry in logs:  # sorted oldest first — later runs win
+        p = _normalize_path(entry.get("path"))
+        if p:
+            by_path[p] = entry
+
+    current = by_path.get(_normalize_path(path))
+    if current is None:
+        return {"found": False, "prompt": "", "style": None, "edited": False}
+    edited = False
+    seen = set()
+    while current.get("reference_path") and current.get("path") not in seen:
+        seen.add(current.get("path"))
+        ref = _normalize_path(current.get("reference_path"))
+        parent = by_path.get(ref) if ref else None
+        if parent is None:
+            break
+        current = parent
+        edited = True
+    # If the chain ends at an edit whose source is gone, its instruction is
+    # the best prompt there is — still useful as a starting point.
+    return {
+        "found": True,
+        "prompt": current.get("prompt") or "",
+        "style": current.get("style"),
+        "edited": edited or bool(current.get("reference_path")),
+    }
 
 
 @router.delete("/logs/{log_id}")
@@ -51,20 +147,25 @@ def reveal_generated_folder():
     Fixed directory only — no user input, nothing to traverse."""
     import subprocess
     import sys
+    import shutil
 
     target = storage.generated_dir()
     try:
         if sys.platform == "darwin":
-            subprocess.Popen(["open", str(target)])
+            cmd = shutil.which("open") or "open"
+            subprocess.Popen([cmd, str(target)])
         elif sys.platform == "win32":
-            subprocess.Popen(["explorer", str(target)])
+            cmd = shutil.which("explorer") or "explorer"
+            subprocess.Popen([cmd, str(target)])
         else:
-            subprocess.Popen(["xdg-open", str(target)])
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=400, detail=f"Could not open folder: {e}")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not open folder: {e}")
-    return {"success": True, "path": f"assets/generated"}
+            cmd = shutil.which("xdg-open") or "xdg-open"
+            subprocess.Popen([cmd, str(target)])
+    except FileNotFoundError:
+        raise HTTPException(status_code=400, detail="Could not open folder: file manager not found")
+    except OSError as e:
+        print(f"Could not open folder: {e}")
+        raise HTTPException(status_code=400, detail="Could not open folder")
+    return {"success": True, "path": "assets/generated"}
 
 
 @router.post("/comfy/analyze")
@@ -85,6 +186,246 @@ def analyze_comfy_workflow(req: ComfyAnalyzeRequest):
     }
 
 
+#: Share of the text endpoint's context window spent on the manuscript
+#: excerpt and on reference files (the rest is prompt + output headroom).
+_EXCERPT_SHARE = 0.35
+_CONTEXT_SHARE = 0.30
+_CHARS_PER_TOKEN = 3
+
+#: One deadline (seconds) for both model calls of a draft. It stays under
+#: the browser's 300 s timeout, so the server gives up first and the
+#: dialog gets a real error instead of an abort while work continues.
+_DRAFT_DEADLINE_S = 270
+#: The selection step is best-effort, so it gets at most this much.
+_SELECTION_TIMEOUT_S = 90
+#: Below this, there is no point starting the final call.
+_MIN_CALL_S = 10
+#: Clock for the draft deadline (a module hook so tests can move it
+#: without touching the process-wide time.monotonic).
+_clock = time.monotonic
+
+#: What a text-endpoint call can raise: network/HTTP errors (requests),
+#: a non-JSON body (ValueError) or an unexpected response shape.
+_LLM_ERRORS = (requests.RequestException, ValueError, KeyError, IndexError, TypeError)
+
+
+def _active_image_entry(settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    entries = settings.get("image_endpoints")
+    entry = entries.get(settings.get("active_image_endpoint")) if isinstance(entries, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
+def _file_summary(f: Dict[str, Any]) -> str:
+    """Manifest description, or the file's opening when it has none."""
+    from api.services import image_prompt as ipr
+
+    summary = str(f.get("description") or "").strip()
+    if summary:
+        return summary[:ipr.SUMMARY_CHARS]
+    try:
+        return ipr.summarize_file(storage.read_input_file(f["path"]))[:ipr.SUMMARY_CHARS]
+    except (OSError, ValueError):
+        return ""
+
+
+def _pick_more_files(client, files: List[Dict[str, Any]], ignored: set, matched: List[str],
+                     scene_text: str, guidance: str, timeout: float) -> List[str]:
+    """Selection step. Folders vary by project (lore, locations, items…
+    with or without manifests), and scenes often describe a place or person
+    without naming them, so the model picks from a one-line index of every
+    remaining candidate. On any failure the name matches stand alone."""
+    from api.routers import assist
+    from api.services import image_prompt as ipr
+
+    candidates = [f for f in ipr.candidate_files(files, ignored) if f.get("path") not in matched]
+    if not candidates or timeout < _MIN_CALL_S:
+        return []
+    index = [(f["path"], _file_summary(f)) for f in candidates[:ipr.MAX_CANDIDATES]]
+    try:
+        raw = client.generate_to_completion(
+            system_prompt=assist.load_simple_prompt(ipr.SELECTION_PROMPT_FILE),
+            user_prompt=ipr.build_selection_prompt(
+                scene_text=scene_text, guidance=guidance,
+                candidates=index, preselected=matched),
+            temperature=0.1,
+            max_tokens=None,
+            timeout=timeout,
+        )
+    except _LLM_ERRORS as e:
+        print(f"Image context selection failed, using name matches only: {e}")
+        return []
+    return ipr.cap_selection(ipr.parse_selection(raw, [p for p, _ in index]))
+
+
+def _pinned_files(settings: Dict[str, Any], ignored: set, exclude: List[str]) -> List[str]:
+    from api.routers import assist
+    from api.services import image_prompt as ipr
+
+    return [p for p in (settings.get("pinned_ref_files") or [])
+            if p not in exclude and not assist.is_blocked(p, ignored)
+            and p.split("/")[0].lower() not in ipr.EXCLUDED_FOLDERS]
+
+
+def _context_blocks(paths: List[str], budget: int) -> Tuple[List[str], List[str]]:
+    """Labelled reference blocks that fit the budget, character files first
+    so the budget never drops a character's description in favour of
+    setting detail. Returns (blocks, used_paths)."""
+    from api.services import image_prompt as ipr
+
+    ordered = sorted(paths, key=lambda p: 0 if "character" in p.split("/")[0].lower() else 1)
+    blocks: List[str] = []
+    used: List[str] = []
+    remaining = budget
+    for path in ordered:
+        try:
+            content = storage.read_input_file(path).strip()
+        except (OSError, ValueError) as e:
+            print(f"Skipping unreadable context file {path!r}: {e}")
+            continue
+        block = f"{ipr.context_label(path)}\n{content}"
+        if len(block) > remaining:
+            continue
+        blocks.append(block)
+        used.append(path)
+        remaining -= len(block)
+    return blocks, used
+
+
+def _gather_context(client, settings: Dict[str, Any], scene_text: str, guidance: str, excerpt_budget: int,
+                    context_budget: int, deadline: float) -> Tuple[List[str], List[str]]:
+    """Reference context: files named in the current scene (characters first
+    by relevance), then model-picked ones, then pinned files — all subject
+    to block rules. Returns (blocks, used_paths)."""
+    from api.services import image_prompt as ipr
+
+    ignored = set(settings.get("ignored_ref_files") or [])
+    try:
+        files = storage.list_input_files()
+    except (OSError, ValueError) as e:
+        print(f"Could not list workspace files for image context: {e}")
+        files = []
+    matched = ipr.select_context_files(files, scene_text + "\n\n" + guidance, ignored)
+    picked = _pick_more_files(client, files, ignored, matched, scene_text[-excerpt_budget:], guidance,
+                              timeout=min(_SELECTION_TIMEOUT_S, deadline - _clock()))
+    pinned = _pinned_files(settings, ignored, matched + picked)
+    return _context_blocks(matched + picked + pinned, context_budget)
+
+
+@router.post("/prompt")
+def draft_image_prompt(req: DraftPromptRequest):
+    """Draft a text-to-image prompt from the scene before the insertion
+    point, who/what it mentions, and the selected look"""
+    # Local import: assist owns endpoint resolution and block rules.
+    from api.routers import assist
+    from api.services import image_prompt as ipr
+
+    deadline = _clock() + _DRAFT_DEADLINE_S
+    settings = _settings_for(req.endpoint_id)
+    try:
+        look = resolve_style_prompt(req.style_name, settings)
+        limit = ipr.prompt_char_limit(_active_image_entry(settings))
+        budget = ipr.prompt_budget(limit, look)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    client = assist.resolve_simple_assist_client()
+    window_chars = assist.get_active_context_window(settings) * _CHARS_PER_TOKEN
+    excerpt_budget = max(2000, int(window_chars * _EXCERPT_SHARE))
+    context_budget = max(2000, int(window_chars * _CONTEXT_SHARE))
+    guidance = req.guidance or ""
+    immediate, earlier, scene = ipr.build_excerpt(req.text_before or "", excerpt_budget)
+    blocks, used = _gather_context(client, settings, "\n\n".join(scene), guidance,
+                                   excerpt_budget, context_budget, deadline)
+
+    remaining = deadline - _clock()
+    if remaining < _MIN_CALL_S:
+        raise HTTPException(status_code=504, detail="Prompt drafting timed out — try again.")
+    try:
+        raw = client.generate_to_completion(
+            system_prompt="\n\n".join([assist.load_simple_prompt(ipr.PROMPT_FILE), *blocks]),
+            user_prompt=ipr.build_user_prompt(
+                guidance=guidance, immediate=immediate, earlier=earlier, look=look, budget=budget),
+            temperature=0.4,
+            max_tokens=None,
+            timeout=remaining,
+        )
+    except requests.Timeout:
+        raise HTTPException(status_code=504, detail="Prompt drafting timed out — try again.")
+    except _LLM_ERRORS as e:
+        print(f"Prompt drafting failed: {e}")
+        raise HTTPException(status_code=502, detail="Prompt drafting failed")
+
+    prompt = ipr.strip_look_echo(ipr.clean_model_output(raw), look)
+    if not prompt:
+        raise HTTPException(status_code=502, detail="The model returned an empty prompt — try again.")
+    prompt, trimmed = ipr.fit_to_budget(prompt, budget)
+    return {"prompt": prompt, "limit": limit, "budget": budget, "trimmed": trimmed, "context_files": used}
+
+
+def _check_prompt_limit(entry: Optional[Dict[str, Any]], final_prompt: str,
+                        for_edit: bool, has_look: bool) -> None:
+    """400 when prompt + look exceed the model's limit. An edit runs on
+    the entry's edit model (when one is set) and is held to its limit."""
+    from api.services import image_prompt as ipr
+
+    limit = ipr.prompt_char_limit(entry, for_edit=for_edit)
+    if limit is None or len(final_prompt) <= limit:
+        return
+    which = "edit" if ipr.uses_edit_model(entry, for_edit) else "generation"
+    raise HTTPException(
+        status_code=400,
+        detail=(f"The prompt{' plus look' if has_look else ''} is {len(final_prompt)} "
+                f"characters; the {which} model accepts {limit}. Shorten it or "
+                "raise the limit in Settings → Imagine."))
+
+
+def _log_run(run: Dict[str, Any], *, final_prompt: str, reference_path: Optional[str], path: str) -> None:
+    """Persist the run (prompt, seed, asset) for the history view. Logging
+    must never fail the generation itself."""
+    try:
+        storage.save_image_log({
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            **run,
+            "provider": run.get("provider") or "openai-compatible",
+            "final_prompt": final_prompt,
+            "reference_path": reference_path,
+            "path": path,
+        })
+    except (OSError, ValueError, TypeError) as e:
+        print(f"Could not save image log: {e}")
+
+
+#: Provider error messages that mean bad configuration or input (400), not an upstream failure.
+_CLIENT_ERROR_MARKERS = (
+    "not configured", "Unknown image provider", "Unknown image style", "Prompt is required",
+    "rejected the API key", "not found — is this", "not supported by the", "no longer matches",
+    "API format", "not API format", "is not a text field", "is not an image field",
+    "is not a seed field", "seed mapping is invalid", "needs a reference image input",
+    "needs an edit workflow", "needs a text-to-image workflow", "Settings → Images",
+    "ComfyUI workflow error", "ComfyUI rejected the workflow",
+)
+
+
+def _provider_error_status(msg: str) -> int:
+    if any(s in msg for s in _CLIENT_ERROR_MARKERS):
+        return 400
+    # A slow local server is not a broken one: say so with 504.
+    return 504 if "timed out after" in msg else 502
+
+
+def _read_reference(ref_path: str) -> bytes:
+    try:
+        full, _mime = storage.read_media(ref_path)
+        return full.read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(status_code=400, detail=f"Reference image not found: {ref_path}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except OSError as e:
+        print(f"Could not read reference image: {e}")
+        raise HTTPException(status_code=400, detail="Could not read reference image")
+
+
 @router.post("/generate")
 def generate_image(req: GenerateImageRequest):
     prompt = (req.prompt or "").strip()
@@ -95,77 +436,50 @@ def generate_image(req: GenerateImageRequest):
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt is required")
 
-    settings = storage.get_settings()
+    settings = _settings_for(req.endpoint_id)
 
     try:
         style_prompt = resolve_style_prompt(req.style_name, settings)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    reference_bytes: Optional[bytes] = None
-    if ref_path:
-        try:
-            full, _mime = storage.read_media(ref_path)
-            reference_bytes = full.read_bytes()
-        except FileNotFoundError:
-            raise HTTPException(status_code=400, detail=f"Reference image not found: {ref_path}")
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Could not read reference image: {e}")
-
+    reference_bytes = _read_reference(ref_path) if ref_path else None
     final_prompt = compose_final_prompt(prompt, style_prompt)
 
+    # A reference image makes this an edit: it runs on the entry's edit
+    # model (when one is set) and is held to that model's prompt limit.
+    for_edit = reference_bytes is not None
+    entry = _active_image_entry(settings)
+    _check_prompt_limit(entry, final_prompt, for_edit, has_look=bool(style_prompt))
+
     try:
-        provider = get_image_provider(settings)
+        provider = get_image_provider(settings, for_edit=for_edit)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     try:
         result = provider.generate(final_prompt, reference_bytes)
     except ValueError as e:
-        msg = str(e)
-        # Config/auth errors are client errors; upstream failures are 502.
-        if any(s in msg for s in ("not configured", "Unknown image provider",
-                                  "Unknown image style", "Prompt is required",
-                                  "rejected the API key", "not found — is this",
-                                  "not supported by the", "no longer matches",
-                                  "API format", "not API format",
-                                  "is not a text field",
-                                  "is not an image field",
-                                  "is not a seed field",
-                                  "seed mapping is invalid",
-                                  "needs a reference image input",
-                                  "needs an edit workflow",
-                                  "needs a text-to-image workflow",
-                                  "Settings → Images",
-                                  "ComfyUI workflow error",
-                                  "ComfyUI rejected the workflow")):
-            raise HTTPException(status_code=400, detail=msg)
-        raise HTTPException(status_code=502, detail=msg)
+        # Config/auth errors are client errors; upstream failures are 502/504.
+        raise HTTPException(status_code=_provider_error_status(str(e)), detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Image provider failed: {e}")
+        print(f"Image provider failed: {e}")
+        raise HTTPException(status_code=502, detail="Image provider failed")
 
     try:
         saved = storage.save_generated_bytes(result.data, result.mime_type)
     except ValueError as e:
-        raise HTTPException(status_code=502, detail=f"Provider returned an invalid image: {e}")
+        print(f"Provider returned an invalid image: {e}")
+        raise HTTPException(status_code=502, detail="Provider returned an invalid image")
 
-    # Persist the run (prompt, seed, asset) for the history view. Logging
-    # must never fail the generation itself.
-    try:
-        storage.save_image_log({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "prompt": prompt,
-            "final_prompt": final_prompt,
-            "style": req.style_name,
-            "provider": str(settings.get("active_image_endpoint") or "openai-compatible"),
-            "reference_path": ref_path,
-            "seed": result.seed,
-            "path": saved["path"],
-        })
-    except Exception:
-        pass
+    run = {
+        "prompt": prompt,
+        "style": req.style_name,
+        "provider": str(settings.get("active_image_endpoint") or ""),
+        "model": (entry_model(entry, for_edit) if entry else None) or None,
+        "seed": result.seed,
+    }
+    _log_run(run, final_prompt=final_prompt, reference_path=ref_path, path=saved["path"])
 
     # Backend never touches Markdown — it returns the asset path and the
     # editor inserts/swaps the reference. Seed is informational only

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from api.services.file_storage import storage
-from api.services.assist_helpers import extract_anchor_context, _load_simple_prompt
+from api.services.assist_helpers import extract_anchor_context, load_simple_prompt
 import llm
 import config
 from api.services import context_injector
@@ -451,7 +451,7 @@ async def run_harness(argv: list, cwd: str, stop_event: threading.Event, queue: 
     loop = asyncio.get_running_loop()
     await asyncio.to_thread(_run_harness_sync, argv, cwd, stop_event, queue, loop)
 
-def _resolve_simple_assist_client() -> llm.LLMClient:
+def resolve_simple_assist_client() -> llm.LLMClient:
     """Return an LLMClient configured with the active endpoint from settings.
 
     Raises HTTPException(400) when no valid endpoint is configured (none
@@ -481,7 +481,7 @@ def _resolve_simple_assist_client() -> llm.LLMClient:
     )
 
 
-def _is_blocked(filepath: str, ignored: set) -> bool:
+def is_blocked(filepath: str, ignored: set) -> bool:
     """Check if a file is blocked — either directly or via its folder's manifest."""
     folder = filepath.split('/')[0]
     manifest_path = f"{folder}/{folder.upper()}.md"
@@ -520,7 +520,7 @@ def _workspace_index_line() -> str:
             if f.name != f"{f.parent.name.upper()}.md":
                 continue
             rel = f"{f.parent.name}/{f.name}"
-            if _is_blocked(rel, ignored):
+            if is_blocked(rel, ignored):
                 continue
             names.append(rel)
     except Exception as e:
@@ -542,7 +542,7 @@ def _inject_pinned_ref_files(system_parts: list, already_seen: set) -> list:
     for pp in pinned:
         if pp in already_seen:
             continue
-        if _is_blocked(pp, ignored):
+        if is_blocked(pp, ignored):
             continue
         if pp not in available:
             continue
@@ -663,7 +663,7 @@ def _log_simple_assist(
 
 
 
-def _get_active_context_window(settings: dict) -> int:
+def get_active_context_window(settings: dict) -> int:
     active_ep = settings.get("active_endpoint")
     if active_ep:
         endpoints = settings.get("endpoints") or {}
@@ -699,7 +699,7 @@ def _build_chat_messages(
 
     history_turns = int(settings.get("history_turns", 5))
     threshold_pct = 85
-    context_window = _get_active_context_window(settings)
+    context_window = get_active_context_window(settings)
     threshold_tokens = (threshold_pct / 100.0) * context_window
 
     history_pairs = filtered_logs[-history_turns:] if history_turns > 0 else []
@@ -780,7 +780,7 @@ def run_planner(
     session_id: Optional[str] = None,
     tagged_files: Optional[List[str]] = None,
 ) -> tuple[dict, str, str, str, Optional[dict], str]:
-    system = _load_simple_prompt("simple-planner.md")
+    system = load_simple_prompt("simple-planner.md")
 
     user_prompt_lines = [f"USER_INSTRUCTION:\n{message}\n"]
 
@@ -818,7 +818,7 @@ def run_planner(
         for f in storage.workspace_dir.glob("*/*.md"):
             folder_name = f.parent.name
             if f.name == f"{folder_name.upper()}.md":
-                if _is_blocked(f"{folder_name}/{f.name}", ignored_manifests):
+                if is_blocked(f"{folder_name}/{f.name}", ignored_manifests):
                     continue
                 raw = f.read_text(encoding="utf-8")
                 if raw.strip():
@@ -829,7 +829,7 @@ def run_planner(
         user_prompt_lines.append("AVAILABLE_CONTEXT:\n" + "\n\n".join(manifest_sections))
     
     user = "\n".join(user_prompt_lines)
-    client = _resolve_simple_assist_client()
+    client = resolve_simple_assist_client()
     raw = client.generate_to_completion(
         system_prompt=system,
         user_prompt=user,
@@ -858,7 +858,7 @@ def build_generator_prompts(
     context_needed: List[str],
     available_files: List[Dict[str, str]] = None,
 ) -> tuple[str, str]:
-    system_parts = [_load_simple_prompt("simple-writer.md")]
+    system_parts = [load_simple_prompt("simple-writer.md")]
     
     available = available_files if available_files is not None else []
     available_paths = [f['path'] for f in available]
@@ -880,7 +880,7 @@ def build_generator_prompts(
                         actual_path = p
                         break
         
-        if _is_blocked(actual_path, ignored_paths):
+        if is_blocked(actual_path, ignored_paths):
             continue
             
         context_injector.inject(filepath, actual_path, system_parts, available_paths, s)
@@ -948,7 +948,7 @@ def _compose_chat_prompts(payload: SimpleAssistRequest, message: str,
     content = payload.content
     selected_text = payload.selected_text
     cursor_paragraph_text = payload.cursor_paragraph_text
-    full_system = _load_simple_prompt("simple-chat.md")
+    full_system = load_simple_prompt("simple-chat.md")
 
     settings = storage.get_settings()
     if include_history:
@@ -964,7 +964,7 @@ def _compose_chat_prompts(payload: SimpleAssistRequest, message: str,
         available = [f.get("path", "") for f in (payload.available_files or []) if isinstance(f, dict)]
         parts = [full_system]
         for p in tagged:
-            if _is_blocked(p, ignored):
+            if is_blocked(p, ignored):
                 continue
             context_injector.inject(p, p, parts, available, settings)
         full_system = "\n\n".join(parts)
@@ -1057,7 +1057,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                     # editable under Settings > Context. Without them agents
                     # answer with prose instead of editing (12 reads, 0 edits
                     # observed on opencode build).
-                    system_prompt = _load_simple_prompt("harness-edit.md").strip()
+                    system_prompt = load_simple_prompt("harness-edit.md").strip()
                     harness_prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
                 else:
                     # Same chat composition as the endpoint path minus history
@@ -1246,7 +1246,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                 )
 
                 max_toks = _pick_writer_max_tokens()
-                client = _resolve_simple_assist_client()
+                client = resolve_simple_assist_client()
 
                 queue = asyncio.Queue()
                 loop = asyncio.get_running_loop()
@@ -1343,8 +1343,8 @@ async def simple_assist(payload: SimpleAssistRequest):
             else:  # chat
                 yield {"data": json.dumps({"status": "generating"})}
 
-                system_prompt = _load_simple_prompt("simple-chat.md")
-                client = _resolve_simple_assist_client()
+                system_prompt = load_simple_prompt("simple-chat.md")
+                client = resolve_simple_assist_client()
                 full_system, user_message, settings = _compose_chat_prompts(payload, message)
 
                 messages = _build_chat_messages(payload.session_id, full_system, user_message, settings)
