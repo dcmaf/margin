@@ -58,6 +58,7 @@ def test_save_does_not_touch_the_repository_prompts(prompts):
     ".hidden.md",
     "notes.txt",
     "c:evil.md",               # drive-relative / alternate data stream
+    "bad\x00.md",              # NUL byte must be 400, not unhandled ValueError
     "x" * 300 + ".md",
 ])
 def test_rejects_unsafe_or_non_markdown_names(prompts, name):
@@ -88,3 +89,11 @@ def test_save_error_does_not_leak_paths(prompts, monkeypatch):
     assert res.status_code == 500
     assert str(prompts) not in res.text
     assert res.json()["detail"] == "Failed to save prompt."
+
+
+def test_list_prompts_skips_dotfiles_and_directories(prompts):
+    (prompts / ".hidden.md").write_bytes(b"secret\n")
+    (prompts / "subdir.md").mkdir()
+    res = TestClient(app).get("/api/assist/prompts")
+    assert res.status_code == 200
+    assert res.json() == [{"name": "simple-chat.md", "path": "simple-chat.md"}]
