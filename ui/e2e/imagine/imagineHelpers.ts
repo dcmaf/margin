@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { deflateSync } from 'zlib'
 import type { Page, Route } from '@playwright/test'
@@ -80,6 +80,27 @@ export function writeImages(wsPath: string, names: string[]): string[] {
   })
 }
 
+/** Writes variants.json with one group per list of image names. */
+export function writeVariantGroups(wsPath: string, groups: string[][]) {
+  const data = {
+    version: 1,
+    groups: Object.fromEntries(groups.map((names, g) => [`g_${g}`, {
+      variants: names.map((n, i) => ({
+        path: `assets/generated/${n}.png`, kind: i === 0 ? 'generate' : 'reimagine',
+        parent: null, created: `2026-01-01T00:00:0${i}`,
+      })),
+    }])),
+  }
+  mkdirSync(join(wsPath, 'assets', 'generated'), { recursive: true })
+  writeFileSync(join(wsPath, 'assets', 'generated', 'variants.json'), JSON.stringify(data, null, 2))
+}
+
+export function readVariantPaths(wsPath: string): string[][] {
+  const data = JSON.parse(readFileSync(join(wsPath, 'assets', 'generated', 'variants.json'), 'utf-8'))
+  return Object.values(data.groups as Record<string, { variants: { path: string }[] }>)
+    .map((g) => g.variants.map((v) => v.path))
+}
+
 /** Writes chapters/<name>.md, opens the app and the chapter. */
 export async function openChapter(page: Page, wsPath: string, markdown: string, name = 'one.md') {
   mkdirSync(join(wsPath, 'chapters'), { recursive: true })
@@ -96,11 +117,11 @@ export function editorImage(page: Page, index = 0) {
 
 /** Mocks POST /api/images/generate, answering with `path` (an existing
  *  file) and recording each request body. */
-export async function mockGenerate(page: Page, path: string) {
+export async function mockGenerate(page: Page, path: string, variants: unknown = null) {
   const bodies: Record<string, unknown>[] = []
   await page.route('**/api/images/generate', async (route: Route) => {
     bodies.push(route.request().postDataJSON())
-    await route.fulfill({ json: { path, seed: null } })
+    await route.fulfill({ json: { path, seed: null, variants } })
   })
   return bodies
 }

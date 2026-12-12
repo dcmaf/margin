@@ -3,6 +3,7 @@ import { Loader2, Maximize2, Sparkles } from 'lucide-react'
 import { useEditorStore } from '../../stores/editorStore'
 import { useImageGenStore } from '../../stores/imageGenStore'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { useImageVariantsStore } from '../../stores/imageVariantsStore'
 import { toast } from '../../stores/toastStore'
 import { draftImagePrompt, generateImage, insertStoredImageAt, replaceImageSrc } from '../../lib/media'
 import type { DraftImagePromptResult } from '../../lib/media'
@@ -147,13 +148,18 @@ function ImageGenerateDialog() {
     const ctrl = new AbortController()
     abortRef.current = ctrl
     try {
-      const { path } = await generateImage({
+      const { path, variants } = await generateImage({
         prompt: prompt.trim(),
         styleName: styleName === 'None' ? null : styleName,
         referencePath: null,
         endpointId,
+        // Re-imagine: the new image joins the replaced one's variant group.
+        replaces: dialog.replaceSrc ?? null,
         signal: ctrl.signal,
       })
+      // Recorded server-side even if the swap below is dropped, so the
+      // image stays reachable from the stepper.
+      if (variants) useImageVariantsStore.getState().put(variants)
       if (cancelledRef.current || ctrl.signal.aborted) return
       if (editor.isDestroyed) return
       if (useEditorStore.getState().currentFilePath !== fileAtStartRef.current) {

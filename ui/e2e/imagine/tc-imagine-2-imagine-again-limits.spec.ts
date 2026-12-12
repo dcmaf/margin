@@ -60,6 +60,7 @@ test.describe('Imagine again prompt limits', () => {
     expect(generate[0]).toMatchObject({
       prompt: 'make it dusk, violet shadows, a lantern',
       reference_path: first,
+      replaces: first,
       endpoint_id: 'small-edit',
     })
     await expect(editorImage(page)).toHaveAttribute('src', new RegExp(`${edited}$`))
