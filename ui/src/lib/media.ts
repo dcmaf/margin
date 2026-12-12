@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { API_BASE } from './api'
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)(\?.*)?$/i
@@ -78,6 +79,9 @@ export interface GenerateImageInput {
   referencePath?: string | null
   /** Image provider entry id for this request only; null = the default. */
   endpointId?: string | null
+  /** Path of the image this generation swaps out (Imagine again,
+   *  Re-imagine): the new image joins that image's variant group. */
+  replaces?: string | null
   signal?: AbortSignal
 }
 
@@ -85,6 +89,87 @@ export interface GenerateImageResult {
   path: string
   /** ComfyUI seed actually submitted (mapped runs); otherwise null. */
   seed: number | null
+  /** Updated variant group when `replaces` was sent. */
+  variants: ImageVariantGroup | null
+}
+
+export type ImageVariantKind = 'generate' | 'edit' | 'reimagine' | 'original'
+
+export interface ImageVariant {
+  path: string
+  kind: ImageVariantKind
+  prompt?: string
+  style?: string | null
+  provider?: string
+  model?: string | null
+  parent?: string | null
+  created?: string
+  /** False when the file is gone from assets/. */
+  exists?: boolean
+}
+
+export interface ImageVariantGroup {
+  id: string
+  /** Creation order — the order the stepper walks. */
+  variants: ImageVariant[]
+  /** Position of the looked-up path in `variants`. */
+  index: number
+}
+
+/** Variant group of an image (null when it has none): GET /api/images/variants. */
+export async function getImageVariants(path: string, signal?: AbortSignal): Promise<ImageVariantGroup | null> {
+  const res = await fetch(`${API_BASE}/api/images/variants?path=${encodeURIComponent(path)}`, {
+    signal: withTimeout(signal, 15000),
+  })
+  if (!res.ok) throw new Error(await detailOr(res, 'Could not load image variants'))
+  const data = await res.json()
+  return (data?.group as ImageVariantGroup | null) ?? null
+}
+
+export interface RemoveVariantsResult {
+  removed: string[]
+  /** Files actually deleted (generated, unreferenced by saved chapters). */
+  deleted: string[]
+  /** Files kept on disk because a chapter still uses them, or a chapter
+   *  could not be read to check. */
+  inUse: string[]
+  /** Files that could not be deleted (locked, permissions). */
+  failed: string[]
+  /** The current image's group afterwards (null when none is left). */
+  group: ImageVariantGroup | null
+}
+
+/** Remove variants from a group, optionally deleting their files. */
+export async function removeImageVariants(input: {
+  paths: string[]
+  current: string
+  deleteFiles: boolean
+  /** Chapter open in the editor and the images its live document uses;
+   *  its saved copy may lag behind, so the server checks these instead. */
+  openFile?: string | null
+  openFileImages?: string[]
+}): Promise<RemoveVariantsResult> {
+  const res = await fetch(`${API_BASE}/api/images/variants/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      paths: input.paths,
+      current: input.current,
+      delete_files: input.deleteFiles,
+      open_file: input.openFile ?? null,
+      open_file_images: input.openFileImages ?? [],
+    }),
+    signal: AbortSignal.timeout(30000),
+  })
+  if (!res.ok) throw new Error(await detailOr(res, 'Could not remove variants'))
+  const data = await res.json()
+  return {
+    removed: data.removed ?? [],
+    deleted: data.deleted ?? [],
+    inUse: data.in_use ?? [],
+    failed: data.failed ?? [],
+    group: data.group ?? null,
+  }
 }
 
 /** Browser-side bound for one generation. The server enforces the real,
@@ -104,6 +189,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
       style_name: input.styleName ?? null,
       reference_path: input.referencePath ?? null,
       endpoint_id: input.endpointId ?? null,
+      replaces: input.replaces ?? null,
     }),
     signal: withTimeout(input.signal, GENERATE_TIMEOUT_MS),
   })
@@ -113,6 +199,7 @@ export async function generateImage(input: GenerateImageInput): Promise<Generate
   return {
     path: data.path as string,
     seed: (data.seed as number | null) ?? null,
+    variants: (data.variants as ImageVariantGroup | null) ?? null,
   }
 }
 
@@ -238,6 +325,26 @@ export function insertStoredImageAt(editor: Editor, pos: number, path: string, a
     .setTextSelection(at)
     .splitBlock()
     .setImage({ src: path, alt })
-    .splitBlock()
+    // setImage leaves a NodeSelection on the (block) image, where splitBlock
+    // is a no-op — the image ended up glued to the next paragraph. Open the
+    // fresh paragraph explicitly instead and put the cursor in it.
+    .command(({ tr, dispatch }) => {
+      const { selection } = tr
+      let imageEnd = -1
+      if (selection instanceof NodeSelection && selection.node.type.name === 'image') {
+        imageEnd = selection.to
+      } else {
+        const before = selection.$from.nodeBefore
+        if (before?.type.name === 'image') imageEnd = selection.from
+      }
+      if (imageEnd < 0) return true
+      const paragraph = tr.doc.type.schema.nodes.paragraph
+      if (!paragraph) return true
+      if (dispatch) {
+        tr.insert(imageEnd, paragraph.create())
+        tr.setSelection(TextSelection.create(tr.doc, imageEnd + 1))
+      }
+      return true
+    })
     .run()
 }

@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from api.services.file_storage import storage
+from api.services.image_variants import normalize_path
 from api.services.image_providers import (
     compose_final_prompt,
     entry_model,
@@ -29,6 +30,21 @@ class GenerateImageRequest(BaseModel):
     # Per-request provider override (the Imagine dialog's picker); the
     # saved default `active_image_endpoint` is never changed.
     endpoint_id: Optional[str] = None
+    # Path of the image this generation swaps out (Imagine again,
+    # Re-imagine). The new image joins that image's variant group.
+    replaces: Optional[str] = None
+
+
+class RemoveVariantsRequest(BaseModel):
+    paths: List[str]
+    # The image currently shown in the document — never removable.
+    current: Optional[str] = None
+    # Also delete the files, when no chapter references them.
+    delete_files: bool = False
+    # The chapter open in the editor and the images its *live* document
+    # uses: saves lag behind edits, so its saved copy is not consulted.
+    open_file: Optional[str] = None
+    open_file_images: List[str] = []
 
 
 class DraftPromptRequest(BaseModel):
@@ -38,10 +54,6 @@ class DraftPromptRequest(BaseModel):
     guidance: str = ""
     style_name: Optional[str] = None
     endpoint_id: Optional[str] = None
-
-
-def _normalize_path(path: Optional[str]) -> str:
-    return (path or "").replace("\\", "/").strip()
 
 
 def _settings_for(endpoint_id: Optional[str]) -> Dict[str, Any]:
@@ -107,18 +119,18 @@ def get_image_origin(path: str):
     logs = storage.get_image_logs()
     by_path: Dict[str, Dict[str, Any]] = {}
     for entry in logs:  # sorted oldest first — later runs win
-        p = _normalize_path(entry.get("path"))
+        p = normalize_path(entry.get("path"))
         if p:
             by_path[p] = entry
 
-    current = by_path.get(_normalize_path(path))
+    current = by_path.get(normalize_path(path))
     if current is None:
         return {"found": False, "prompt": "", "style": None, "edited": False}
     edited = False
     seen = set()
     while current.get("reference_path") and current.get("path") not in seen:
         seen.add(current.get("path"))
-        ref = _normalize_path(current.get("reference_path"))
+        ref = normalize_path(current.get("reference_path"))
         parent = by_path.get(ref) if ref else None
         if parent is None:
             break
@@ -132,6 +144,127 @@ def get_image_origin(path: str):
         "style": current.get("style"),
         "edited": edited or bool(current.get("reference_path")),
     }
+
+
+def _variant_store():
+    from api.services.image_variants import FILE_NAME, VariantStore
+
+    return VariantStore(storage.generated_dir() / FILE_NAME)
+
+
+def _asset_exists(path: str) -> bool:
+    """True when `path` is a file inside assets/. A path that fails safe
+    resolution (traversal, hidden parts) counts as missing."""
+    try:
+        return storage.media_resolve(path).is_file()
+    except (ValueError, OSError):
+        return False
+
+
+def _with_exists(view: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if view:
+        for v in view["variants"]:
+            v["exists"] = _asset_exists(v.get("path") or "")
+    return view
+
+
+@router.get("/variants")
+def get_image_variants(path: str):
+    """The variant group of an image (every image that replaced, or was
+    replaced by, another in the same spot). `group` is null when the image
+    has none. The first lookup of an ungrouped image may save a group
+    rebuilt from the generation history, and every lookup drops variants
+    whose file is gone (never `path` itself, so a document pointing at a
+    missing file can still switch to a surviving variant)."""
+    try:
+        view = _variant_store().group_for(path, storage.get_image_logs(), exists=_asset_exists)
+    except (OSError, RuntimeError, ValueError) as e:
+        print(f"Could not read image variants: {e}")
+        raise HTTPException(status_code=500, detail="Could not read image variants")
+    return {"group": _with_exists(view)}
+
+
+def _referenced_paths(paths: List[str], open_file: Optional[str] = None,
+                      open_file_images: Optional[List[str]] = None) -> set:
+    """Which of `paths` any workspace Markdown file still references. The
+    open chapter counts by its live images, not its (possibly stale) save.
+    A path counts wherever it appears, so `./assets/…` and `/assets/…` do too.
+
+    Fails closed: if the file list or any file can't be read, every path
+    counts as in use, so nothing is deleted on a guess."""
+    found: set = {p for p in paths if any(p in src for src in open_file_images or [])}
+    try:
+        files = storage.list_input_files()
+    except (OSError, ValueError) as e:
+        print(f"Could not list workspace files; keeping all variant files: {e}")
+        return set(paths)
+    for f in files:
+        if len(found) == len(paths):
+            break
+        if open_file and f.get("path") == open_file:
+            continue
+        try:
+            text = storage.read_input_file(f["path"])
+        except (OSError, ValueError) as e:
+            print(f"Could not read {f.get('path')!r}; keeping all variant files: {e}")
+            return set(paths)
+        found.update(p for p in paths if p in text)
+    return found
+
+
+def _delete_unreferenced(paths: List[str], referenced: set) -> Dict[str, List[str]]:
+    """Delete the generated image files among `paths` that nothing
+    references. Returns {"deleted", "in_use", "failed"}; uploads and
+    non-image files are left alone and reported in none of them."""
+    from api.services.image_variants import GENERATED_PREFIX, is_image_path
+
+    out: Dict[str, List[str]] = {"deleted": [], "in_use": [], "failed": []}
+    for p in paths:
+        if not p.startswith(GENERATED_PREFIX) or not is_image_path(p):
+            continue
+        if p in referenced:
+            out["in_use"].append(p)
+            continue
+        try:
+            full = storage.media_resolve(p)
+            if full.is_file():
+                full.unlink()
+                out["deleted"].append(p)
+        except (OSError, ValueError) as e:
+            print(f"Could not delete variant file {p!r}: {e}")
+            out["failed"].append(p)
+    return out
+
+
+@router.post("/variants/remove")
+def remove_image_variants(req: RemoveVariantsRequest):
+    """Take variants out of their group, optionally deleting their files.
+    Files are deleted only when they are images under assets/generated/
+    that no chapter references; uploads are never deleted."""
+    current = normalize_path(req.current)
+    paths = [normalize_path(p) for p in req.paths if normalize_path(p)]
+    if not paths:
+        raise HTTPException(status_code=400, detail="No variants to remove")
+    if current and current in paths:
+        raise HTTPException(status_code=400, detail="The image shown in the document can't be removed — step to another variant first.")
+    store = _variant_store()
+    try:
+        removed = store.remove(paths)
+    except (OSError, RuntimeError) as e:
+        print(f"Could not update image variants: {e}")
+        raise HTTPException(status_code=500, detail="Could not update image variants")
+    result: Dict[str, List[str]] = {"deleted": [], "in_use": [], "failed": []}
+    if req.delete_files and removed:
+        referenced = _referenced_paths(
+            removed, normalize_path(req.open_file) or None,
+            [normalize_path(p) for p in req.open_file_images])
+        result = _delete_unreferenced(removed, referenced)
+    try:
+        view = store.group_for(current, exists=_asset_exists) if current else None
+    except (OSError, RuntimeError, ValueError) as e:
+        print(f"Could not read image variants: {e}")
+        view = None
+    return {"removed": removed, **result, "group": _with_exists(view)}
 
 
 @router.delete("/logs/{log_id}")
@@ -426,10 +559,30 @@ def _read_reference(ref_path: str) -> bytes:
         raise HTTPException(status_code=400, detail="Could not read reference image")
 
 
+def _record_variant(replaces: str, new_path: str, reference_path: Optional[str],
+                    run: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Variant lineage: the new image joins the group of the image it
+    replaces. Only an existing image under assets/ can be replaced (a
+    remote or missing src is skipped). Never fails the generation."""
+    from api.services.image_variants import is_image_path
+
+    if not is_image_path(replaces) or not _asset_exists(replaces):
+        print(f"Not recording a variant: {replaces!r} is not an image in assets/")
+        return None
+    try:
+        return _with_exists(_variant_store().record(
+            replaces, new_path, reference_path=reference_path, meta=run,
+            logs=storage.get_image_logs(), exists=_asset_exists))
+    except (OSError, RuntimeError, ValueError) as e:
+        print(f"Could not record image variant: {e}")
+        return None
+
+
 @router.post("/generate")
 def generate_image(req: GenerateImageRequest):
     prompt = (req.prompt or "").strip()
     ref_path = (req.reference_path or "").strip() or None
+    replaces = (req.replaces or "").strip() or None
 
     # Every entry point requires typed content — empty prompts are always
     # a client error, never silently expanded server-side.
@@ -480,8 +633,9 @@ def generate_image(req: GenerateImageRequest):
         "seed": result.seed,
     }
     _log_run(run, final_prompt=final_prompt, reference_path=ref_path, path=saved["path"])
+    group = _record_variant(replaces, saved["path"], ref_path, run) if replaces else None
 
     # Backend never touches Markdown — it returns the asset path and the
     # editor inserts/swaps the reference. Seed is informational only
     # (ComfyUI mapped runs; cloud providers report None).
-    return {"path": saved["path"], "seed": result.seed}
+    return {"path": saved["path"], "seed": result.seed, "variants": group}
