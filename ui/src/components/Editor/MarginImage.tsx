@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { NodeViewWrapper } from '@tiptap/react'
 import type { NodeViewProps } from '@tiptap/core'
-import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, Maximize2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, Pencil, ChevronsUpDown, RefreshCw, ChevronLeft, ChevronRight, Images, Maximize2 } from 'lucide-react'
 import { findImagePos, generateImage, getImageOrigin, replaceImageSrc, toDisplaySrc } from '../../lib/media'
 import type { ImageOrigin } from '../../lib/media'
 import { useImageGenStore } from '../../stores/imageGenStore'
+import { useImageVariantsStore } from '../../stores/imageVariantsStore'
+import { describeVariant } from '../../lib/imageVariants'
+import { useImageVariants } from './useImageVariants'
+import { ImageVariantStrip, RemoveVariantsDialog } from './ImageVariantStrip'
 import { Dropdown } from '../Dropdown'
 import { editModelLabel, useImageProviderPick } from '../../lib/imageProviderPick'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -242,13 +246,15 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
     imagineAgainRef.current = { controller, src }
     setRegenerating(true)
     try {
-      const { path } = await generateImage({
+      const { path, variants: newGroup } = await generateImage({
         prompt,
         styleName: editStyle === 'None' ? null : editStyle,
         referencePath: src,
+        replaces: src,
         endpointId: editPick.endpointId,
         signal: controller.signal,
       })
+      if (newGroup) useImageVariantsStore.getState().put(newGroup)
       if (editor.isDestroyed) return
       if (!replaceImageSrc(editor, src, path)) {
         console.warn('Margin: reference image no longer in doc — dropping regeneration')
@@ -264,6 +270,11 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
       setRegenerating(false)
     }
   }
+
+  // ── Variants (images that replaced each other in this spot) ─────
+  const srcPath = typeof src === 'string' ? src : ''
+  const variants = useImageVariants({ editor, srcPath, selected, broken, updateAttributes })
+  const { hasVariants, isStripOpen, available, position, currentVariant } = variants
 
   // ── Drag-to-resize ──────────────────────────────────────────────
   // The drag only paints inline styles; the node (and therefore the
@@ -424,6 +435,22 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
           className={`margin-image__source${broken ? ' margin-image__source--broken' : ''}`}
         />
       )}
+      {broken && isEditable && variants.replacement && (
+        // The file is gone but its series has survivors: one click (an
+        // undoable edit) shows the newest one instead.
+        <button
+          type="button"
+          className="margin-image__missing-fallback"
+          title={variants.replacement.path}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+          onClick={() => variants.replacement && variants.showVariant(variants.replacement.path)}
+        >
+          Image file missing — show the latest variant instead
+        </button>
+      )}
       {!broken && (
         <div className="margin-image__body">
           <div className="margin-image__frame">
@@ -455,6 +482,9 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                 onMouseDown={(e) => e.stopPropagation()}
               />
             ))}
+            {showChrome && isStripOpen && !editing && (
+              <ImageVariantStrip srcPath={srcPath} variants={variants} />
+            )}
             {showChrome && (
               <div
                 className={`margin-image__controls${editing && editExpanded ? ' margin-image__controls--expanded' : ''}`}
@@ -663,6 +693,45 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
                     >
                       <RefreshCw className={`margin-image__btn-icon${loadingOrigin ? ' animate-spin' : ''}${regenerating ? ' opacity-30' : ''}`} />
                     </button>
+                    {hasVariants && (
+                      <>
+                        <span className="margin-image__divider" />
+                        <button
+                          type="button"
+                          title="Previous variant ( [ )"
+                          aria-label="Previous variant"
+                          disabled={regenerating}
+                          className="margin-image__btn disabled:opacity-40"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => variants.stepTo(-1)}
+                        >
+                          <ChevronLeft className="margin-image__btn-icon" />
+                        </button>
+                        <button
+                          type="button"
+                          title={`${currentVariant ? describeVariant(currentVariant) : 'Variant'}\n\nClick to see all variants`}
+                          aria-label={`Variant ${position + 1} of ${available.length}, show all`}
+                          aria-expanded={isStripOpen}
+                          className={`margin-image__btn margin-image__variant-count${isStripOpen ? ' margin-image__btn--active' : ''}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={variants.toggleStrip}
+                        >
+                          <Images className="w-3 h-3 mr-1" />
+                          {position + 1}/{available.length}
+                        </button>
+                        <button
+                          type="button"
+                          title="Next variant ( ] )"
+                          aria-label="Next variant"
+                          disabled={regenerating}
+                          className="margin-image__btn disabled:opacity-40"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => variants.stepTo(1)}
+                        >
+                          <ChevronRight className="margin-image__btn-icon" />
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -718,6 +787,7 @@ export function MarginImageView({ editor, node, selected, updateAttributes, dele
           )}
         </div>
       )}
+      <RemoveVariantsDialog variants={variants} />
       {bigEditor && (
         <PromptEditorModal
           title="Imagine again"

@@ -1293,12 +1293,15 @@ class FileStorageService:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def _media_resolve(self, rel_path: str) -> Path:
+    def media_resolve(self, rel_path: str) -> Path:
         """Strictly resolve a path inside workspace/assets/ (no traversal)."""
         cleaned = (rel_path or "").replace("\\", "/").strip()
         if cleaned.startswith("assets/"):
             cleaned = cleaned[len("assets/"):]
-        if not cleaned or cleaned.startswith((".", "/")) or ".." in cleaned.split("/"):
+        # No traversal and no hidden parts anywhere in the path (temp files
+        # and the like live under dot-names and are never media).
+        if not cleaned or cleaned.startswith("/") or any(
+                part.startswith(".") for part in cleaned.split("/")):
             raise ValueError("Access denied")
         full = (self._media_dir() / Path(cleaned)).resolve()
         try:
@@ -1358,7 +1361,7 @@ class FileStorageService:
             raise
 
     def read_media(self, rel_path: str) -> Tuple[Path, str]:
-        full = self._media_resolve(rel_path)
+        full = self.media_resolve(rel_path)
         if not full.exists() or not full.is_file():
             raise FileNotFoundError(f"Media not found: {rel_path}")
         ext = full.suffix.lower().lstrip(".")
