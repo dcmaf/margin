@@ -1,6 +1,7 @@
 import json
 import logging
 import subprocess
+import sys
 import uuid
 import asyncio
 import difflib
@@ -11,11 +12,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from api.services.file_storage import storage
+from api.services.endpoint_queue import endpoint_key, endpoint_queue, queued_message, wait_for_turn
 from api.services.assist_helpers import extract_anchor_context, load_simple_prompt
 import llm
 import config
@@ -23,6 +25,7 @@ from api.services import context_injector
 from api.services import harness_env
 from api.services import prompt_files
 from api.services.harness_registry import HARNESS_DESCRIPTORS
+from api.services.harness_turn import HarnessTurnResult, command_for_log, exit_error, finish_running_tools, stream_harness_turn
 from api.services.harness_mcp import (
     is_endpoint_configured,
     create_ephemeral_mcp_config,
@@ -59,7 +62,8 @@ def _encode_harness_prompt(prompt_stdin: str, prompt: str) -> bytes:
 
 def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "edit",
                          resume_id: Optional[str] = None,
-                         mcp_config_path: Optional[str] = None) -> HarnessArgv:
+                         mcp_config_path: Optional[str] = None,
+                         fork: bool = False) -> HarnessArgv:
     """Build argv for a harness, honoring custom executable paths in settings
     (`harnesses: { "<id>": { "executable": "/custom/path" } }`).
 
@@ -84,6 +88,8 @@ def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "e
     if desc.get("subcommand"):
         argv.append(desc["subcommand"])
     if resume_id:
+        if fork and not desc.get("fork_flag"):
+            raise ValueError(f"{harness_id} does not support session forking.")
         # codex takes `exec resume <id>`; the rest take a flag. Either way
         # it goes right after the subcommand, ahead of all other flags, so
         # the prompt (always last) is unaffected.
@@ -91,6 +97,8 @@ def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "e
             argv += [desc["resume_subcommand"], resume_id]
         elif desc.get("resume_flag"):
             argv += [desc["resume_flag"], resume_id]
+        if fork and desc.get("fork_flag"):
+            argv.append(desc["fork_flag"])
     model = (overrides.get(harness_id) or {}).get("model")
     if model and desc.get("model_flag"):
         argv += [desc["model_flag"], model]
@@ -216,6 +224,7 @@ def _queue_tool(tool: str, inp: dict):
         "tool": tool,
         "detail": _summarize_tool_input(tool, state),
         "path": _tool_event_path(state) or None,
+        "parameters": inp if isinstance(inp, dict) else None,
         "timestamp": now_iso,
         "start_time": now_iso,
         "end_time": now_iso,
@@ -224,7 +233,16 @@ def _queue_tool(tool: str, inp: dict):
     })
 
 
-_READ_TOOLS = {"read", "glob", "grep"}
+_READ_TOOLS = {
+    "read", "glob", "grep",
+    "view_file", "view_file_outline", "view_code_item",
+    "find_by_name", "grep_search", "list_dir",
+}
+_READ_TOOL_PREFIXES = (
+    "margin_get_", "margin_ask_", "margin_audit_",
+    "margin_search", "margin_list_", "margin_read_",
+    "margin_extract_", "margin_record_",
+)
 
 # Shell verbs that mutate the workspace: deletions (and moves/copies) arrive
 # as path-less `bash` tool events, so the detail string is the only signal.
@@ -242,7 +260,10 @@ def _is_write_tool(tool: str, path: Optional[str], detail: str = "") -> bool:
     to deliver.
     """
     t = str(tool).lower()
-    if path and t not in _READ_TOOLS:
+    base = t.split("__")[-1]
+    if base in _READ_TOOLS or base.startswith(_READ_TOOL_PREFIXES):
+        return False
+    if path:
         return True
     if t in ("bash", "shell", "command", "command_execution"):
         return bool(_MUTATING_SHELL_RE.search(detail or ""))
@@ -727,6 +748,7 @@ def _parse_codex_line(line: str, state: dict):
                     "tool": change.get("kind", "edit"),
                     "detail": p.split("/")[-1],
                     "path": _tool_event_path({"input": {"path": p}}) or p,
+                    "parameters": {"path": p, "kind": change.get("kind", "edit")},
                     "timestamp": now_iso,
                     "start_time": now_iso,
                     "end_time": now_iso,
@@ -740,6 +762,7 @@ def _parse_codex_line(line: str, state: dict):
                 "tool": "bash",
                 "detail": cmd,
                 "path": None,
+                "parameters": {"command": str(item.get("command") or "")},
                 "timestamp": now_iso,
                 "start_time": now_iso,
                 "end_time": now_iso,
@@ -748,10 +771,13 @@ def _parse_codex_line(line: str, state: dict):
             }))
         elif itype == "mcp_tool_call" and etype == "item.completed":
             now_iso = datetime.utcnow().isoformat()
+            raw_args = item.get("arguments")
+            params = raw_args if isinstance(raw_args, dict) else {"server": item.get("server") or "", "arguments": raw_args}
             items.append(("tool", {
                 "tool": item.get("tool") or "mcp",
                 "detail": item.get("server") or "",
                 "path": None,
+                "parameters": params,
                 "timestamp": now_iso,
                 "start_time": now_iso,
                 "end_time": now_iso,
@@ -796,6 +822,50 @@ def _feed_harness_stdin(proc: subprocess.Popen, data: bytes) -> None:
             pass
 
 
+HARNESS_TERMINATE_GRACE_S = 5.0
+HARNESS_KILL_WAIT_S = 5.0
+HARNESS_TASKKILL_TIMEOUT_S = 10.0
+
+
+def _taskkill_tree(pid: int) -> None:
+    """Windows: end the process and its children (a `.cmd` wrapper's child survives `terminate()`)."""
+    try:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True,
+                       timeout=HARNESS_TASKKILL_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[Harness] taskkill failed: {type(e).__name__}")
+
+
+def _terminate_process(proc, grace_s: float = HARNESS_TERMINATE_GRACE_S, platform: Optional[str] = None) -> None:
+    """Stop a harness: (Windows) kill the process tree, `terminate()`, a bounded wait, then `kill()`."""
+    if (platform or sys.platform) == "win32":
+        _taskkill_tree(proc.pid)
+    try:
+        proc.terminate()
+        proc.wait(timeout=grace_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    except OSError:
+        return
+    try:
+        proc.kill()
+        proc.wait(timeout=HARNESS_KILL_WAIT_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"[Harness] Process {proc.pid} did not exit after kill: {type(e).__name__}")
+
+
+def _wait_for_exit(proc, stop_event: threading.Event) -> None:
+    """Wait for the process; once the author has stopped the run, never wait unbounded."""
+    if not stop_event.is_set():
+        proc.wait()
+        return
+    try:
+        proc.wait(timeout=HARNESS_TERMINATE_GRACE_S + HARNESS_KILL_WAIT_S + 2)
+    except subprocess.TimeoutExpired:
+        _terminate_process(proc)
+
+
 def _run_harness_sync(argv: list, cwd: str, stop_event: threading.Event, queue: asyncio.Queue,
                        loop: asyncio.AbstractEventLoop, extra_env: Optional[Dict[str, str]] = None):
     stdin_data = getattr(argv, "stdin_data", None)
@@ -821,10 +891,7 @@ def _run_harness_sync(argv: list, cwd: str, stop_event: threading.Event, queue: 
     def _watch_stop():
         while proc.poll() is None:
             if stop_event.wait(timeout=0.2):
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+                _terminate_process(proc)
                 break
 
     watcher = threading.Thread(target=_watch_stop, daemon=True)
@@ -839,7 +906,7 @@ def _run_harness_sync(argv: list, cwd: str, stop_event: threading.Event, queue: 
                 break
             text = _strip_ansi(chunk.decode("utf-8", errors="replace"))
             loop.call_soon_threadsafe(queue.put_nowait, ("chunk", text))
-        proc.wait()
+        _wait_for_exit(proc, stop_event)
         loop.call_soon_threadsafe(queue.put_nowait, ("done", proc.returncode))
     except Exception as e:
         loop.call_soon_threadsafe(queue.put_nowait, ("error", e))
@@ -1041,8 +1108,13 @@ class SimpleAssistRequest(BaseModel):
 
 
 @router.get("/simple/logs")
-def get_simple_logs():
-    return storage.get_simple_ai_logs()
+def get_simple_logs(include_computed: bool = True):
+    """All session log entries; `include_computed=false` leaves out the zero-token review entries
+    (`computed: true`, mode `review_computed`) that a chat-history list should not show."""
+    logs = storage.get_simple_ai_logs()
+    if include_computed:
+        return logs
+    return [log for log in logs if not log.get("computed")]
 
 
 @router.delete("/simple/session/{session_id}")
@@ -1109,6 +1181,18 @@ def _log_simple_assist(
     planner_model: Optional[str] = None,
     planner_thinking_output: Optional[str] = None,
     context_window: Optional[int] = None,
+    run_id: Optional[str] = None,
+    issue_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    stage: Optional[str] = None,
+    tier: Optional[str] = None,
+    budget: Optional[Dict[str, Any]] = None,
+    template: Optional[Dict[str, Any]] = None,
+    guard: Optional[Dict[str, Any]] = None,
+    funnel: Optional[Dict[str, Any]] = None,
+    changeset_ids: Optional[List[str]] = None,
+    computed: Optional[bool] = None,
+    context_parts: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     log_entry = {
         "id": f"simple_{uuid.uuid4().hex}",
@@ -1158,6 +1242,14 @@ def _log_simple_assist(
         log_entry["planner_model"] = planner_model
     if context_window is not None:
         log_entry["context_window"] = context_window
+    review_fields = {
+        "run_id": run_id, "issue_id": issue_id, "thread_id": thread_id, "stage": stage,
+        "tier": tier, "budget": budget, "template": template, "guard": guard,
+        "funnel": funnel, "changeset_ids": changeset_ids, "computed": computed,
+        # Prompt parts stored once per run (design 11.3); `user_prompt` holds markers for them
+        "context_parts": context_parts or None,
+    }
+    log_entry.update({k: v for k, v in review_fields.items() if v is not None})
     storage.save_simple_ai_log(log_entry)
     return log_entry
 
@@ -1489,7 +1581,7 @@ def _compose_chat_prompts(payload: SimpleAssistRequest, message: str,
 
 
 @router.post("/simple")
-async def simple_assist(payload: SimpleAssistRequest):
+async def simple_assist(payload: SimpleAssistRequest, request: Request):
 
     message = payload.message.strip()
     if not message:
@@ -1511,6 +1603,7 @@ async def simple_assist(payload: SimpleAssistRequest):
 
         mcp_cfg_path = None
         marker_sid: Optional[str] = None  # set once the shared session marker is written
+        eq_ticket = None  # the endpoint queue slot (design 8.4), held for the planner and writer calls
         try:
             if payload.harness and payload.harness not in ("api", "none"):
                 yield {"data": json.dumps({"status": "generating"})}
@@ -1638,101 +1731,34 @@ async def simple_assist(payload: SimpleAssistRequest):
                     mcp_config_path=str(mcp_cfg_path) if mcp_cfg_path else None,
                 )
                 loop = asyncio.get_running_loop()
-                hqueue: asyncio.Queue = asyncio.Queue()
-                stream = HARNESS_DESCRIPTORS[payload.harness].get("stream")
-                codex_state: dict = {}
-                agy_state: dict = {}
                 extra_env = {"MARGIN_WORKSPACE_DIR": workspace}
                 extra_env["MARGIN_SESSION_ID"] = eff_sid
                 extra_env.update(harness_mcp_env(payload.harness, str(mcp_cfg_path) if mcp_cfg_path else None))
                 write_shared_session_marker(eff_sid, Path(workspace))
                 marker_sid = eff_sid
-                loop.create_task(run_harness(argv, workspace, stop_event, hqueue, extra_env=extra_env))
-                full_harness_output = ""
-                full_harness_thinking = ""
-                harness_returncode = 0
-                harness_session_id: Optional[str] = None
-                saw_error_text = False
-                did_write = False
-                tool_calls: list = []
-                usage_prompt = 0
-                usage_completion = 0
-                line_buf = ""
-                # All four harnesses emit JSON lines; the text branch is a
-                # safety fallback for stream formats we haven't wired. Chunk
-                # boundaries don't align with lines, so buffer until \n.
-                while True:
-                    msg_type, val = await hqueue.get()
-                    if msg_type == "chunk":
-                        if not stream:
-                            full_harness_output += _strip_ansi(val)
-                            yield {"data": json.dumps({"status": "chunk", "chunk": _strip_ansi(val)})}
-                        else:
-                            line_buf += val
-                            *complete, line_buf = line_buf.split("\n")
-                            for line in complete:
-                                if stream == "codex":
-                                    events = _parse_codex_line(line, codex_state)
-                                elif stream == "claude":
-                                    events = _parse_claude_line(line)
-                                elif stream == "agy":
-                                    events = _parse_agy_line(line, agy_state)
-                                else:
-                                    events = _parse_opencode_line(line)
-                                for qtype, qval in events:
-                                    if qtype == "chunk":
-                                        full_harness_output += qval
-                                        yield {"data": json.dumps({"status": "chunk", "chunk": qval})}
-                                    elif qtype == "thinking":
-                                        full_harness_thinking += qval
-                                        yield {"data": json.dumps({"status": "thinking_chunk", "chunk": qval})}
-                                    elif qtype == "tool":
-                                        _record_tool_call(tool_calls, qval)
-                                        if _is_write_tool(qval["tool"], qval.get("path"), qval.get("detail") or ""):
-                                            did_write = True
-                                        tool_evt = {
-                                            "status": "tool",
-                                            "tool": qval["tool"],
-                                            "detail": qval.get("detail", ""),
-                                            "action": qval.get("action", ""),
-                                            "state": qval.get("state", "done"),
-                                            "start_time": qval.get("start_time"),
-                                            "end_time": qval.get("end_time"),
-                                            "duration_s": qval.get("duration_s"),
-                                            "error": qval.get("error"),
-                                        }
-                                        if qval.get("path"):
-                                            tool_evt["path"] = qval["path"]
-                                        yield {"data": json.dumps(tool_evt)}
-                                    elif qtype == "session":
-                                        # First id wins: every event in one run
-                                        # belongs to the same conversation.
-                                        if harness_session_id is None:
-                                            harness_session_id = str(qval)
-                                    elif qtype == "usage":
-                                        usage_prompt += qval.get("prompt_tokens", 0)
-                                        usage_completion += qval.get("completion_tokens", 0)
-                                    elif qtype == "error_text":
-                                        saw_error_text = True
-                                        full_harness_output += ("\n" if full_harness_output else "") + qval
-                                        yield {"data": json.dumps({"status": "chunk", "chunk": ("\n" + qval)})}
-                    elif msg_type == "done":
-                        harness_returncode = val if isinstance(val, int) else 0
-                        break
-                    elif msg_type == "error":
-                        if resume_id and payload.session_id:
-                            storage.clear_harness_session(payload.session_id, payload.harness)
-                        raise val
-                if harness_returncode != 0:
+                turn = HarnessTurnResult()
+                try:
+                    async for event in stream_harness_turn(
+                        payload.harness, argv, workspace, stop_event, turn,
+                        extra_env=extra_env, runner=run_harness,
+                    ):
+                        yield {"data": json.dumps(event)}
+                except Exception:
+                    # A failed resumed run must not poison the next attempt
+                    if resume_id and payload.session_id:
+                        storage.clear_harness_session(payload.session_id, payload.harness)
+                    raise
+                full_harness_output = turn.output
+                full_harness_thinking = turn.thinking
+                tool_calls = turn.tool_calls
+                usage_prompt = turn.prompt_tokens
+                usage_completion = turn.completion_tokens
+                if turn.returncode != 0:
                     # A failed resumed run must not poison the next attempt:
                     # drop the mapping so the retry starts a fresh session.
                     if resume_id and payload.session_id:
                         storage.clear_harness_session(payload.session_id, payload.harness)
-                    tail_lines = full_harness_output.strip().splitlines()[-5:]
-                    tail = "\n".join(tail_lines).strip() or "no output captured"
-                    raise RuntimeError(
-                        f"{HARNESS_DESCRIPTORS[payload.harness]['name']} exited with code {harness_returncode}. Last output:\n{tail}"
-                    )
+                    raise exit_error(payload.harness, turn)
                 s = storage.get_settings()
                 harness_model = ((s.get("harnesses") or {}).get(payload.harness) or {}).get("model")
                 # Any harness that reported no usage: fall back to a len/4
@@ -1745,21 +1771,12 @@ async def simple_assist(payload: SimpleAssistRequest):
                 # Error text with no file writes means the run failed to
                 # deliver (e.g. a denied tool aborted the turn): mark it so
                 # retries read as failures, not completions.
-                run_ok = _harness_run_ok(saw_error_text, did_write)
-                if harness_session_id and payload.session_id:
+                run_ok = _harness_run_ok(turn.saw_error_text, turn.did_write)
+                if turn.session_id and payload.session_id:
                     storage.set_harness_session(
-                        payload.session_id, payload.harness, harness_session_id
+                        payload.session_id, payload.harness, turn.session_id
                     )
-                for tc in tool_calls:
-                    if tc.get("state") == "running":
-                        tc["state"] = "done"
-                        if not tc.get("end_time"):
-                            tc["end_time"] = datetime.utcnow().isoformat()
-                        if tc.get("duration_s") is None and tc.get("start_time"):
-                            try:
-                                tc["duration_s"] = round(max(0.1, datetime.fromisoformat(tc["end_time"]).timestamp() - datetime.fromisoformat(tc["start_time"]).timestamp()), 1)
-                            except Exception:
-                                tc["duration_s"] = 0.1
+                finish_running_tools(tool_calls, datetime.utcnow().isoformat())
                 await loop.run_in_executor(
                     None,
                     lambda: _log_simple_assist(
@@ -1767,9 +1784,7 @@ async def simple_assist(payload: SimpleAssistRequest):
                         session_id=payload.session_id,
                         # The CLI invocation itself carries model/agent/
                         # workspace; the full prompt is logged as user_prompt.
-                        system_prompt=" ".join(
-                            a if len(a) < 60 else a[:60] + "…" for a in argv
-                        ),
+                        system_prompt=command_for_log(argv),
                         user_prompt=harness_prompt,
                         response=full_harness_output,
                         instruction=payload.message,
@@ -1787,6 +1802,14 @@ async def simple_assist(payload: SimpleAssistRequest):
                     )
                 )
                 yield {"data": json.dumps({"status": "harness_done", "harness": payload.harness})}
+                return
+
+            # Endpoint calls take turns with review runs and thread turns on a single-slot server
+            eq_ticket = endpoint_queue.take(endpoint_key(storage.get_settings()))
+            async for ahead in wait_for_turn(eq_ticket, stop_event, request.is_disconnected):
+                yield {"data": json.dumps({"status": "progress", "message": queued_message(ahead)})}
+            if stop_event.is_set():
+                yield {"data": json.dumps({"status": "error", "detail": "Stopped while waiting for the endpoint."})}
                 return
 
             if mode == "edit":
@@ -2052,6 +2075,8 @@ async def simple_assist(payload: SimpleAssistRequest):
                 "detail": str(e)
             })}
         finally:
+            if eq_ticket is not None:
+                endpoint_queue.release(eq_ticket)
             if payload.session_id and payload.session_id in _active_stop_events:
                 del _active_stop_events[payload.session_id]
             if mcp_cfg_path:
@@ -2072,7 +2097,7 @@ def list_prompts():
     return prompt_files.list_prompts()
 
 
-@router.get("/prompts/{filename}")
+@router.get("/prompts/{filename:path}")
 def get_prompt_content(filename: str):
     """Retrieve the content of a specific markdown prompt file."""
     try:
@@ -2086,7 +2111,7 @@ def get_prompt_content(filename: str):
         raise HTTPException(status_code=500, detail="Failed to read prompt.")
 
 
-@router.post("/prompts/{filename}")
+@router.post("/prompts/{filename:path}")
 def save_prompt_content(filename: str, payload: PromptSaveRequest):
     """Save a markdown prompt file (created if missing), with LF line endings."""
     try:

@@ -29,6 +29,38 @@ export function isOnRunFile(handle: AiRunHandle): boolean {
   return useEditorStore.getState().currentFilePath === handle.path
 }
 
+// A review-thread Propose/Apply turn writes workspace files on the backend and captures
+// everything that changed on disk as its changeset. An autosave landing in that window
+// would be captured as the thread's edit (and undone by Reject), or overwrite the turn's
+// write. While such a turn runs, background saves wait; the editor keeps the typing and
+// the changeset's three-way merge folds it in when the turn ends.
+let writingTurns = 0
+
+/** Hold background saves until the returned release function is called (idempotent). */
+export function beginWritingTurn(): () => void {
+  writingTurns += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    writingTurns = Math.max(0, writingTurns - 1)
+  }
+}
+
+/** True while a review-thread writing turn (Propose/Apply) is in flight. */
+export function isWritingTurnActive(): boolean {
+  return writingTurns > 0
+}
+
+/** True when the open file has unsaved edits. */
+export function isActiveFileDirty(): boolean {
+  const { currentFilePath, openedFiles, content } = useEditorStore.getState()
+  if (!currentFilePath) return false
+  const file = openedFiles.find(f => f.path === currentFilePath)
+  if (!file) return false
+  return normalizeMarkdownText(file.originalContent || '') !== normalizeMarkdownText(content || '')
+}
+
 /**
  * Refuse to change the open file (or workspace) while an AI edit runs or a harness
  * review awaits Accept/Reject. Returns true, and tells the user, when it must not happen.
@@ -46,6 +78,10 @@ export function refuseWhileAiBusy(): boolean {
   }
   if (aiPendingEdit?.harness && aiPendingEdit.filePath === currentFilePath) {
     toast.info('Accept or reject the AI changes before leaving this file.')
+    return true
+  }
+  if (isWritingTurnActive() && isActiveFileDirty()) {
+    toast.info('A review thread is editing files. Your unsaved edits are kept and saved when it finishes; switch files then.')
     return true
   }
   return false

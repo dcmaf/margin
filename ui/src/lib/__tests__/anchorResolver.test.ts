@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from 'tiptap-markdown'
-import { resolveIssueAnchor, stripMarkdownFormatting } from '../anchorResolver'
+import { resolveAnchorInContext, resolveIssueAnchor, stripMarkdownFormatting } from '../anchorResolver'
 
 describe('anchorResolver (4-Tier Matching Engine)', () => {
   let editor: Editor
@@ -195,5 +195,43 @@ Miller did not answer immediately. The clock in the hall struck nine times. It h
     expect(stripMarkdownFormatting('[chapter 1](chapter-1.md)')).toBe('chapter 1')
     expect(stripMarkdownFormatting('*unclosed leading')).toBe('unclosed leading')
     expect(stripMarkdownFormatting('unclosed trailing*')).toBe('unclosed trailing')
+  })
+})
+
+describe('resolveAnchorInContext', () => {
+  const docText = (e: Editor, r: { from: number; to: number } | null) => (r ? e.state.doc.textBetween(r.from, r.to) : null)
+
+  it('finds an occurrence beside its own words', () => {
+    const e = new Editor({ extensions: [StarterKit], content: '<p>The lamp turned. Ada lit a lamp again.</p>' })
+    const r = resolveAnchorInContext(e, 'Ada lit a ', 'lamp', ' again')
+    expect(docText(e, r)).toBe('lamp')
+    expect(e.state.doc.textBetween(r!.from - 6, r!.from)).toBe('lit a ')
+    e.destroy()
+  })
+
+  it('refuses another occurrence of the same word once its own was rewritten', () => {
+    const e = new Editor({ extensions: [StarterKit], content: '<p>The light turned. Ada lit a lamp again.</p>' })
+    // The plain resolver falls back to the only "lamp" left, which is a different occurrence
+    expect(docText(e, resolveIssueAnchor(e, 'The ', 'lamp', ' turned above'))).toBe('lamp')
+    expect(resolveAnchorInContext(e, 'The ', 'lamp', ' turned above')).toBeNull()
+    e.destroy()
+  })
+
+  it('does not take a lone quote mark as its context (a rewritten line of dialogue)', () => {
+    // "I didn't sleep," became "I was up all night,"; the occurrence's prefix is just the opening
+    // quote mark, which also sits before a kept "I didn't care", so it must not move there
+    const e = new Editor({
+      extensions: [StarterKit],
+      content: `<p>"I didn't care that he was watching."</p><p>"I was up all night," Ada said.</p>`,
+    })
+    expect(resolveAnchorInContext(e, '"', "I didn't", ' sleep," Ada said.')).toBeNull()
+    expect(docText(e, resolveAnchorInContext(e, '"', "I didn't", ' care that he'))).toBe("I didn't")
+    e.destroy()
+  })
+
+  it('accepts a match when only one side of the context still fits', () => {
+    const e = new Editor({ extensions: [StarterKit], content: '<p>Then Ada lit a lamp quickly.</p>' })
+    expect(docText(e, resolveAnchorInContext(e, 'Ada lit a ', 'lamp', ' again'))).toBe('lamp')
+    e.destroy()
   })
 })

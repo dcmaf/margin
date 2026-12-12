@@ -183,6 +183,43 @@ describe('ReviewPanel sorting', () => {
     expect(useReviewIssueStore.getState().issues.length).toBe(0)
   })
 
+  it('shows a quote with no suggestion plainly, in the card and its preview', async () => {
+    useReviewIssueStore.setState({
+      issues: [
+        {
+          id: 'iss-no-suggestion', chapter: 'chapters/chapter-1.md', category: 'structure',
+          diagnosis: 'The scene repeats a beat.', prefix: '', exact_quote: 'the quoted passage',
+          suffix: '', suggested_replacement: '', status: 'pending',
+        },
+        {
+          id: 'iss-with-suggestion', chapter: 'chapters/chapter-1.md', category: 'ai_patterns',
+          diagnosis: 'Stock phrase.', prefix: '', exact_quote: 'a stock phrase',
+          suffix: '', suggested_replacement: 'a fresh one', status: 'pending',
+        },
+      ],
+      selectedCategory: null,
+      maxIssues: 10,
+    })
+    await act(async () => {
+      root.render(<ReviewPanel />)
+    })
+    const plain = container.querySelector('[data-testid="quote-snippet-iss-no-suggestion"]') as HTMLElement
+    const struck = container.querySelector('[data-testid="quote-snippet-iss-with-suggestion"]') as HTMLElement
+    expect(plain.dataset.quoteStyle).toBe('plain')
+    expect(plain.className).not.toContain('line-through')
+    expect(struck.dataset.quoteStyle).toBe('struck')
+    expect(struck.className).toContain('line-through')
+
+    await act(async () => {
+      plain.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      plain.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
+    })
+    const popup = document.body.querySelector('[data-testid="snippet-hover-popup"]') as HTMLElement
+    expect(popup.textContent).toContain('Quoted Text')
+    expect(popup.textContent).not.toContain('Original Text')
+    expect(popup.innerHTML).not.toContain('line-through')
+  })
+
   it('displays hover preview popup with Issue Description and Original Text', async () => {
     useReviewIssueStore.setState({
       issues: [
@@ -506,6 +543,58 @@ describe('ReviewPanel partial queue indicator', () => {
       root.render(<ReviewPanel isWorking={false} suggestionProgress={null} />)
     })
     expect(indicator()).toBeNull()
+  })
+})
+
+describe('ReviewPanel Accept needs a replacement (B1)', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  const base: ReviewIssue = {
+    id: 'iss-empty',
+    chapter: 'chapters/chapter-1.md',
+    category: 'style',
+    diagnosis: 'Flat',
+    prefix: 'The ',
+    exact_quote: 'beginning',
+    suffix: ' of',
+    suggested_replacement: '',
+    kind: 'span',
+    status: 'pending',
+    range: null,
+  }
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    useEditorStore.setState({ currentFilePath: 'chapters/chapter-1.md', openedFiles: [] })
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+    container.remove()
+    useReviewIssueStore.setState({ issues: [] })
+  })
+
+  it('offers Write suggestion instead of Accept for a span issue with no replacement', () => {
+    useReviewIssueStore.setState({ issues: [base] })
+    act(() => {
+      root.render(<ReviewPanel />)
+    })
+    expect(container.querySelector('[data-testid="accept-issue-iss-empty"]')).toBeNull()
+    expect(container.querySelector('[data-testid="write-suggestion-iss-empty"]')?.textContent).toContain('Write suggestion')
+  })
+
+  it('offers Accept once a replacement exists', () => {
+    useReviewIssueStore.setState({ issues: [{ ...base, suggested_replacement: 'start' }] })
+    act(() => {
+      root.render(<ReviewPanel />)
+    })
+    expect(container.querySelector('[data-testid="accept-issue-iss-empty"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="write-suggestion-iss-empty"]')).toBeNull()
   })
 })
 

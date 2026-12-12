@@ -15,6 +15,7 @@ export default {
                     { text: 'Overview', link: '/' },
                     { text: 'Getting Started', link: '/getting-started' },
                     { text: 'AI Assist', link: '/ai-assist' },
+                    { text: 'Review Mode', link: '/review-mode' },
                     {
                         text: 'Configuration',
                         collapsed: true,

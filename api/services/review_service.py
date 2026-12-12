@@ -6,7 +6,7 @@ import uuid
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
 
 import requests
 from pydantic import BaseModel, Field
@@ -17,13 +17,30 @@ from api.routers.assist import resolve_simple_assist_client, _log_simple_assist,
 import llm
 
 
+class ReviewScope(BaseModel):
+    """What part of the target a run reviews (contract: chapter | selection | scenes)."""
+    kind: Literal["chapter", "selection", "scenes"] = "chapter"
+    selection_text: Optional[str] = None
+    scene_indexes: List[int] = Field(default_factory=list)
+
+
 class ReviewRequest(BaseModel):
     active_file: str
     active_filename: Optional[str] = None
     message: str = "Review chapter for continuity, pacing, character voice, and style."
+    # Alias for `show` when `show` is absent (Phase 1-2 clients)
     max_issues: int = Field(default=10, ge=1, le=50)
     session_id: Optional[str] = None
     harness: Optional[str] = None
+    # Phase 3a (all optional; without a template the run is the built-in `freeform` template)
+    template_id: Optional[str] = None
+    author_focus: Optional[str] = None
+    prompt_override: Optional[str] = Field(default=None, max_length=200_000)
+    scope: ReviewScope = Field(default_factory=ReviewScope)
+    focus_sections: List[str] = Field(default_factory=list)
+    show: Optional[int] = Field(default=None, ge=1, le=50)
+    min_severity: Optional[Literal["minor", "major", "critical"]] = None
+    depth: Optional[Literal["quick", "full"]] = None
 
 
 class ReviewRegenerateRequest(BaseModel):
@@ -101,8 +118,15 @@ COMPOSE_OUT_PER_ALTERNATIVE = 90
 # Extra time a call gets past its cap once its answer has started streaming
 ANSWER_GRACE_SECONDS = 120.0
 
-# Smallest context window a review can run in (tokens)
+# Smallest context window a chapter review can run in (tokens); below it (the Minimal tier)
+# only a selection or scene can be reviewed
 MIN_REVIEW_CONTEXT_TOKENS = 8000
+# Below this no review call fits at all, not even one short selection triage (tokens)
+MIN_SELECTION_CONTEXT_TOKENS = 2048
+# Self-measurement phrases ("that's 14 words", "let me count") allowed in one call's thinking
+MEASURE_PHRASE_LIMIT = 6
+# Times the same letter section heading may appear before it counts as cycling
+SECTION_REPEAT_LIMIT = 2
 # Triage chunk sizes (words) tried in turn when the default chunking does not fit the window
 TRIAGE_CHUNK_STEPS = (900, 600, 400, 250)
 
@@ -152,6 +176,59 @@ def check_review_context(context_window: int, endpoint_name: str) -> None:
         )
 
 
+def check_chapter_review_context(context_window: int, endpoint_name: str, scope_kind: str) -> None:
+    """Minimal tier (design 8.2): a chapter needs MIN_REVIEW_CONTEXT_TOKENS, a selection or
+    scene only MIN_SELECTION_CONTEXT_TOKENS. Raises ReviewContextError with what still works."""
+    if context_window < MIN_SELECTION_CONTEXT_TOKENS:
+        raise ReviewContextError(
+            f"'{endpoint_name}' is set to a {context_window:,}-token context window, too small for any "
+            f"review call (at least {MIN_SELECTION_CONTEXT_TOKENS:,} tokens). Choose an endpoint with a "
+            f"larger context window in Settings (or correct its context size if it is set too low)."
+        )
+    if scope_kind == "chapter" and context_window < MIN_REVIEW_CONTEXT_TOKENS:
+        raise ReviewContextError(
+            f"Chapter review needs a context window of at least {MIN_REVIEW_CONTEXT_TOKENS:,} tokens, but "
+            f"'{endpoint_name}' is set to {context_window:,}. Review a selection or a scene instead "
+            f"(Scope: Selection or Scenes): that runs the mechanical checks plus one short call. "
+            f"A larger context window or a harness unlocks chapter review."
+        )
+
+
+_CONTEXT_LENGTH_ERROR = re.compile(
+    r"context[ _-]?(?:length|window)|maximum context|n_ctx|too many tokens|prompt is too long|"
+    r"exceeds? the (?:model'?s? )?(?:maximum|max)|context_length_exceeded|reduce the length",
+    re.IGNORECASE,
+)
+
+
+def is_context_length_error(exc: BaseException) -> bool:
+    """True when an endpoint rejected a call because the prompt did not fit its window."""
+    return bool(_CONTEXT_LENGTH_ERROR.search(str(exc) or ""))
+
+
+# Genuine self-measurement loop phrasing only: recounting, "still N words, too long", "shorten it again".
+# A bare "it's 12 words" or "about 14 words" is ordinary thinking and must not count.
+_MEASURE_PHRASE = re.compile(
+    r"\blet me (?:re-?count|count (?:again|the words|them|once more))\b|\bre-?count(?:ing)?\b"
+    r"|\bcount(?:ing)? (?:the )?(?:words|characters) (?:again|once more)\b"
+    r"|\bstill\s+(?:~\s*)?\d[\d,]*\s+(?:words?|characters?|chars)\b[^.\n]{0,30}\b(?:too long|over|too many|count|shorten|trim|cut)"
+    r"|\bthat'?s\s+(?:~\s*)?\d[\d,]*\s+(?:words?|characters?|chars)\b[^.\n]{0,15}\b(?:too long|over|too many|still)"
+    r"|\btoo long\b[^.\n]{0,40}\b(?:shorten|cut|trim|tighten)"
+    r"|\b(?:shorten|trim|cut) (?:it|this|that) (?:again|more|further|down)\b",
+    re.IGNORECASE,
+)
+
+
+def _section_heading_pattern(label: str) -> re.Pattern:
+    """A line that is the heading of a letter section: `## Verdict`, `**Verdict**`, `Verdict:`."""
+    words = r"\s+".join(re.escape(w) for w in label.split())
+    return re.compile(
+        rf"(?im)^[ \t]*(?:\d+[.)][ \t]*)?(?:#{{1,6}}[ \t]*(?:\*\*)?{words}(?![\w])"
+        rf"|(?:\*\*|__){words}[ \t]*:?[ \t]*(?:\*\*|__)"
+        rf"|{words}[ \t]*:[ \t]*$)"
+    )
+
+
 class RepetitionDetector:
     """Detect pathological looping and candidate re-ranking cycles in model thinking."""
 
@@ -163,7 +240,17 @@ class RepetitionDetector:
         cycle_limit: int = 3,
         input_text: str = "",
         list_limit: int = 4,
+        measure_limit: Optional[int] = None,
+        section_headings: Sequence[str] = (),
+        section_limit: int = SECTION_REPEAT_LIMIT,
     ):
+        # Self-measurement phrases allowed before counting/shortening counts as a loop; None turns the
+        # check off (only letter calls, which trim their own word counts, enable it)
+        self.measure_limit = measure_limit
+        # Letter section headings the call writes once each (letter calls only)
+        self._section_patterns = [_section_heading_pattern(h) for h in section_headings if h.strip()]
+        self._section_labels = [h.strip() for h in section_headings if h.strip()]
+        self.section_limit = section_limit
         self.echo_limit = echo_limit
         # What the call was given (finding blocks, the chapter): restating it is not redrafting
         self._input = _plain(f"{input_text}\n{target_chapter_text}")
@@ -192,8 +279,15 @@ class RepetitionDetector:
 
     def check(self, thinking_text: str) -> Tuple[bool, str]:
         """Return (is_looping, reason)."""
+        section = self.section_cycle(thinking_text or "")
+        if section:
+            return True, f"Letter section '{section}' written more than once"
         if not thinking_text or len(thinking_text) < 1500:
             return False, ""
+
+        measures = len(_MEASURE_PHRASE.findall(thinking_text)) if self.measure_limit is not None else 0
+        if self.measure_limit is not None and measures >= self.measure_limit:
+            return True, f"Self-measurement loop ({measures} word counts or length checks)"
 
         cycle_phrases = len(self._list_cycle_pattern.findall(thinking_text))
         if cycle_phrases >= self.cycle_limit:
@@ -227,6 +321,15 @@ class RepetitionDetector:
             return True, f"Thinking is copying manuscript text ({ratio:.0%} verbatim)"
 
         return False, ""
+
+    def section_cycle(self, text: str) -> Optional[str]:
+        """The first letter section heading written `section_limit` times or more, if any."""
+        if not text or not self._section_patterns:
+            return None
+        for label, pattern in zip(self._section_labels, self._section_patterns):
+            if len(pattern.findall(text)) >= self.section_limit:
+                return label
+        return None
 
     def _restates_input(self, draft: str) -> bool:
         core = _plain(draft)
@@ -276,6 +379,12 @@ class ThinkingGuard:
         self._last_checked_len = len(thinking_text)
         is_loop, reason = self.detector.check(thinking_text)
         return reason if is_loop else None
+
+    def check_output(self, output_text: str) -> Optional[str]:
+        """Visible output (letters write their sections there): only the section-cycling check,
+        since restating sections in the answer is the loop and the answer has `max_tokens`."""
+        label = self.detector.section_cycle(output_text)
+        return f"Letter section '{label}' written more than once" if label else None
 
 
 def load_workspace_manifests() -> str:
@@ -547,6 +656,10 @@ class TriageFinding(BaseModel):
     note: str
     start: int
     end: int
+    # Optional fourth field of a triage line (design 9.2); older lines omit it
+    severity: str = "minor"
+    # Other sentences the finding involves, from a "(see S40)" at the end of its note: [start, end)
+    evidence: List[Tuple[int, int]] = []
 
 
 # A break needs terminal punctuation (plus closing quotes/markers), whitespace, then a capital or an
@@ -750,8 +863,27 @@ def derive_prefix_suffix(chapter: NumberedChapter, start: int, end: int, words: 
     return prefix, suffix
 
 
+# "(see S40)" or "(see S40, S52)" closing a triage note: the other passages a conflict involves
+_SEE_SENTENCES = re.compile(r"\s*\(see\s+(S\d+(?:\s*,\s*S\d+)*)\)\s*\.?\s*$", re.IGNORECASE)
+MAX_TRIAGE_EVIDENCE = 3
+
+
+def split_see_refs(note: str, by_id: Dict[str, "Sentence"], own_sid: str) -> Tuple[str, List[Tuple[int, int]]]:
+    """The note without its "(see S40)" tail, and the spans of the sentences it names."""
+    m = _SEE_SENTENCES.search(note or "")
+    if not m:
+        return note, []
+    spans = []
+    for sid in re.split(r"\s*,\s*", m.group(1).upper()):
+        sentence = by_id.get(sid)
+        if sentence is not None and sid != own_sid and (sentence.start, sentence.end) not in spans:
+            spans.append((sentence.start, sentence.end))
+    return note[:m.start()].rstrip(), spans[:MAX_TRIAGE_EVIDENCE]
+
+
 _TRIAGE_LINE = re.compile(
-    r"^\s*(?:[-*•]|\d+[.)])?\s*\[?(S\d+)\]?\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*\|\s*(.*?)\s*$"
+    r"^\s*(?:[-*•]|\d+[.)])?\s*\[?(S\d+)\]?\s*\|\s*([^|]+?)\s*\|"
+    r"\s*(?:(?i:(minor|major|critical))\s*\|)?\s*(.+?)\s*\|\s*(.*?)\s*$"
 )
 
 
@@ -769,7 +901,7 @@ def parse_triage_lines(
         m = _TRIAGE_LINE.match(raw)
         if not m:
             continue
-        sid, category, quote, note = m.groups()
+        sid, category, severity, quote, note = m.groups()
         sentence = by_id.get(sid)
         if sentence is None or (allowed_sids is not None and sid not in allowed_sids):
             continue
@@ -779,6 +911,7 @@ def parse_triage_lines(
         if any(span[0] < e and s < span[1] for s, e in taken):
             continue
         taken.append(span)
+        note, evidence = split_see_refs(note, by_id, sid)
         findings.append(
             TriageFinding(
                 ref="",
@@ -788,6 +921,8 @@ def parse_triage_lines(
                 note=note.strip(),
                 start=span[0],
                 end=span[1],
+                severity=(severity or "minor").lower(),
+                evidence=evidence,
             )
         )
         if limit is not None and len(findings) >= limit:
@@ -804,12 +939,18 @@ def build_triage_user_prompt(
     numbered_text: str,
     chunk_label: str = "",
     retry_note: str = "",
+    criteria: Sequence[str] = (),
+    facts: str = "",
 ) -> str:
     parts = [
         f"AUTHOR_GOAL:\n{message}\n",
         f"MAX_FINDINGS:\n{quota}\n",
-        f"CONTEXT_FILES:\n{context_text or 'None provided.'}\n",
     ]
+    if criteria:
+        parts.append("REVIEW_CRITERIA:\n" + "\n".join(f"- {c}" for c in criteria) + "\n")
+    if facts:
+        parts.append(f"COMPUTED_FACTS (exact; do not recount or measure):\n{facts}\n")
+    parts.append(f"CONTEXT_FILES:\n{context_text or 'None provided.'}\n")
     if reference_chapters_text:
         parts.append(f"REFERENCE_CHAPTERS (context only, do not cite):\n{reference_chapters_text}\n")
     label = f", {chunk_label}" if chunk_label else ""
@@ -818,7 +959,7 @@ def build_triage_user_prompt(
         parts.append(retry_note + "\n")
     parts.append(
         f"Write at most {quota} finding lines now, in sentence order, as "
-        f"`S# | category | \"exact words\" | note`, then END."
+        f"`S# | category | severity | \"exact words\" | note`, then END."
     )
     return "\n".join(parts)
 
@@ -1529,6 +1670,23 @@ class CallResult:
         """True when the call ended because of a budget, not because the model finished."""
         return bool(self.tripped) or self.finish_reason == "length"
 
+    @property
+    def prompt_tokens(self) -> int:
+        """Prompt tokens the endpoint reported (0 when it sent no usage)."""
+        return _usage_int(self.usage, "prompt_tokens")
+
+    @property
+    def completion_tokens(self) -> int:
+        """Completion tokens the endpoint reported (0 when it sent no usage)."""
+        return _usage_int(self.usage, "completion_tokens")
+
+
+def _usage_int(usage: Dict[str, Any], key: str) -> int:
+    try:
+        return max(0, int((usage or {}).get(key) or 0))
+    except (TypeError, ValueError):
+        return 0
+
 
 def stream_model_call(
     client: llm.LLMClient,
@@ -1542,11 +1700,13 @@ def stream_model_call(
     stop_event,
     guard: Optional[ThinkingGuard] = None,
     timeout_s: float = 300.0,
+    guard_output: bool = False,
 ) -> Iterator[Tuple[str, str]]:
     """Stream one call, yielding ("thinking"|"chunk"|"tripped", text) and filling `result`.
 
     When the guard trips, the stream is closed (which closes the HTTP response) so the
     endpoint stops spending tokens, instead of silently draining thinking to max_tokens.
+    `guard_output` also checks the visible answer (letters: a section heading written twice).
     """
     start = time.time()
     used_stream = False
@@ -1581,6 +1741,11 @@ def stream_model_call(
                     elif kind == "chunk":
                         result.content += chunk
                         yield "chunk", chunk
+                        reason = guard.check_output(result.content) if (guard and guard_output) else None
+                        if reason:
+                            result.tripped = reason
+                            yield "tripped", reason
+                            break
             finally:
                 close = getattr(gen, "close", None)
                 if callable(close):

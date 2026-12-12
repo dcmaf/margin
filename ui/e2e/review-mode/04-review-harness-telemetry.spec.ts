@@ -42,7 +42,7 @@ test.describe('Review Mode - Phase 2 Autonomous Harness Telemetry Inspection', (
     }
 
     // Mock GET /api/assist/simple/logs to return mockHarnessReviewLog
-    await page.route('**/api/assist/simple/logs', async (route) => {
+    await page.route('**/api/assist/simple/logs*', async (route) => {
       await route.fulfill({
         status: 200,
         headers: { 'Content-Type': 'application/json' },

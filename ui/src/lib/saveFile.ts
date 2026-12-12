@@ -1,7 +1,7 @@
 import { API_BASE } from './api'
 import { useEditorStore } from '../stores/editorStore'
 import { refreshWorkspaceStatus, normalizeMarkdownText } from './workspaceStatus'
-import { savableContent } from './aiRunGuard'
+import { isWritingTurnActive, savableContent } from './aiRunGuard'
 import { toast } from '../stores/toastStore'
 
 export interface SaveOptions {
@@ -56,6 +56,14 @@ export async function saveCurrentFile(options?: SaveOptions): Promise<boolean> {
   // Skip-If-Clean Guard: Check isDirty before issuing network requests
   if (!isDirty && !options?.force) {
     return true
+  }
+
+  // A review-thread writing turn is capturing disk changes: hold the save (the editor
+  // keeps the text; the turn's end saves it). Only the unload safety net goes through,
+  // so closing the tab mid-turn doesn't lose typing.
+  if (isWritingTurnActive() && !options?.keepalive) {
+    if (options?.force) toast.info('Saving waits until the review thread finishes editing.')
+    return false
   }
 
   // Deduplicate overlapping in-flight saves for identical path and content

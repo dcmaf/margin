@@ -2,6 +2,10 @@
 
 The AI Assist panel is your main interface for writing with AI. You can toggle between **Edit** and **Chat** modes at any time during a session.
 
+**Hide input**, just above the input box, collapses it to a one-line **Show input** bar so the conversation, review queue and threads get the room. Whatever you have typed is kept (the bar says *draft kept*), Margin remembers the choice, and the box opens again by itself when you send selected text to it.
+
+For a longer prompt, drag the top edge of the input box up to make it taller; the panel's left edge drags to make it wider. Margin remembers the height, and longer text scrolls inside the box. Double-click the top edge to let the box fit its text again. A review thread's message box drags taller the same way, and every thread shares that height.
+
 ## Agent Harnesses
 
 If you have a subscription to an agentic coding tool, you can run it directly from Margin instead of using an API endpoint. Supported harnesses: **OpenCode**, **Claude Code**, **Codex**, and **Antigravity**.
@@ -46,6 +50,10 @@ The Writer is instructed to return either a short snippet (if you asked to tweak
 **How insertion works:**
 
 The backend identifies the paragraph containing your cursor and sends the same three-paragraph window (above, target, below) as context. The AI generates fresh content that gets inserted at the cursor -- nothing is replaced, no text is deleted.
+
+## Review Mode
+
+Review mode reads a chapter like an editor: it finds and ranks problems, highlights them in the manuscript, and lets you discuss and fix each one in its own thread. See [Review Mode](./review-mode.md).
 
 ## Chat Mode
 

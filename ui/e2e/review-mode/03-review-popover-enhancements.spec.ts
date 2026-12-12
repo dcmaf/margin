@@ -91,7 +91,10 @@ test.describe('Review Mode - Popover Enhancements, Persistent Highlights & Edita
     await expect(editor).toContainText('Elena paused in the shadows and held her breath and listened in silence. None came, only the wind.')
     await expect(editor).not.toContainText('waited for the sound.')
 
-    // 10. Verification Requirement 2: Highlight replacement text with applied status
+    // 10. A finished issue leaves no highlight in the text; opening it again shows the
+    // replacement with the applied status
+    await expect(page.locator('.ProseMirror [data-review-id="issue-e2e-enh-1"]')).toHaveCount(0)
+    await triageCard.click()
     const appliedHighlight = page.locator('.margin-review-highlight.applied[data-review-id="issue-e2e-enh-1"]')
     await expect(appliedHighlight).toBeVisible({ timeout: 5000 })
     await expect(appliedHighlight).toHaveText('held her breath and listened in silence.')
@@ -154,18 +157,18 @@ test.describe('Review Mode - Popover Enhancements, Persistent Highlights & Edita
     await acceptBtn.click()
     await pace(page, 200)
 
-    // 5. Verify applied highlight exists on replacement text with distinct green applied styling
+    // 5. The applied issue leaves no highlight until it is opened again; then its replacement
+    // shows with distinct green applied styling
+    const anyHighlight = page.locator('.ProseMirror [data-review-id="issue-e2e-enh-2"]')
+    await expect(anyHighlight).toHaveCount(0)
+    await triageCard.click()
     const appliedHighlight = page.locator('.margin-review-highlight.applied[data-review-id="issue-e2e-enh-2"]')
     await expect(appliedHighlight).toBeVisible({ timeout: 5000 })
     await expect(appliedHighlight).toHaveText('checked the files.')
     const appliedBg = await appliedHighlight.evaluate(el => window.getComputedStyle(el).backgroundColor)
     expect(appliedBg).toContain('16, 185, 129')
 
-    // 6. Click on the applied highlight in the editor to re-open popover
-    await appliedHighlight.click()
-    await pace(page, 200)
-
-    // Verify popover re-opens with Applied badge and Revert button
+    // 6. The open issue's popover offers Revert
     await expect(popover).toBeVisible({ timeout: 5000 })
     await expect(popover.locator('text=Applied')).toBeVisible()
     const revertBtn = page.getByTestId('review-revert-button')
@@ -184,16 +187,15 @@ test.describe('Review Mode - Popover Enhancements, Persistent Highlights & Edita
     await dismissCardBtn.click()
     await pace(page, 200)
 
+    await expect(anyHighlight).toHaveCount(0)
+    await triageCard.click()
     const dismissedHighlight = page.locator('.margin-review-highlight.dismissed[data-review-id="issue-e2e-enh-2"]')
     await expect(dismissedHighlight).toBeVisible({ timeout: 5000 })
     await expect(dismissedHighlight).toHaveText('searched through the old records.')
     const dismissedBg = await dismissedHighlight.evaluate(el => window.getComputedStyle(el).backgroundColor)
     expect(dismissedBg).toContain('120, 113, 108')
 
-    // 9. Click on dismissed highlight in editor to re-open popover
-    await dismissedHighlight.click()
-    await pace(page, 200)
-
+    // 9. The open dismissed issue's popover offers Reopen
     await expect(popover).toBeVisible({ timeout: 5000 })
     await expect(popover.locator('text=Dismissed')).toBeVisible()
     const reopenBtn = page.getByTestId('review-reopen-button')
@@ -208,6 +210,7 @@ test.describe('Review Mode - Popover Enhancements, Persistent Highlights & Edita
     await pace(page, 200)
     await popover.locator('button', { hasText: 'Accept' }).first().click()
     await pace(page, 200)
+    await triageCard.click()
 
     await expect(appliedHighlight).toBeVisible({ timeout: 5000 })
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { restorablePendingEdit, beginAiRun, endAiRun, isOnRunFile, refuseWhileAiBusy, savableContent } from '../aiRunGuard'
+import { beginAiRun, beginWritingTurn, endAiRun, isActiveFileDirty, isOnRunFile, isWritingTurnActive, refuseWhileAiBusy, restorablePendingEdit, savableContent } from '../aiRunGuard'
+import { saveCurrentFile } from '../saveFile'
 import { applyHarnessResult, resolveHarnessReview } from '../applyHarnessResult'
 import { useEditorStore, type FileEntry } from '../../stores/editorStore'
 
@@ -168,5 +169,50 @@ describe('restorablePendingEdit', () => {
     const review = { ...preview, harness: 'claude', aiContent: 'After.' }
     expect(restorablePendingEdit(review, 'ch1.md', 'After.')).toBe(review)
     expect(restorablePendingEdit(review, 'ch1.md', 'Before.')).toBeNull()
+  })
+})
+
+describe('review-thread writing turns hold background saves', () => {
+  it('holds non-forced saves while a Propose/Apply turn runs, then saves once released', async () => {
+    installFetch({ [A]: 'A original.' })
+    useEditorStore.setState({ content: 'A original. Typed during the turn.' })
+    const release = beginWritingTurn()
+    try {
+      expect(isWritingTurnActive()).toBe(true)
+      expect(await saveCurrentFile()).toBe(false)
+      expect(await saveCurrentFile({ force: true })).toBe(false)
+      expect(puts).toHaveLength(0)
+      // Switching away would need the held save, so it is refused with the typing kept
+      expect(refuseWhileAiBusy()).toBe(true)
+    } finally {
+      release()
+      release() // idempotent
+    }
+    expect(isWritingTurnActive()).toBe(false)
+    expect(await saveCurrentFile()).toBe(true)
+    expect(puts).toHaveLength(1)
+    expect(JSON.parse(puts[0].body).content).toBe('A original. Typed during the turn.')
+  })
+
+  it('still lets the unload safety net save so closing the tab mid-turn keeps typing', async () => {
+    installFetch({ [A]: 'A original.' })
+    useEditorStore.setState({ content: 'A original. Typed.' })
+    const release = beginWritingTurn()
+    try {
+      expect(await saveCurrentFile({ keepalive: true })).toBe(true)
+      expect(puts).toHaveLength(1)
+    } finally {
+      release()
+    }
+  })
+
+  it('allows file switches during a writing turn when the open file is clean', () => {
+    const release = beginWritingTurn()
+    try {
+      expect(isActiveFileDirty()).toBe(false)
+      expect(refuseWhileAiBusy()).toBe(false)
+    } finally {
+      release()
+    }
   })
 })

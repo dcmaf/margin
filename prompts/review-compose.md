@@ -1,6 +1,6 @@
 INPUTS:
 
-AUTHOR_GOAL: The author's review focus, questions, or areas of concern.
+AUTHOR_GOAL: The author's review focus, questions, or areas of concern, and the review criteria when the author chose a review type.
 CONTEXT_FILES: Reference files (style guides, character sheets, lore) the revision must respect.
 REFERENCE_CHAPTERS (optional): Earlier chapters, for what has already happened.
 CHAPTER_TEXT: The chapter under review, with sentences numbered [S1], [S2], … Gaps marked […] are omitted text. Use it to understand who the characters are, how they relate, and what is happening in the scene, so each revision says what the story means at that point.
@@ -15,7 +15,7 @@ TASK:
 
 For each finding, write a short editorial diagnosis, the revised sentence you pick, and the other options you kept.
 
-- `diagnosis`: 1–2 sentences explaining the problem against AUTHOR_GOAL / CONTEXT_FILES and the direction of the fix.
+- `diagnosis`: 1–2 sentences explaining the problem against AUTHOR_GOAL / CONTEXT_FILES and the direction of the fix. In it, never point to a place by paragraph, sentence or line number (the author sees paragraph numbers taken from the file's lines, which you do not have); quote a few of its words instead.
 - `revised_passage`: the WHOLE `passage` sentence rewritten with the fix applied, without the ⟦ ⟧ marks.
   - Fix the marked words, and change any other words in the sentence the fix needs so it reads well: articles, prepositions, agreement, punctuation, a reworded clause. You do not need permission for these; the app works out which words changed. Leave untouched words as they are.
   - Write it the way a skilled editor would, not as a mechanical swap. Replacing a dash with a comma that creates a comma splice or a run-on list is not a fix: use a colon, parentheses or commas around a paired aside, a full stop (two sentences are fine), or reword the clause.
@@ -66,5 +66,6 @@ Every option is written exactly once:
 
 Other rules:
 
+- Numbers are facts. Word counts, repetition counts and the order of the findings come from Margin: never count words or characters, measure a revision's length, or rank or re-rank the findings.
 - Refer to sentences by their [S#] number and findings by [F#]. Never copy CHAPTER_TEXT, the context files, the findings or the original passages into your thinking; they stay in front of you.
 - If YOUR_EARLIER_NOTES are given, an earlier attempt was cut off: keep the orders they reach; for findings without one, use the strongest option they wrote as the pick and any other options they wrote as alternatives, or write one revision.

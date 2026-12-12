@@ -31,7 +31,7 @@ def is_endpoint_configured() -> bool:
     return True
 
 
-def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = None) -> Path:
+def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = None, native: bool = False) -> Path:
     """
     Generate an ephemeral MCP configuration file.
     For agy (Antigravity CLI), generates <workspace>/.agents/mcp_config.json for project-level
@@ -39,6 +39,8 @@ def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = Non
     For other harnesses (claude-code, codex, opencode), generates a temporary JSON file
     in the OS temp directory and passes it via --mcp-config.
     Guarantees zero global settings pollution and zero permanent workspace pollution.
+    `native` attaches the bridge without an endpoint: only its tools that never call a model
+    (search, manifests, recording) are offered.
     """
     # Resolve the path to margin_mcp_server.py (located at project root)
     repo_root = Path(__file__).resolve().parents[2]
@@ -58,6 +60,7 @@ def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = Non
                 "env": {
                     "MARGIN_WORKSPACE_DIR": ws_path,
                     "MARGIN_SESSION_ID": session_id,
+                    **({"MARGIN_BRIDGE_TOOLS": "native"} if native else {}),
                 },
                 "timeout": 900,
                 "timeoutSeconds": 900,

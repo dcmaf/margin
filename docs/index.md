@@ -22,6 +22,7 @@ Instead of treating AI as a chat window, Margin integrates it directly into the 
 
 - [Getting Started](./getting-started.md) -- System requirements, installation, and first launch.
 - [Configuration](./configuration/workspaces.md) -- All settings explained: workspaces, appearance, context, endpoints, harness, images.
+- [Review Mode](./review-mode.md) -- Editorial reviews, the triage queue, issue threads, and multi-file changesets you accept or reject change by change.
 - [Writing Guide](./writing-guide.md) -- How AI assist works, character profiles, style guides, manifests, custom prompts, and images.
 - [Exporting](./export.md) -- Turn chapters into an EPUB, HTML, PDF or Markdown file.
 - [Debugging](./debugging.md) -- Inspecting AI logs and prompts, local telemetry, and fixing common image issues.

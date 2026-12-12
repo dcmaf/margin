@@ -1,0 +1,7 @@
+- **Point of view:** the narration stays inside one viewpoint per scene; no head-hopping or knowledge the viewpoint character lacks.
+- **Scene purpose:** each scene changes something (a goal, a relationship, what a character knows).
+- **Motivation:** characters' choices follow from what they want and what they know.
+- **Dialogue:** lines do work (conflict, character, information) and don't explain what the reader already knows.
+- **Specificity:** concrete, sensory detail over generic description.
+- **Continuity:** times, places, objects and injuries agree with earlier scenes.
+- **Chapter hook:** the ending leaves a question that pulls into the next chapter.

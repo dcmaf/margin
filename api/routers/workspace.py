@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse, Response
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from pydantic import BaseModel
 from pathlib import Path
 import urllib.parse
@@ -657,6 +657,44 @@ def _collect_commit_diff_sections(
     return sections
 
 
+# A commit message needs no thinking. A thinking model asked anyway can spend the whole budget
+# thinking and return no text, so thinking is turned off and an empty reply is retried once
+# with more room.
+COMMIT_MESSAGE_MAX_TOKENS = 1500
+COMMIT_MESSAGE_RETRY_MAX_TOKENS = 4000
+
+
+def _text_attr(client: Any, name: str) -> Optional[str]:
+    value = getattr(client, name, None)
+    return value if isinstance(value, str) else None
+
+
+def _generate_commit_text(client: Any, system_prompt: str, user_prompt: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """The model's reply and one record per attempt (budget, why it stopped, whether it was empty)."""
+    attempts: List[Dict[str, Any]] = []
+    raw = ""
+    for max_tokens in (COMMIT_MESSAGE_MAX_TOKENS, COMMIT_MESSAGE_RETRY_MAX_TOKENS):
+        raw = client.generate(system_prompt, user_prompt, stream=False, temperature=0.3,
+                              max_tokens=max_tokens, reasoning="off") or ""
+        thinking = _text_attr(client, "last_thinking_output")
+        attempts.append({
+            "max_tokens": max_tokens,
+            "finish_reason": _text_attr(client, "last_finish_reason"),
+            "empty": not raw.strip(),
+            **({"thinking_chars": len(thinking)} if thinking else {}),
+        })
+        if raw.strip():
+            break
+    return raw, attempts
+
+
+def _empty_reply_message(attempts: List[Dict[str, Any]]) -> str:
+    reason = attempts[-1].get("finish_reason") or "unknown"
+    hint = " It used its whole output budget, probably on thinking." if reason == "length" else ""
+    return (f"The model returned no text after {len(attempts)} tries (stopped: {reason}).{hint} "
+            "Try again, or choose an endpoint whose model does not think.")
+
+
 @router.post("/generate-commit-message")
 async def generate_commit_message(req: GenerateCommitMessageRequest):
     try:
@@ -737,10 +775,11 @@ async def generate_commit_message(req: GenerateCommitMessageRequest):
             )
 
         loop = asyncio.get_running_loop()
-        raw_output = await loop.run_in_executor(
-            None,
-            lambda: client.generate(system_prompt, user_prompt, stream=False, temperature=0.3, max_tokens=1500)
+        raw_output, attempts = await loop.run_in_executor(
+            None, lambda: _generate_commit_text(client, system_prompt, user_prompt)
         )
+        if not raw_output.strip():
+            raise HTTPException(status_code=502, detail=_empty_reply_message(attempts))
 
         title, comment = _parse_commit_message_output(raw_output, decoded_path)
         duration_s = round(time.perf_counter() - t0, 2)
@@ -752,6 +791,8 @@ async def generate_commit_message(req: GenerateCommitMessageRequest):
             "system_prompt": system_prompt,
             "user_prompt": user_prompt,
             "raw_output": raw_output,
+            "finish_reason": attempts[-1]["finish_reason"],
+            "attempts": attempts,
         }
         return {"title": title, "comment": comment, "telemetry": telemetry}
     except HTTPException:
@@ -1032,7 +1073,12 @@ def update_input_file(path: str, req: UpdateFileRequest):
 def rename_input_file(path: str, req: RenameFileRequest):
     try:
         decoded_path = urllib.parse.unquote(path)
-        return storage.rename_input_file(decoded_path, req.name)
+        res = storage.rename_input_file(decoded_path, req.name)
+        new_path = res.get("path") if isinstance(res, dict) else None
+        if new_path and new_path != decoded_path:
+            from api.services.review_changesets import record_rename_in_changesets
+            record_rename_in_changesets(decoded_path, new_path)
+        return res
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1254,7 +1300,9 @@ async def generate_manifest_summary(req: GenerateManifestSummaryRequest):
         loop = asyncio.get_running_loop()
         raw_output = await loop.run_in_executor(
             None,
-            lambda: client.generate(system_prompt, user_prompt, stream=False, temperature=0.3, max_tokens=max_gen_tokens)
+            # No thinking: a thinking model can spend the whole budget on it and return no text
+            lambda: client.generate(system_prompt, user_prompt, stream=False, temperature=0.3,
+                                    max_tokens=max_gen_tokens, reasoning="off")
         )
 
         text = raw_output.strip()

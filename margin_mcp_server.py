@@ -23,7 +23,7 @@ import concurrent.futures
 import subprocess
 import shutil
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 # Parse known CLI arguments passed by harness runner
 for _idx, _arg in enumerate(sys.argv):
@@ -759,6 +759,10 @@ REVIEW_TOOLS = {
     "margin_audit_pacing_curve",
     "margin_audit_style_and_prose",
     "margin_record_review_issues",
+    "margin_record_review_summary",
+    "margin_add_issue",
+    "margin_update_issue",
+    "margin_resolve_issue",
     "margin_extract_character_state",
     "margin_extract_chapter_timeline",
     "margin_extract_chapter_data",
@@ -4016,14 +4020,86 @@ def _sanitize_issue_for_harness(issue: Dict[str, Any]) -> Dict[str, Any]:
     return safe_copy
 
 
+# Session-file fields Margin writes when a review run starts (design 9.5); kept on every rewrite
+_SESSION_RUN_FIELDS = ("cap", "show", "replacement_optional", "summary_word_limit")
+# A review run's letter limit when the run didn't set one (margin_record_review_summary)
+DEFAULT_SUMMARY_WORD_LIMIT = 1500
+CAP_REACHED_INSTRUCTION = "Stop recording; finish with your summary."
+_REVIEW_SEVERITIES = ("major", "minor", "nitpick", "critical")
+_LEGACY_CATEGORIES = ("continuity", "style", "voice", "pacing", "logic", "prose", "grammar", "slop")
+
+
+def _read_session_payload(session_file: Path) -> Dict[str, Any]:
+    """The session file as {"issues": [...], <run fields>}; a bare list (old format) becomes issues."""
+    if not session_file.exists():
+        return {"issues": []}
+    try:
+        payload = json.loads(session_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {"issues": []}
+    if isinstance(payload, list):
+        return {"issues": payload}
+    if isinstance(payload, dict):
+        out = {k: payload[k] for k in _SESSION_RUN_FIELDS if k in payload}
+        out["issues"] = payload["issues"] if isinstance(payload.get("issues"), list) else []
+        return out
+    return {"issues": []}
+
+
+def _session_run_settings(session_id: Optional[str] = None) -> Dict[str, Any]:
+    """The run fields (cap, show, replacement_optional, summary_word_limit) of the active session."""
+    payload = _read_session_payload(_get_session_issues_file(session_id))
+    payload["recorded"] = len(payload.pop("issues"))
+    return payload
+
+
+def _session_cap(settings: Dict[str, Any]) -> Optional[int]:
+    cap = settings.get("cap")
+    return int(cap) if isinstance(cap, int) and cap > 0 else None
+
+
+def _review_category(item: Dict[str, Any], free_categories: bool) -> str:
+    cat = str(item.get("category") or "continuity").lower().strip()
+    if free_categories:
+        cat = re.sub(r"[^a-z_\- ]", "", cat)[:40].strip()
+        return cat or "continuity"
+    return cat if cat in _LEGACY_CATEGORIES else "continuity"
+
+
+_MAX_EVIDENCE = 3
+_MAX_EVIDENCE_QUOTE = 600
+
+
+def _review_evidence(raw: Any) -> List[Dict[str, str]]:
+    """The other passages a finding cites (say, the line a continuity error contradicts), as
+    `{file, exact_quote}`. Margin checks each quote against its file when it reads the run."""
+    items = raw if isinstance(raw, list) else [raw] if raw else []
+    out: List[Dict[str, str]] = []
+    for item in items[:_MAX_EVIDENCE]:
+        if isinstance(item, str):
+            item = {"exact_quote": item}
+        if not isinstance(item, dict):
+            continue
+        quote = str(item.get("exact_quote") or item.get("quote") or "").strip()
+        if not quote or len(quote) > _MAX_EVIDENCE_QUOTE or _REDACTION_TAG_RE.search(quote):
+            continue
+        file = str(item.get("file") or item.get("chapter") or "").strip()
+        out.append({"file": file, "exact_quote": quote} if file else {"exact_quote": quote})
+    return out
+
+
 def _append_session_review_issues(
     issues: List[Dict[str, Any]],
     default_chapter_rel: str,
     raw_chapter_text: str = "",
     session_id: Optional[str] = None,
+    refused: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Validate, anchor against raw disk text, and persist unsanitized review issues to local session file.
-    Returns filter-safe issue summaries for the harness."""
+    Returns filter-safe issue summaries for the harness.
+
+    When Margin set a found cap for the run (`cap` in the session file), new issues beyond it are
+    not recorded; they are appended to `refused` when a list is given."""
     if not issues or not isinstance(issues, list):
         return []
 
@@ -4031,16 +4107,10 @@ def _append_session_review_issues(
     session_file = _get_session_issues_file(sid)
     latest_file = session_file.parent / "latest_issues.json"
 
-    existing_issues: List[Dict[str, Any]] = []
-    if session_file.exists():
-        try:
-            payload = json.loads(session_file.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and isinstance(payload.get("issues"), list):
-                existing_issues = payload["issues"]
-            elif isinstance(payload, list):
-                existing_issues = payload
-        except Exception:
-            existing_issues = []
+    session_payload = _read_session_payload(session_file)
+    existing_issues: List[Dict[str, Any]] = session_payload["issues"]
+    cap = _session_cap(session_payload)
+    free_categories = bool(session_payload.get("replacement_optional"))
 
     processed_for_harness: List[Dict[str, Any]] = []
 
@@ -4065,11 +4135,9 @@ def _append_session_review_issues(
                 suffix = raw_chapter_text[end_i : end_i + 25]
                 anchor_verified = True
 
-        cat = str(item.get("category") or "continuity").lower().strip()
-        if cat not in ("continuity", "style", "voice", "pacing", "logic", "prose", "grammar", "slop"):
-            cat = "continuity"
+        cat = _review_category(item, free_categories)
         sev = str(item.get("severity") or "minor").lower().strip()
-        if sev not in ("major", "minor", "nitpick"):
+        if sev not in _REVIEW_SEVERITIES:
             sev = "minor"
 
         full_issue: Dict[str, Any] = {
@@ -4095,6 +4163,9 @@ def _append_session_review_issues(
         ] if isinstance(item.get("alternatives"), list) else []
         if alternatives:
             full_issue["alternatives"] = alternatives
+        evidence = _review_evidence(item.get("evidence"))
+        if evidence:
+            full_issue["evidence"] = evidence
 
         # Deduplicate by (chapter, exact_quote)
         dup_idx = next(
@@ -4107,6 +4178,11 @@ def _append_session_review_issues(
         if dup_idx is not None:
             full_issue["id"] = existing_issues[dup_idx].get("id") or f"issue_{dup_idx + 1}"
             existing_issues[dup_idx] = full_issue
+        elif cap is not None and len(existing_issues) >= cap:
+            # Server-side found cap (design 9.5): the tool result, not the prompt, enforces it
+            if refused is not None:
+                refused.append(item)
+            continue
         else:
             full_issue["id"] = f"issue_{len(existing_issues) + 1}"
             existing_issues.append(full_issue)
@@ -4122,10 +4198,11 @@ def _append_session_review_issues(
         "timestamp": time.time(),
         "issues": existing_issues,
     }
+    out_payload.update({k: session_payload[k] for k in _SESSION_RUN_FIELDS if k in session_payload})
     try:
         serialized = json.dumps(out_payload, indent=2)
-        session_file.write_text(serialized, encoding="utf-8")
-        latest_file.write_text(serialized, encoding="utf-8")
+        _write_text_atomic(session_file, serialized)
+        _write_text_atomic(latest_file, serialized)
     except Exception as e:
         sys.stderr.write(f"Error writing session review issues file: {e}\n")
 
@@ -4302,7 +4379,10 @@ def margin_record_review_issues(
       it is anchored and persisted directly to disk without an LLM call.
     - If an issue's 'exact_quote' references a redacted passage ([INTIMATE SCENE: ...]), does not match raw text, or omits
       'suggested_replacement' (or sets it to 'DELEGATE'), the unmoderated model locates the exact verbatim quote in the raw
-      manuscript and authors an unsanitized 'suggested_replacement' before persisting to the local session file."""
+      manuscript and authors an unsanitized 'suggested_replacement' before persisting to the local session file.
+    - When a finding involves another passage too (a continuity error and the line it contradicts, an
+      inconsistency between two scenes), give it as 'evidence': [{"file": "<workspace path, omit for this
+      chapter>", "exact_quote": "<verbatim>"}]. Margin shows it as a second location of the same issue."""
     target_chapter_str = chapter_file or relative_path or ""
     _, model = get_active_endpoint_info()
     target_file = _resolve_single_chapter(target_chapter_str)
@@ -4317,6 +4397,13 @@ def margin_record_review_issues(
             "error": "Error: 'issues' must be a non-empty list of issue objects.",
             "status": "failed",
         }, indent=2)
+
+    run_settings = _session_run_settings()
+    cap = _session_cap(run_settings)
+    if cap is not None and run_settings["recorded"] >= cap:
+        return _cap_reached_result(run_settings["recorded"])
+    # Phase 3a runs record findings first; Margin asks for suggestions later (design 9.2)
+    replacement_optional = bool(run_settings.get("replacement_optional"))
 
     raw = target_file.read_text(encoding="utf-8", errors="ignore")
     target_rel = _get_target_rel_path(target_file)
@@ -4333,7 +4420,7 @@ def margin_record_review_issues(
         span = _locate_quote_in_raw(raw, q) if (q and not _REDACTION_TAG_RE.search(q)) else None
         needs_delegation = (
             span is None
-            or not repl
+            or (not repl and not replacement_optional)
             or repl.upper() == "DELEGATE"
             or bool(_REDACTION_TAG_RE.search(repl))
         )
@@ -4341,6 +4428,11 @@ def margin_record_review_issues(
             delegated_specs.append(item)
         else:
             ready_issues.append(item)
+
+    unanchored = 0
+    if delegated_specs and is_native_bridge():
+        # No endpoint to locate quotes with: ask the harness to quote the chapter exactly instead
+        unanchored, delegated_specs = len(delegated_specs), []
 
     if delegated_specs:
         ref_prefix = f"REFERENCE CONTEXT:\n{ref_block}\n\n" if ref_block else ""
@@ -4379,7 +4471,8 @@ def margin_record_review_issues(
         except Exception as e:
             sys.stderr.write(f"Error delegating review issue replacement in {target_rel}: {e}\n")
 
-    safe_summaries = _append_session_review_issues(ready_issues, target_rel, raw)
+    refused: List[Dict[str, Any]] = []
+    safe_summaries = _append_session_review_issues(ready_issues, target_rel, raw, refused=refused)
     if not delegated_specs:
         now_iso = datetime.now(timezone.utc).isoformat()
         log_mcp_delegation_event(
@@ -4398,13 +4491,176 @@ def margin_record_review_issues(
             duration_ms=0,
         )
 
-    return json.dumps({
+    if refused:
+        result = json.loads(_cap_reached_result(_session_run_settings()["recorded"]))
+        result.update({"recorded_count": len(safe_summaries), "refused_count": len(refused), "issues": safe_summaries})
+        return json.dumps(result, indent=2)
+    result = {
         "status": "recorded",
         "chapter": target_rel,
         "recorded_count": len(safe_summaries),
         "session_issues_file": str(_get_session_issues_file()),
         "issues": safe_summaries,
-    }, indent=2)
+    }
+    if unanchored:
+        result["unanchored_count"] = unanchored
+        result["instruction"] = (
+            f"{unanchored} finding(s) were not recorded: their exact_quote is not verbatim in {target_rel}. "
+            "Copy the quote exactly from the chapter file and record them again."
+        )
+    return json.dumps(result, indent=2)
+
+
+def _cap_reached_result(recorded: int) -> str:
+    """The found cap's answer: nothing more is recorded this run (design 9.5)."""
+    return json.dumps({"status": "cap_reached", "recorded": recorded, "instruction": CAP_REACHED_INSTRUCTION}, indent=2)
+
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,80}$")
+SUMMARY_TOO_LONG_INSTRUCTION = "Too long; keep the verdict and the top items only."
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write `text` to `path` via a temp file and `os.replace`, so a reader never sees a partial file."""
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace("\r\n", "\n").replace("\r", "\n"))
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _run_summary_path(session_id: str) -> Optional[Path]:
+    """outputs/reviews/<run_id>/summary.md when Margin created that run, else None."""
+    if not _RUN_ID_RE.match(session_id or ""):
+        return None
+    root = (get_workspace_dir() / "outputs" / "reviews").resolve()
+    folder = (root / session_id).resolve()
+    if folder.parent != root or not (folder / "run.json").is_file():
+        return None
+    return folder / "summary.md"
+
+
+def margin_record_review_summary(markdown: str = "", chapter_file: str = "") -> str:
+    """Record the review's letter (verdict, notes) for Margin, within the run's word limit.
+
+    Margin fills the repetition tally, word count and top-revisions sections itself. A letter
+    over the limit is refused; shorten it and call again. Calling again replaces the letter."""
+    text = str(markdown or "").strip()
+    if not text:
+        return json.dumps({"status": "failed", "error": "'markdown' must be the letter text."}, indent=2)
+    sid = get_current_session_id() or "latest"
+    run_settings = _session_run_settings(sid)
+    limit = run_settings.get("summary_word_limit")
+    limit = limit if isinstance(limit, int) and limit > 0 else DEFAULT_SUMMARY_WORD_LIMIT
+    words = len(re.findall(r"\S+", text))
+    if words > limit:
+        return json.dumps({"status": "rejected", "words": words, "limit": limit,
+                           "instruction": SUMMARY_TOO_LONG_INSTRUCTION}, indent=2)
+    session_file = _get_session_issues_file(sid)
+    try:
+        _write_text_atomic(session_file.parent / f"{session_file.name[:-len('_issues.json')]}_summary.md", text + "\n")
+        run_path = _run_summary_path(sid)
+        if run_path is not None:
+            _write_text_atomic(run_path, text + "\n")
+    except OSError as e:
+        sys.stderr.write(f"Error writing review summary: {e}\n")
+        return json.dumps({"status": "failed", "error": "The summary could not be saved."}, indent=2)
+    return json.dumps({"status": "recorded", "words": words, "limit": limit}, indent=2)
+
+
+def _with_mcp_workspace():
+    """Ensure api.services.file_storage.storage points at the MCP process's workspace."""
+    from api.services.file_storage import storage as api_storage
+    ws = get_workspace_dir().resolve()
+    if api_storage.workspace_dir.resolve() != ws:
+        api_storage.workspace_dir = ws
+        api_storage.outputs_dir = ws / "outputs"
+    return api_storage
+
+
+RUN_BINDING_ERROR = (
+    "This session can only change issues in its own review run{bound}. "
+    "Use the run id Margin gave you in the thread briefing."
+)
+
+
+def _session_allows_run(session_id: Optional[str], run_id: str) -> bool:
+    """A review run's session is its run id; a thread's is `thr_{run}__{issue}` (design 6.2)."""
+    if not session_id or not run_id:
+        return False
+    from api.services.review_runs import THREAD_LOG_PREFIX, THREAD_LOG_SEP
+    return session_id == run_id or session_id.startswith(f"{THREAD_LOG_PREFIX}{run_id}{THREAD_LOG_SEP}")
+
+
+def _bound_run_id(session_id: Optional[str]) -> Optional[str]:
+    """The run this session belongs to, when the session id names one unambiguously."""
+    if not session_id:
+        return None
+    from api.services.review_runs import THREAD_LOG_PREFIX, THREAD_LOG_SEP
+    if session_id.startswith(THREAD_LOG_PREFIX) and THREAD_LOG_SEP in session_id[len(THREAD_LOG_PREFIX):]:
+        rest = session_id[len(THREAD_LOG_PREFIX):]
+        return rest.split(THREAD_LOG_SEP, 1)[0]
+    return session_id
+
+
+def _resolve_issue_tool_run(run_id: Optional[str]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """(run_id, session_id, error): issue tools may only touch the calling session's run."""
+    sid = get_current_session_id()
+    run = (run_id or "").strip() or (_bound_run_id(sid) or "")
+    if not _session_allows_run(sid, run):
+        bound = _bound_run_id(sid)
+        return None, sid, RUN_BINDING_ERROR.format(bound=f" ({bound})" if bound else "")
+    return run, sid, None
+
+
+def _issue_tool_error(message: str) -> str:
+    return json.dumps({"status": "error", "error": message}, indent=2)
+
+
+def margin_add_issue(run_id: str = "", issue: Optional[Dict[str, Any]] = None, parent_issue_id: Optional[str] = None) -> str:
+    """Add an issue discovered mid-thread to the run's Held list (capped at 10 per run)."""
+    _with_mcp_workspace()
+    from api.services import review_thread_ops as ops
+    run, sid, error = _resolve_issue_tool_run(run_id)
+    if error:
+        return _issue_tool_error(error)
+    try:
+        res = ops.add_thread_issue(run, issue or {}, from_thread_id=sid or parent_issue_id or "thread",
+                                   parent_issue_id=parent_issue_id)
+        return json.dumps(res, indent=2)
+    except (ValueError, KeyError, OSError, LookupError) as e:
+        return _issue_tool_error(str(e))
+
+
+def margin_update_issue(run_id: str = "", issue_id: str = "", patch: Optional[Dict[str, Any]] = None) -> str:
+    """Update status, diagnosis, or anchors on a run issue."""
+    _with_mcp_workspace()
+    from api.services import review_thread_ops as ops
+    run, _sid, error = _resolve_issue_tool_run(run_id)
+    if error:
+        return _issue_tool_error(error)
+    try:
+        res = ops.update_run_issue(run, issue_id, patch or {})
+        return json.dumps(res, indent=2)
+    except (ValueError, KeyError, OSError, LookupError) as e:
+        return _issue_tool_error(str(e))
+
+
+def margin_resolve_issue(run_id: str = "", issue_id: str = "", note: str = "") -> str:
+    """Resolve an issue in a review run with an optional resolution note."""
+    _with_mcp_workspace()
+    from api.services import review_thread_ops as ops
+    run, _sid, error = _resolve_issue_tool_run(run_id)
+    if error:
+        return _issue_tool_error(error)
+    try:
+        res = ops.resolve_run_issue(run, issue_id, note or "")
+        return json.dumps(res, indent=2)
+    except (ValueError, KeyError, OSError, LookupError) as e:
+        return _issue_tool_error(str(e))
 
 
 _SEARCH_SNIPPET_CACHE: Dict[str, str] = {}
@@ -4705,10 +4961,10 @@ TOOL_SCHEMAS = {
                     "properties": {
                         "chapter": {"type": "string"},
                         "category": {"type": "string", "description": "continuity | style | voice | pacing | logic | prose | grammar | slop"},
-                        "severity": {"type": "string", "description": "major | minor | nitpick"},
+                        "severity": {"type": "string", "description": "minor | major | critical (nitpick counts as minor)"},
                         "exact_quote": {"type": "string", "description": "Verbatim quote from the chapter, or section description if delegating replacement inside an intimate scene."},
                         "diagnosis": {"type": "string", "description": "Editorial explanation of the issue."},
-                        "suggested_replacement": {"type": "string", "description": "Direct replacement text, or 'DELEGATE' to have the unmoderated model author the replacement."},
+                        "suggested_replacement": {"type": "string", "description": "Optional in review runs (Margin asks for suggestions later). Direct replacement text, or 'DELEGATE' to have the unmoderated model author the replacement."},
                         "alternatives": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -4727,6 +4983,17 @@ TOOL_SCHEMAS = {
             },
         },
         "required": ["chapter_file", "issues"],
+    },
+    "margin_record_review_summary": {
+        "type": "object",
+        "properties": {
+            "markdown": {
+                "type": "string",
+                "description": "The review letter as markdown, under the run's word limit (default 1,500 words). Calling again replaces it.",
+            },
+            "chapter_file": {"type": "string", "description": "The chapter the letter is about (optional)."},
+        },
+        "required": ["markdown"],
     },
     "margin_audit_physical_continuity": {
         "type": "object",
@@ -4844,6 +5111,33 @@ TOOL_SCHEMAS = {
         },
         "required": ["chapter_file"],
     },
+    "margin_add_issue": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string", "description": "Review run ID (e.g. rev_...); defaults to this session's run, and must be it"},
+            "issue": {"type": "object", "description": "Issue fields: title, category, severity, diagnosis, chapter, exact_quote, prefix, suffix"},
+            "parent_issue_id": {"type": "string", "description": "Optional parent issue ID if discovered inside an issue thread"},
+        },
+        "required": ["issue"],
+    },
+    "margin_update_issue": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string", "description": "Review run ID; defaults to this session's run, and must be it"},
+            "issue_id": {"type": "string", "description": "Issue ID to update"},
+            "patch": {"type": "object", "description": "Fields to update: status, diagnosis, anchors, title, severity"},
+        },
+        "required": ["issue_id", "patch"],
+    },
+    "margin_resolve_issue": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string", "description": "Review run ID; defaults to this session's run, and must be it"},
+            "issue_id": {"type": "string", "description": "Issue ID to resolve"},
+            "note": {"type": "string", "description": "Short resolution note"},
+        },
+        "required": ["issue_id"],
+    },
 }
 
 # Tool Registry
@@ -4861,7 +5155,11 @@ TOOL_REGISTRY = {
     "margin_extract_chapter_timeline": (margin_extract_chapter_timeline, "Extract chronological timeline markers from one or more chapters in parallel (relative_path or chapter_files)."),
     "margin_extract_chapter_data": (margin_extract_chapter_data, "Extract targeted structured facts from a chapter as JSON for review comparison, with optional context_files."),
     "margin_audit_style_and_prose": (margin_audit_style_and_prose, "Audit a chapter on the unmoderated model for style conformance, continuity with context_files, grammar, word choice, and AI slop, persisting verbatim unsanitized issues directly to the local review session file."),
-    "margin_record_review_issues": (margin_record_review_issues, "Record continuity or macro review issues directly to the local review session JSON file, or delegate unsanitized quote/replacement generation to the unmoderated model."),
+    "margin_record_review_issues": (margin_record_review_issues, "Record review findings as you find them (one call per finding or a few at a time) to the local review session JSON file; suggested_replacement is optional in review runs. Returns cap_reached when the run's finding cap is hit: then stop recording."),
+    "margin_record_review_summary": (margin_record_review_summary, "Record the review letter (markdown; default limit 1,500 words). Margin fills word counts, repetition tallies and the top-revisions ranking itself."),
+    "margin_add_issue": (margin_add_issue, "Add a new issue discovered mid-thread to the run's Held list (capped at 10 per run; folds into parent if covering the same text)."),
+    "margin_update_issue": (margin_update_issue, "Update status, diagnosis, or anchors on an existing review issue."),
+    "margin_resolve_issue": (margin_resolve_issue, "Mark a review issue resolved with a short note."),
     "margin_audit_physical_continuity": (margin_audit_physical_continuity, "Audit physical consistency for a character in a specific chapter (chapter_file, character_name). Whole-folder scanning disabled; call per chapter."),
     "margin_audit_timeline": (margin_audit_timeline, "Audit temporal continuity and chronology for a specific chapter (chapter_file). Whole-folder scanning disabled; call per chapter."),
     "margin_audit_knowledge_state": (margin_audit_knowledge_state, "Audit information distribution and secrets for a specific chapter (chapter_file, character_name, target_topic). Whole-folder scanning disabled; call per chapter."),
@@ -4873,8 +5171,24 @@ TOOL_REGISTRY = {
 }
 
 
+# Tools that never call a model: what a harness gets when Margin attaches the bridge without an
+# endpoint (MARGIN_BRIDGE_TOOLS=native), so search and recording work but nothing spawns a model.
+NATIVE_BRIDGE_TOOLS = (
+    "margin_get_status", "margin_list_documents", "margin_get_manifests", "margin_search",
+    "margin_record_review_issues", "margin_record_review_summary",
+    "margin_add_issue", "margin_update_issue", "margin_resolve_issue",
+)
+
+
+def is_native_bridge() -> bool:
+    """True when this bridge was attached without an endpoint (search and recording tools only)."""
+    return os.environ.get("MARGIN_BRIDGE_TOOLS", "").strip().lower() == "native"
+
+
 def get_available_tools() -> Dict[str, Tuple[Any, str]]:
     """Return dictionary of active tools based on NSFW filtering / unmoderated endpoint settings."""
+    if is_native_bridge():
+        return {name: TOOL_REGISTRY[name] for name in NATIVE_BRIDGE_TOOLS}
     if is_mcp_enabled():
         return dict(TOOL_REGISTRY)
     # When NSFW filter / uncensored endpoint is disabled, filter out tools that rely on the unmoderated model

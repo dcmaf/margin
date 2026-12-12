@@ -252,3 +252,52 @@ export function mapCharOffsetToDocRange(
   }
   return null
 }
+
+/** Characters of an anchor's prefix or suffix that must still sit next to the quote. */
+const CONTEXT_CHECK_CHARS = 6
+
+function canonicalContext(str: string): string {
+  return normalizeQuotesAndDashes(stripMarkdownFormatting(normalizeNewlines(str))).replace(/\s+/g, ' ')
+}
+
+/** `context` if it holds a letter or digit, else '' (it tells one occurrence from another only then). */
+function wordy(context: string): string {
+  return /[\p{L}\p{N}]/u.test(context) ? context : ''
+}
+
+/**
+ * Whether the text at `range` is still `quote` (quote marks, dashes, Markdown delimiters and
+ * whitespace aside). An anchor that can no longer be re-found keeps its range only if so.
+ */
+export function rangeHoldsQuote(editor: Editor, range: { from: number; to: number }, quote: string): boolean {
+  const doc = editor.state.doc
+  if (range.from < 0 || range.from > range.to || range.to > doc.content.size) return false
+  return canonicalContext(doc.textBetween(range.from, range.to, ' ')).trim() === canonicalContext(quote).trim()
+}
+
+/**
+ * Like `resolveIssueAnchor`, but only where the anchor's own surroundings still match: the end
+ * of its prefix or the start of its suffix must sit beside the quote. A repeated word's
+ * occurrences share one quote, so the "the quote appears once" fallback would move an edited
+ * occurrence onto another one; this refuses that.
+ */
+export function resolveAnchorInContext(
+  editor: Editor,
+  prefix: string,
+  quote: string,
+  suffix: string
+): AnchorMatch | null {
+  const match = resolveIssueAnchor(editor, prefix, quote, suffix)
+  if (!match) return null
+  // Context with no letter or digit (a lone quote mark, a space) sits beside many occurrences
+  const pTail = wordy(canonicalContext(prefix).trimStart().slice(-CONTEXT_CHECK_CHARS))
+  const sHead = wordy(canonicalContext(suffix).trimEnd().slice(0, CONTEXT_CHECK_CHARS))
+  if (!pTail.trim() && !sHead.trim()) return match
+  const doc = editor.state.doc
+  const reach = CONTEXT_CHECK_CHARS * 4
+  const before = canonicalContext(doc.textBetween(Math.max(0, match.from - reach), match.from, '\n'))
+  const after = canonicalContext(doc.textBetween(match.to, Math.min(doc.content.size, match.to + reach), '\n'))
+  if (pTail.trim() && before.endsWith(pTail)) return match
+  if (sHead.trim() && after.startsWith(sHead)) return match
+  return null
+}
