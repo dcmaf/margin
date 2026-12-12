@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import requests
 from fastapi.testclient import TestClient
 
 from api.services.file_storage import FileStorageService, _migrate_image_endpoints
@@ -421,6 +422,31 @@ class TestProviders(unittest.TestCase):
             with patcher:
                 p.generate("x")
             self.assertEqual(calls[0][1]["json"].get("moderation"), expected, (base, model))
+
+    def test_openai_gpt_image_is_not_sent_response_format(self):
+        ok = {"data": [{"b64_json": base64.b64encode(PNG).decode()}]}
+        cases = [("https://api.openai.com", "gpt-image-1", None),
+                 ("https://api.openai.com", "dall-e-3", "b64_json"),
+                 ("http://127.0.0.1:1234", "m", "b64_json")]
+        for base, model, expected in cases:
+            p = ip.OpenAICompatibleProvider(base_url=base, api_key="k", model=model)
+            calls, patcher = self._capture(lambda url: _Resp(ok, content_type="application/json"))
+            with patcher:
+                p.generate("x")
+            self.assertEqual(calls[0][1]["json"].get("response_format"), expected, (base, model))
+
+    def test_unreachable_server_is_not_reported_as_slow(self):
+        p = ip.OpenAICompatibleProvider(base_url="http://x", api_key="", model="m", timeout_s=300)
+        with patch("requests.post", side_effect=requests.ConnectTimeout("no route")):
+            with self.assertRaisesRegex(ValueError, "Could not reach the image provider"):
+                p.generate("x")
+
+    def test_edit_404_on_both_routes_returns_the_first_answer(self):
+        p = ip.OpenAICompatibleProvider(base_url="http://x", api_key="", model="m")
+        first = _Resp({"error": "no such model"}, ok=False, status=404, content_type="application/json")
+        second = _Resp({"error": "no such route"}, ok=False, status=404, content_type="application/json")
+        with patch("requests.post", side_effect=[first, second]):
+            self.assertIs(p._post_edit("x", PNG), first)
 
     def test_unknown_server_edit_404_tries_venice_style_route(self):
         p = ip.OpenAICompatibleProvider(base_url="http://x", api_key="", model="m")

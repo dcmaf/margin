@@ -88,6 +88,39 @@ class TestVariantStore(unittest.TestCase):
         self.assertTrue(list(f.parent.glob("variants.corrupt-*.json")))
         self.assertEqual(vs.members("assets/generated/a.png"), ["assets/generated/a.png", "assets/generated/b.png"])
 
+    def test_json_of_the_wrong_shape_is_kept_aside(self):
+        for bad in ("[]", '{"groups": []}', '{"groups": {"g": {"variants": ["a.png"]}}}',
+                    '{"groups": {}, "detached": "a.png"}'):
+            f = _store_file()
+            f.write_text(bad, encoding="utf-8")
+            vs = VariantStore(f)
+            vs.record("assets/generated/a.png", "assets/generated/b.png", reference_path=None, meta={})
+            kept = list(f.parent.glob("variants.corrupt-*.json"))
+            self.assertEqual([k.read_text(encoding="utf-8") for k in kept], [bad])
+
+    def test_read_error_leaves_the_file_in_place(self):
+        vs = VariantStore(_store_file())
+        vs.record("assets/generated/a.png", "assets/generated/b.png", reference_path=None, meta={})
+        with patch("builtins.open", side_effect=PermissionError("locked")):
+            with self.assertRaises(PermissionError):
+                vs.group_for("assets/generated/a.png")
+        self.assertEqual(list(vs.file_path.parent.glob("variants.corrupt-*.json")), [])
+        self.assertEqual(len(vs.members("assets/generated/a.png")), 2)
+
+    def test_removed_variant_is_not_rebuilt_from_history(self):
+        vs = VariantStore(_store_file())
+        a, b, c = (f"assets/generated/{n}.png" for n in "abc")
+        logs = [{"path": a, "prompt": "p", "timestamp": "1"},
+                {"path": b, "reference_path": a, "timestamp": "2"}]
+        self.assertEqual(len(vs.group_for(b, logs)["variants"]), 2)
+        self.assertEqual(vs.remove([a]), [a])
+        self.assertIsNone(vs.group_for(b, logs))
+        self.assertIsNone(vs.group_for(a, logs))
+        # Replacing the removed image starts a group of its own.
+        view = vs.record(a, c, reference_path=None, meta={}, logs=logs)
+        self.assertEqual([v["path"] for v in view["variants"]], [a, c])
+        self.assertIsNone(vs.group_for(b, logs))
+
     # ── missing files ──────────────────────────────────────────────────
 
     def _abc(self):
@@ -260,6 +293,17 @@ class TestVariantEndpoints(unittest.TestCase):
         self.assertEqual(data["deleted"], [a])
         self.assertEqual(data["in_use"], [b])
         self.assertFalse((self.ws / a).exists())
+
+    def test_open_chapter_images_count_in_any_relative_form(self):
+        a = self._gen()["path"]
+        b = self._gen(replaces=a)["path"]
+        c = self._gen(replaces=b)["path"]
+        data = self.client.post("/api/images/variants/remove", json={
+            "paths": [a, b], "current": c, "delete_files": True,
+            "open_file": "chapters/open.md", "open_file_images": [f"./{a}", f"/{b}"],
+        }).json()
+        self.assertEqual(data["deleted"], [])
+        self.assertEqual(sorted(data["in_use"]), sorted([a, b]))
 
     def test_remove_without_delete_keeps_files(self):
         a = self._gen()["path"]

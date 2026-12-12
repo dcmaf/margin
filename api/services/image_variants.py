@@ -10,7 +10,8 @@ into the Markdown and copy/paste/undo keep working.
      "groups": {"g_<hex>": {"variants": [
          {"path": "assets/generated/a.png", "kind": "generate", "prompt": "…",
           "style": null, "provider": "local_comfyui", "model": null,
-          "parent": null, "created": "…"}, …]}}}
+          "parent": null, "created": "…"}, …]}},
+     "detached": ["assets/generated/b.png"]}
 
 Order is creation order — what the editor's stepper walks. `parent` keeps
 the image each variant came from for any future branching view.
@@ -23,6 +24,10 @@ looking at is always kept, so a document that still points at a missing
 file can find a surviving variant to switch to. When no member of a group
 exists at all, the group is left untouched — that is far more likely an
 unreachable assets folder than every file deleted.
+
+`detached` lists images the user took out of a group. The image history
+still links them, so without the list the next lookup would rebuild the
+group from history and bring them back.
 """
 from __future__ import annotations
 
@@ -83,27 +88,43 @@ class VariantStore:
 
     # ── persistence ────────────────────────────────────────────────────
 
+    @staticmethod
+    def _checked(data: Any) -> Dict[str, Any]:
+        """`data` when it has the documented shape; ValueError otherwise."""
+        groups = data.get("groups") if isinstance(data, dict) else None
+        if not isinstance(groups, dict):
+            raise ValueError("unexpected content")
+        for group in groups.values():
+            variants = group.get("variants") if isinstance(group, dict) else None
+            if not isinstance(variants, list) or not all(isinstance(v, dict) for v in variants):
+                raise ValueError("unexpected group content")
+        if not isinstance(data.get("detached", []), list):
+            raise ValueError("unexpected detached list")
+        return data
+
     def _load(self) -> Dict[str, Any]:
+        """The stored groups. A read error (a locked file) is raised, not
+        treated as damage: the file itself may be fine."""
         try:
             with open(self.file_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                return self._checked(json.load(f))
         except FileNotFoundError:
-            return {"version": 1, "groups": {}}
-        except (OSError, ValueError) as e:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
-            # A corrupt file must never be silently overwritten — keep it
-            # aside so the lineage can be recovered by hand.
-            backup = self.file_path.with_suffix(f".corrupt-{uuid.uuid4().hex[:8]}.json")
-            try:
-                os.replace(self.file_path, backup)
-                print(f"variants.json was unreadable ({e}); moved to {backup.name}")
-            except OSError as move_err:
-                # Can't set it aside: refuse to continue rather than let the
-                # next save overwrite the only copy.
-                raise RuntimeError("variants.json is unreadable and could not be backed up") from move_err
-            return {"version": 1, "groups": {}}
-        if not isinstance(data, dict) or not isinstance(data.get("groups"), dict):
-            return {"version": 1, "groups": {}}
-        return data
+            pass
+        except ValueError as e:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+            self._set_aside(e)
+        return {"version": 1, "groups": {}}
+
+    def _set_aside(self, reason: ValueError) -> None:
+        """Keep a damaged file beside the new one, so the lineage can be
+        recovered by hand and is never silently overwritten."""
+        backup = self.file_path.with_suffix(f".corrupt-{uuid.uuid4().hex[:8]}.json")
+        try:
+            os.replace(self.file_path, backup)
+        except OSError as move_err:
+            # Can't set it aside: refuse to continue rather than let the
+            # next save overwrite the only copy.
+            raise RuntimeError("variants.json is unreadable and could not be backed up") from move_err
+        print(f"variants.json was unreadable ({reason}); moved to {backup.name}")
 
     def _save(self, data: Dict[str, Any]) -> None:
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,7 +185,11 @@ class VariantStore:
                   exists: Optional[ExistsCheck] = None) -> Optional[str]:
         """Build a group from surviving history: every logged run linked to
         `path` through "edited from" references. Re-imagine replacements
-        made before groups existed recorded no link and can't be found."""
+        made before groups existed recorded no link and can't be found.
+        Images the user detached are never grouped again this way."""
+        detached = set(data.get("detached") or [])
+        if path in detached:
+            return None
         by_path: Dict[str, Dict[str, Any]] = {}
         neighbours: Dict[str, set] = {}
         for e in logs:
@@ -189,7 +214,7 @@ class VariantStore:
             stack.extend(neighbours.get(cur, ()))
         # Members already grouped elsewhere stay where they are, and files
         # the history remembers but the disk no longer has are left out.
-        members = [p for p in seen if self._find(data, p) is None
+        members = [p for p in seen if self._find(data, p) is None and p not in detached
                    and (p == path or exists is None or exists(p))]
         if len(members) < 2:
             return None
@@ -272,7 +297,8 @@ class VariantStore:
 
     def remove(self, paths: Iterable[str]) -> List[str]:
         """Take paths out of their groups (groups left with one member are
-        dissolved). Returns the paths actually removed."""
+        dissolved), and keep history from putting them back. Returns the
+        paths actually removed."""
         wanted = {normalize_path(p) for p in paths if normalize_path(p)}
         removed: List[str] = []
         with _LOCK:
@@ -290,6 +316,7 @@ class VariantStore:
                 else:
                     group["variants"] = kept
             if removed:
+                data["detached"] = sorted({*(data.get("detached") or []), *removed})
                 self._save(data)
         return removed
 

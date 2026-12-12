@@ -402,7 +402,7 @@ def parse_selection(raw: str, candidate_paths: List[str]) -> List[str]:
             try:
                 data = json.loads(text[i:j + 1])
                 break
-            except Exception:
+            except ValueError:
                 continue
     if isinstance(data, dict):
         data = data.get("files") or data.get("context_needed") or []

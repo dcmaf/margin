@@ -535,6 +535,7 @@ function ImageEndpointDialog({
                 setBaseUrl('')
                 setApiKey('')
                 setModel('')
+                setMaxPromptChars('')
                 setEditModel('')
                 setEditMaxPromptChars('')
                 setTimeoutSeconds('')

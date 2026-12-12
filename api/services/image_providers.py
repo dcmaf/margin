@@ -204,14 +204,21 @@ class OpenAICompatibleProvider:
     def _is_venice(self) -> bool:
         return _host(self.base_url) == "api.venice.ai"
 
+    def _is_openai_gpt_image(self) -> bool:
+        return _host(self.base_url) == "api.openai.com" and self.model.startswith("gpt-image")
+
+    def _response_format(self) -> Dict[str, str]:
+        """Ask for inline image data. OpenAI's gpt-image models always send
+        it and reject the parameter."""
+        return {} if self._is_openai_gpt_image() else {"response_format": "b64_json"}
+
     def _moderation_off(self) -> Dict[str, str]:
         """Content filtering off where the API has a documented switch.
         Venice's OpenAI-compatible routes take `moderation: "low"`
         (unblurred adult content); OpenAI accepts it only on gpt-image
         models. Other servers get nothing extra — strict ones would
         reject an unknown field."""
-        if self._is_venice() or (_host(self.base_url) == "api.openai.com"
-                                 and self.model.startswith("gpt-image")):
+        if self._is_venice() or self._is_openai_gpt_image():
             return {"moderation": "low"}
         return {}
 
@@ -232,7 +239,8 @@ class OpenAICompatibleProvider:
     def _post_edit(self, prompt: str, reference_bytes: bytes):
         """POST an edit: OpenAI-style `/v1/images/edits` (multipart), or
         Venice's own route. An unknown server that 404s the OpenAI route is
-        tried on the Venice-style one too."""
+        tried on the Venice-style one too; when that is missing as well, the
+        first answer is returned (it may name the real cause)."""
         import requests
 
         if self._is_venice():
@@ -245,7 +253,8 @@ class OpenAICompatibleProvider:
                              files=files, data=form, timeout=(10, self.timeout_s))
         if resp.status_code != 404:
             return resp
-        return self._post_venice_edit(prompt, reference_bytes)
+        retry = self._post_venice_edit(prompt, reference_bytes)
+        return resp if retry.status_code == 404 else retry
 
     def generate(self, prompt: str,
                  reference_bytes: Optional[bytes] = None) -> GeneratedImage:
@@ -267,9 +276,12 @@ class OpenAICompatibleProvider:
                     "prompt": prompt,
                     "n": 1,
                     "size": "1024x1024",
-                    "response_format": "b64_json",
+                    **self._response_format(),
                     **self._moderation_off(),
                 }, timeout=(10, self.timeout_s))
+        except requests.ConnectTimeout:
+            raise ValueError("Could not reach the image provider — check that it is running "
+                             "and that its base URL in Settings → Imagine is right.")
         except requests.Timeout:
             raise ValueError(
                 f"Image provider timed out after {int(self.timeout_s)} s — raise the "

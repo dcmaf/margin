@@ -188,11 +188,11 @@ def _referenced_paths(paths: List[str], open_file: Optional[str] = None,
                       open_file_images: Optional[List[str]] = None) -> set:
     """Which of `paths` any workspace Markdown file still references. The
     open chapter counts by its live images, not its (possibly stale) save.
+    A path counts wherever it appears, so `./assets/…` and `/assets/…` do too.
 
     Fails closed: if the file list or any file can't be read, every path
     counts as in use, so nothing is deleted on a guess."""
-    live = set(open_file_images or [])
-    found: set = {p for p in paths if p in live}
+    found: set = {p for p in paths if any(p in src for src in open_file_images or [])}
     try:
         files = storage.list_input_files()
     except (OSError, ValueError) as e:
@@ -424,6 +424,26 @@ def _context_blocks(paths: List[str], budget: int) -> Tuple[List[str], List[str]
     return blocks, used
 
 
+def _gather_context(client, settings: Dict[str, Any], scene_text: str, guidance: str, excerpt_budget: int,
+                    context_budget: int, deadline: float) -> Tuple[List[str], List[str]]:
+    """Reference context: files named in the current scene (characters first
+    by relevance), then model-picked ones, then pinned files — all subject
+    to block rules. Returns (blocks, used_paths)."""
+    from api.services import image_prompt as ipr
+
+    ignored = set(settings.get("ignored_ref_files") or [])
+    try:
+        files = storage.list_input_files()
+    except (OSError, ValueError) as e:
+        print(f"Could not list workspace files for image context: {e}")
+        files = []
+    matched = ipr.select_context_files(files, scene_text + "\n\n" + guidance, ignored)
+    picked = _pick_more_files(client, files, ignored, matched, scene_text[-excerpt_budget:], guidance,
+                              timeout=min(_SELECTION_TIMEOUT_S, deadline - _clock()))
+    pinned = _pinned_files(settings, ignored, matched + picked)
+    return _context_blocks(matched + picked + pinned, context_budget)
+
+
 @router.post("/prompt")
 def draft_image_prompt(req: DraftPromptRequest):
     """Draft a text-to-image prompt from the scene before the insertion
@@ -447,22 +467,8 @@ def draft_image_prompt(req: DraftPromptRequest):
     context_budget = max(2000, int(window_chars * _CONTEXT_SHARE))
     guidance = req.guidance or ""
     immediate, earlier, scene = ipr.build_excerpt(req.text_before or "", excerpt_budget)
-
-    # Reference context: files named in the current scene (characters first
-    # by relevance), then model-picked ones, then pinned files — all subject
-    # to block rules.
-    ignored = set(settings.get("ignored_ref_files") or [])
-    try:
-        files = storage.list_input_files()
-    except (OSError, ValueError) as e:
-        print(f"Could not list workspace files for image context: {e}")
-        files = []
-    scene_text = "\n\n".join(scene)
-    matched = ipr.select_context_files(files, scene_text + "\n\n" + guidance, ignored)
-    picked = _pick_more_files(client, files, ignored, matched, scene_text[-excerpt_budget:], guidance,
-                              timeout=min(_SELECTION_TIMEOUT_S, deadline - _clock()))
-    pinned = _pinned_files(settings, ignored, matched + picked)
-    blocks, used = _context_blocks(matched + picked + pinned, context_budget)
+    blocks, used = _gather_context(client, settings, "\n\n".join(scene), guidance,
+                                   excerpt_budget, context_budget, deadline)
 
     remaining = deadline - _clock()
     if remaining < _MIN_CALL_S:
@@ -522,6 +528,37 @@ def _log_run(run: Dict[str, Any], *, final_prompt: str, reference_path: Optional
         print(f"Could not save image log: {e}")
 
 
+#: Provider error messages that mean bad configuration or input (400), not an upstream failure.
+_CLIENT_ERROR_MARKERS = (
+    "not configured", "Unknown image provider", "Unknown image style", "Prompt is required",
+    "rejected the API key", "not found — is this", "not supported by the", "no longer matches",
+    "API format", "not API format", "is not a text field", "is not an image field",
+    "is not a seed field", "seed mapping is invalid", "needs a reference image input",
+    "needs an edit workflow", "needs a text-to-image workflow", "Settings → Images",
+    "ComfyUI workflow error", "ComfyUI rejected the workflow",
+)
+
+
+def _provider_error_status(msg: str) -> int:
+    if any(s in msg for s in _CLIENT_ERROR_MARKERS):
+        return 400
+    # A slow local server is not a broken one: say so with 504.
+    return 504 if "timed out after" in msg else 502
+
+
+def _read_reference(ref_path: str) -> bytes:
+    try:
+        full, _mime = storage.read_media(ref_path)
+        return full.read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(status_code=400, detail=f"Reference image not found: {ref_path}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except OSError as e:
+        print(f"Could not read reference image: {e}")
+        raise HTTPException(status_code=400, detail="Could not read reference image")
+
+
 def _record_variant(replaces: str, new_path: str, reference_path: Optional[str],
                     run: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Variant lineage: the new image joins the group of the image it
@@ -559,19 +596,7 @@ def generate_image(req: GenerateImageRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    reference_bytes: Optional[bytes] = None
-    if ref_path:
-        try:
-            full, _mime = storage.read_media(ref_path)
-            reference_bytes = full.read_bytes()
-        except FileNotFoundError:
-            raise HTTPException(status_code=400, detail=f"Reference image not found: {ref_path}")
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except OSError as e:
-            print(f"Could not read reference image: {e}")
-            raise HTTPException(status_code=400, detail="Could not read reference image")
-
+    reference_bytes = _read_reference(ref_path) if ref_path else None
     final_prompt = compose_final_prompt(prompt, style_prompt)
 
     # A reference image makes this an edit: it runs on the entry's edit
@@ -588,26 +613,8 @@ def generate_image(req: GenerateImageRequest):
     try:
         result = provider.generate(final_prompt, reference_bytes)
     except ValueError as e:
-        msg = str(e)
-        # Config/auth errors are client errors; upstream failures are 502.
-        if any(s in msg for s in ("not configured", "Unknown image provider",
-                                  "Unknown image style", "Prompt is required",
-                                  "rejected the API key", "not found — is this",
-                                  "not supported by the", "no longer matches",
-                                  "API format", "not API format",
-                                  "is not a text field",
-                                  "is not an image field",
-                                  "is not a seed field",
-                                  "seed mapping is invalid",
-                                  "needs a reference image input",
-                                  "needs an edit workflow",
-                                  "needs a text-to-image workflow",
-                                  "Settings → Images",
-                                  "ComfyUI workflow error",
-                                  "ComfyUI rejected the workflow")):
-            raise HTTPException(status_code=400, detail=msg)
-        # A slow local server is not a broken one: say so with 504.
-        raise HTTPException(status_code=504 if "timed out after" in msg else 502, detail=msg)
+        # Config/auth errors are client errors; upstream failures are 502/504.
+        raise HTTPException(status_code=_provider_error_status(str(e)), detail=str(e))
     except Exception as e:
         print(f"Image provider failed: {e}")
         raise HTTPException(status_code=502, detail="Image provider failed")
