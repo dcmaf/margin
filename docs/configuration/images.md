@@ -35,6 +35,10 @@ Fiction often trips image providers' content filters, so Margin asks for the mos
 
 Other providers get nothing extra. Each provider's own rules still apply, and it can still refuse a prompt.
 
+## Variants
+
+Images that replaced one another are kept as a series you can [step through](../writing-guide.md#image-variants). The links between them live in `assets/generated/variants.json`, so nothing extra is written to your Markdown. Keep that file with the images when you move or back up a workspace.
+
 ## Generation history
 
 Every run is recorded under **History → Images** in the assistant sidebar (newest first, refetched on open): thumbnail, prompt, timestamp, seed, provider. Click an entry for full details — input/output images, submitted prompt, paths — plus Copy prompt and Open-folder actions. Delete individual entries with the hover × button; asset files are kept on disk.

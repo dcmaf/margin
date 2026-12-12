@@ -14,7 +14,7 @@ Instead of treating AI as a chat window, Margin integrates it directly into the 
 - **Automatic Context Management** -- Organize characters, lore, outlines, and style guides into folders. Margin automatically includes the relevant context for each task.
 - **Customizable AI Workflows** -- Configure prompts, agents, and writing pipelines to match your process instead of adapting to rigid presets.
 - **Interactive Diff Review** -- Review AI-generated edits with clear inline diffs before accepting or rejecting changes.
-- **Imagine Images** -- Describe maps, mood boards, character sketches, or scene references in words and generate them with OpenAI, Stability, FAL, Google Gemini, or local ComfyUI workflows. Margin can draft the prompt from the scene you're writing.
+- **Imagine Images** -- Describe maps, mood boards, character sketches, or scene references in words and generate them with OpenAI, Stability, FAL, Google Gemini, or local ComfyUI workflows. Margin can draft the prompt from the scene you're writing, and keeps replaced images as variants.
 - **Workspace Profiles** -- Link or scaffold multiple project folders, switch from the sidebar, with optional Git init.
 
 ### Sections
