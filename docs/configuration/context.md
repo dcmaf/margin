@@ -6,7 +6,7 @@ Context settings control what information the AI receives about your project. Th
 
 ## Agent Prompts
 
-Edit the instructions each agent runs on (Writer, Planner, Chat, Harness Edit). Changes apply to the next request — see [Prompts](./prompts.md).
+Edit the instructions each agent runs on (Writer, Planner, Chat, Image Prompt, Image Context, Harness Edit). Changes apply to the next request — see [Prompts](./prompts.md).
 
 ## Session Memory
 
