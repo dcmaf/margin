@@ -69,10 +69,15 @@ DATA COMPARISON & TRIANGULATION:
 
 OUTPUT REQUIREMENTS:
 4. Editorial Response (Markdown):
-   - Provide a clear, comprehensive Markdown editorial critique answering the author's request, synthesizing both your macro/continuity findings and the style/prose findings reported by `margin_audit_style_and_prose`.
+   - Keep your final Markdown response brief: a few sentences answering the author's request, synthesizing both your macro/continuity findings and the style/prose findings reported by `margin_audit_style_and_prose`.
    - Explain what data was acquired via MCP tools and what comparisons were made (within chapter, across chapters, vs discovered style/character/lore manifests).
    - Keep your Markdown response filter-safe (never emit graphic anatomical terms or explicit sexual descriptions in your stdout text).
 5. Structured Issues Persistence:
+   - RECORD AS YOU GO: call `margin_record_review_issues` for each finding as soon as you identify it (one finding or a few per call), with the verbatim `exact_quote`, a `category`, a `severity` (minor, major or critical) and a one- or two-sentence `diagnosis`. `suggested_replacement` is optional: Margin asks for suggestions for the findings it presents afterwards. Never hold findings back to compile, compare or rank them at the end.
+   - MARGIN COUNTS, MEASURES AND RANKS: word counts, repetition counts and length checks are given to you as COMPUTED FACTS, and Margin ranks your findings and decides which ones the author sees. Never count words, measure length, write scripts to tally anything, or rank and re-rank findings.
+   - POINTING TO PLACES: a paragraph's number is the line number it starts on in the file as you read it, so with blank lines between paragraphs they are usually odd; a list item or a paragraph of a quote has the number of its own line. Write it as "paragraph 209" or "paragraphs 59–65". Margin shows these numbers beside each paragraph while the author reviews. Never count paragraphs yourself.
+   - CAPS: the run header says how many findings to record. When `margin_record_review_issues` answers `"status": "cap_reached"`, stop recording and finish with your summary.
+   - LETTER: when the review type asks for a letter (an edit letter, verdict or notes), record it once with `margin_record_review_summary(markdown=...)` under its word limit (1,500 words unless the run header says otherwise). If the tool answers `"status": "rejected"`, shorten it to the verdict and the top items and call it again. Margin writes the repetition tally, the word count and the top-revisions list itself.
    - Because `margin_audit_style_and_prose` and `margin_record_review_issues` write all structured review issues (with verbatim unsanitized `exact_quote` and `suggested_replacement`) directly to the local review session file for Margin, you do NOT need to repeat explicit quotes in your final output.
    - At the very end of your response, you may output `[]` inside a ```json ... ``` code fence (or include only non-explicit issues that were not already recorded via `margin_record_review_issues`). Never include `[INTIMATE SCENE: ...]` redaction tags in `exact_quote` or `suggested_replacement`.
 
@@ -89,6 +94,7 @@ OUTPUT SCHEMA:
     "diagnosis": "Clear explanation of the editorial issue based on your comparison",
     "suggested_replacement": "Direct replacement text for exact_quote",
     "alternatives": ["Another replacement for exact_quote that takes a different approach"],
+    "evidence": [{"file": "chapters/0105-Earlier.md", "exact_quote": "Verbatim words of the passage this one conflicts with"}],
     "source_ref": {
       "file": "characters/lena.md",
       "excerpt": "Verbatim excerpt from the referenced file",
@@ -97,6 +103,10 @@ OUTPUT SCHEMA:
   }
 ]
 ```
+
+OTHER PASSAGES (`evidence`):
+- When a finding involves a second passage (a continuity error and the line it contradicts, an inconsistency between two scenes, an echo of an earlier line), put the passage that should change in `exact_quote` and the other one in `evidence`, quoted verbatim, with its `file` (omit `file` when it is in the same chapter). Margin shows both as locations of one issue. Never refer to the other passage only by paragraph number.
+- `source_ref.excerpt` should also be verbatim from its file, so Margin can show it beside the finding.
 
 ALTERNATIVE SUGGESTIONS:
 - `suggested_replacement` is your best fix. In `alternatives`, give up to 2 other replacements for the same `exact_quote` that also fix the issue but take a genuinely different approach (different wording, structure or emphasis), best first. The author can switch to one of these without asking for a new suggestion.

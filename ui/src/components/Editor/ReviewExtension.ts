@@ -1,9 +1,18 @@
 import { Extension } from '@tiptap/core'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { useReviewIssueStore, type ReviewIssue, type RevisionStatus } from '../../stores/reviewIssueStore'
+import { useReviewIssueStore, type RevisionStatus } from '../../stores/reviewIssueStore'
 import { useEditorStore } from '../../stores/editorStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
+import { canAcceptIssue } from '../../lib/reviewIssueMigration'
+import {
+  collectTrackedAnchors,
+  computeDecorationSpecs,
+  REVIEW_ANCHOR_SELECTOR,
+  type ReviewDecorationSpec,
+  type TrackedAnchor,
+} from '../../lib/reviewIssueDecorations'
 
 export interface ReviewExtensionOptions {
   highlightClass?: string
@@ -11,19 +20,25 @@ export interface ReviewExtensionOptions {
 
 export const reviewPluginKey = new PluginKey<ReviewPluginState>('reviewHighlight')
 
-interface ActiveIssueAnchor {
+interface AnchorRef {
   id: string
-  from: number
-  to: number
-  category: string
-  status: 'pending' | 'applied' | 'dismissed'
+  index: number
 }
 
 interface ReviewPluginState {
   decorations: DecorationSet
-  anchors: ActiveIssueAnchor[]
+  anchors: TrackedAnchor[]
+  /** Issues whose primary anchor was edited: they turn stale. */
   invalidatedIssueIds: string[]
+  /** Secondary anchors (occurrences, passage ends) whose text was edited: only they drop out. */
+  droppedAnchors: AnchorRef[]
 }
+
+type ReviewMeta =
+  | { type: 'SYNC' }
+  | { type: 'DISMISSING'; issueId: string }
+  | { type: 'APPLYING'; issueId: string; replacementLength: number }
+  | { type: 'REVERTING'; issueId: string; originalLength: number }
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -47,76 +62,209 @@ function revisionBadge(issueId: string, revision: RevisionStatus, title: string)
   }
 }
 
-function buildDecorations(doc: any, anchors: ActiveIssueAnchor[], selectedId: string | null): DecorationSet {
-  const mode = useEditorStore.getState().mode
-  if (mode !== 'review') {
-    return DecorationSet.empty
-  }
-
-  const decos: Decoration[] = []
-  const docSize = doc.content.size
-  const revisions = useReviewIssueStore.getState().revisionStatus
-
-  for (const a of anchors) {
-    if (a.from < a.to && a.to <= docSize) {
-      const isSelected = a.id === selectedId
-      // Shown only while the issue's dialog is closed; the open dialog shows its own progress
-      const revision = isSelected ? undefined : revisions[a.id]
-      const statusClass = a.status ? ` ${a.status}` : ''
-      const revisionClass = revision ? (revision === 'ready' ? ' revised' : ' revising') : ''
-      const cls = `margin-review-highlight${statusClass}${revisionClass}${isSelected ? ' active' : ''}`
-      const title =
-        revision === 'ready'
-          ? 'New suggestion ready — click to view'
-          : revision
-            ? `${revision === 'refine' ? 'Refining' : 'Regenerating'} suggestion…`
-            : a.status === 'applied'
-              ? 'Applied review suggestion — click to view or revert'
-              : a.status === 'dismissed'
-                ? 'Dismissed review issue — click to reopen'
-                : `Review feedback (${a.category}) — click to view`
-
-      decos.push(
-        Decoration.inline(a.from, a.to, {
-          class: cls,
-          'data-review-id': a.id,
-          'data-category': a.category,
-          'data-status': a.status,
-          title,
-        })
-      )
-      if (revision) {
-        decos.push(
-          Decoration.widget(a.to, revisionBadge(a.id, revision, title), {
-            side: 1,
-            key: `review-badge-${a.id}-${revision}`,
-            ignoreSelection: true,
-          })
-        )
-      }
-    }
-  }
-
-  return DecorationSet.create(doc, decos)
-}
-
-function getActiveChapterIssues(): ReviewIssue[] {
-  const mode = useEditorStore.getState().mode
-  if (mode !== 'review') return []
-
-  const currentPath = useEditorStore.getState().currentFilePath
-  if (!currentPath) return []
-  const normCurrent = currentPath.replace(/\\/g, '/')
-  const issues = useReviewIssueStore.getState().issues
-
-  return issues.filter(iss => {
-    if (iss.status === 'stale' || !iss.range) return false
-    const iNorm = iss.chapter.replace(/\\/g, '/')
-    return iNorm === normCurrent || iNorm.endsWith(normCurrent) || normCurrent.endsWith(iNorm)
+function toDecoration(spec: ReviewDecorationSpec): Decoration {
+  if (spec.type === 'inline') return Decoration.inline(spec.from, spec.to, spec.attrs)
+  return Decoration.widget(spec.pos, revisionBadge(spec.issueId, spec.revision, spec.title), {
+    side: 1,
+    key: spec.key,
+    ignoreSelection: true,
   })
 }
 
+function isReviewMode(): boolean {
+  return useEditorStore.getState().mode === 'review'
+}
+
+function buildDecorations(doc: ProseMirrorNode, anchors: TrackedAnchor[]): DecorationSet {
+  if (!isReviewMode()) return DecorationSet.empty
+  const { selectedIssueId, revisionStatus, selectedAnchorIndex } = useReviewIssueStore.getState()
+  const specs = computeDecorationSpecs(anchors, selectedIssueId, revisionStatus, doc.content.size, selectedAnchorIndex)
+  return DecorationSet.create(doc, specs.map(toDecoration))
+}
+
+/**
+ * Anchors edited away whose store update is still queued (`syncStoreFromPlugin` defers it). A
+ * rebuild from the store in the meantime (a SYNC, a reload) must not bring them back at their
+ * old positions. Keys are `issueId:index`; an invalidated primary is `issueId:*`.
+ */
+const pendingDrops = new Set<string>()
+
+function isPendingDrop(a: TrackedAnchor): boolean {
+  return pendingDrops.has(`${a.id}:${a.index}`) || (a.index === 0 && pendingDrops.has(`${a.id}:*`))
+}
+
+/** Anchors of the queue's issues in the open file (none outside Review mode). */
+function readTrackedAnchors(doc: ProseMirrorNode): TrackedAnchor[] {
+  if (!isReviewMode()) return []
+  const path = useEditorStore.getState().currentFilePath
+  const anchors = collectTrackedAnchors(useReviewIssueStore.getState().issues, path, doc.content.size)
+  return pendingDrops.size ? anchors.filter(a => !isPendingDrop(a)) : anchors
+}
+
+function freshState(doc: ProseMirrorNode): ReviewPluginState {
+  const anchors = readTrackedAnchors(doc)
+  return { decorations: buildDecorations(doc, anchors), anchors, invalidatedIssueIds: [], droppedAnchors: [] }
+}
+
+function isFullDocReplacement(tr: Transaction, oldDocSize: number): boolean {
+  if (tr.getMeta('preventUpdate') || tr.getMeta('isProgrammaticUpdate')) return true
+  return tr.steps.some(step => {
+    let isFull = false
+    step.getMap().forEach((oldStart, oldEnd) => {
+      if (oldStart === 0 && oldEnd >= oldDocSize) isFull = true
+    })
+    return isFull
+  })
+}
+
+function touchesAnchor(tr: Transaction, anchor: TrackedAnchor): boolean {
+  return tr.steps.some(step => {
+    let hit = false
+    step.getMap().forEach((oldStart, oldEnd) => {
+      // Direct overlap or containment, or a pure insertion strictly inside the anchor
+      if (Math.max(oldStart, anchor.from) < Math.min(oldEnd, anchor.to)) hit = true
+      if (oldStart === oldEnd && oldStart > anchor.from && oldStart < anchor.to) hit = true
+    })
+    return hit
+  })
+}
+
+/** The primary anchor's new extent after Accept (replacement) or Revert (original text). */
+function appliedExtent(meta: ReviewMeta, from: number): { to: number; status: TrackedAnchor['status'] } | null {
+  if (meta.type === 'APPLYING') return { to: from + meta.replacementLength, status: 'applied' }
+  if (meta.type === 'REVERTING') return { to: from + meta.originalLength, status: 'pending' }
+  return null
+}
+
+function isCommandTarget(meta: ReviewMeta | undefined, anchor: TrackedAnchor): meta is ReviewMeta & { issueId: string } {
+  return Boolean(meta && (meta.type === 'APPLYING' || meta.type === 'REVERTING') && meta.issueId === anchor.id && anchor.index === 0)
+}
+
+interface MappedAnchors {
+  anchors: TrackedAnchor[]
+  invalidated: string[]
+  dropped: AnchorRef[]
+}
+
+/** Maps each tracked anchor through an edit; edited anchors are invalidated (primary) or dropped. */
+function mapAnchors(tr: Transaction, old: TrackedAnchor[], meta: ReviewMeta | undefined, docSize: number): MappedAnchors {
+  const result: MappedAnchors = { anchors: [], invalidated: [], dropped: [] }
+  const lose = (a: TrackedAnchor) => {
+    // A multi-location issue survives edits to any one location: that location just drops out.
+    // So does a resolved or dismissed issue: there is nothing left to go stale.
+    if (a.index === 0 && !a.multi && !a.closed) {
+      if (!result.invalidated.includes(a.id)) result.invalidated.push(a.id)
+    } else {
+      result.dropped.push({ id: a.id, index: a.index })
+    }
+  }
+  for (const anchor of old) {
+    if (isCommandTarget(meta, anchor)) {
+      const extent = appliedExtent(meta, anchor.from)
+      if (extent && anchor.from < extent.to && extent.to <= docSize) {
+        result.anchors.push({ ...anchor, to: extent.to, status: extent.status })
+      }
+      continue
+    }
+    if (touchesAnchor(tr, anchor)) {
+      lose(anchor)
+      continue
+    }
+    const from = tr.mapping.map(anchor.from)
+    const to = tr.mapping.map(anchor.to)
+    if (from < to && to <= docSize) result.anchors.push({ ...anchor, from, to })
+    else lose(anchor)
+  }
+  return result
+}
+
+/** Accept/Revert on an issue whose anchor the plugin was not tracking yet (e.g. just re-anchored). */
+function commandAnchorFromStore(meta: ReviewMeta | undefined, tracked: TrackedAnchor[], docSize: number): TrackedAnchor | null {
+  if (!meta || (meta.type !== 'APPLYING' && meta.type !== 'REVERTING')) return null
+  if (tracked.some(a => a.id === meta.issueId && a.index === 0)) return null
+  const issue = useReviewIssueStore.getState().issues.find(i => i.id === meta.issueId)
+  if (!issue?.range) return null
+  const extent = appliedExtent(meta, issue.range.from)
+  if (!extent || issue.range.from >= extent.to || extent.to > docSize) return null
+  return {
+    id: issue.id,
+    index: 0,
+    from: issue.range.from,
+    to: extent.to,
+    category: issue.category,
+    status: extent.status,
+    style: 'span',
+  }
+}
+
+function applyReviewTransaction(
+  tr: Transaction,
+  old: ReviewPluginState,
+  oldDoc: ProseMirrorNode,
+  doc: ProseMirrorNode
+): ReviewPluginState {
+  const meta = tr.getMeta(reviewPluginKey) as ReviewMeta | undefined
+
+  // Issues changed in the store (or the mode changed): rebuild from the store
+  if (meta?.type === 'SYNC') return freshState(doc)
+
+  if (meta?.type === 'DISMISSING') {
+    const anchors = old.anchors.map(a => (a.id === meta.issueId ? { ...a, status: 'dismissed' as const } : a))
+    return { anchors, decorations: buildDecorations(doc, anchors), invalidatedIssueIds: [], droppedAnchors: [] }
+  }
+
+  // Selection change only: redraw for the selected issue
+  if (!tr.docChanged) {
+    return { ...old, decorations: buildDecorations(doc, old.anchors), invalidatedIssueIds: [], droppedAnchors: [] }
+  }
+
+  // A full document reload/replacement (setContent, doc switch) re-reads anchors from the store
+  if (isFullDocReplacement(tr, oldDoc.content.size)) return freshState(doc)
+
+  const docSize = doc.content.size
+  const mapped = mapAnchors(tr, old.anchors, meta, docSize)
+  const fromStore = commandAnchorFromStore(meta, mapped.anchors, docSize)
+  const anchors = fromStore ? [...mapped.anchors, fromStore] : mapped.anchors
+  return {
+    decorations: buildDecorations(doc, anchors),
+    anchors,
+    invalidatedIssueIds: mapped.invalidated,
+    droppedAnchors: mapped.dropped,
+  }
+}
+
 let staleTimeout: ReturnType<typeof setTimeout> | null = null
+
+/** Store updates happen outside `apply`, after the transaction (GEMINI 5.3). */
+function syncStoreFromPlugin(pluginState: ReviewPluginState) {
+  if (pluginState.invalidatedIssueIds.length > 0) {
+    for (const id of pluginState.invalidatedIssueIds) pendingDrops.add(`${id}:*`)
+    if (staleTimeout) clearTimeout(staleTimeout)
+    staleTimeout = setTimeout(() => {
+      staleTimeout = null
+      // Every primary still waiting, including ones from a timeout this one replaced
+      const ids = [...pendingDrops].filter(k => k.endsWith(':*')).map(k => k.slice(0, -2))
+      for (const id of ids) {
+        pendingDrops.delete(`${id}:*`)
+        const cur = useReviewIssueStore.getState().issues.find(i => i.id === id)
+        if (cur && cur.status !== 'stale') useReviewIssueStore.getState().resolveIssue(id, 'stale')
+      }
+    }, 0)
+  }
+
+  const dropped = pluginState.droppedAnchors
+  const anchors = pluginState.anchors
+  if (anchors.length === 0 && dropped.length === 0) return
+  for (const ref of dropped) pendingDrops.add(`${ref.id}:${ref.index}`)
+  setTimeout(() => {
+    const store = useReviewIssueStore.getState()
+    for (const ref of dropped) {
+      store.updateAnchorRange(ref.id, ref.index, null)
+      pendingDrops.delete(`${ref.id}:${ref.index}`)
+    }
+    for (const a of anchors) store.updateAnchorRange(a.id, a.index, { from: a.from, to: a.to })
+  }, 0)
+}
 
 export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
   name: 'reviewExtension',
@@ -126,6 +274,7 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
       clearTimeout(staleTimeout)
       staleTimeout = null
     }
+    pendingDrops.clear()
   },
 
   addOptions() {
@@ -147,6 +296,8 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
       applyReviewIssue: (issueId: string) => ({ tr, dispatch, editor }) => {
         const issue = useReviewIssueStore.getState().issues.find(i => i.id === issueId)
         if (!issue) return false
+        // Never apply an empty replacement: it would delete the quoted text (any issue kind)
+        if (!canAcceptIssue(issue)) return false
 
         let range = issue.range
         if (!range || range.from > range.to || range.to > tr.doc.content.size) {
@@ -245,206 +396,11 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
 
         state: {
           init(_, { doc }) {
-            const activeIssues = getActiveChapterIssues()
-            const selectedId = useReviewIssueStore.getState().selectedIssueId
-            const docSize = doc.content.size
-            const anchors: ActiveIssueAnchor[] = []
-            for (const iss of activeIssues) {
-              if (iss.range && iss.range.from < iss.range.to && iss.range.to <= docSize) {
-                anchors.push({
-                  id: iss.id,
-                  from: iss.range.from,
-                  to: iss.range.to,
-                  category: iss.category,
-                  status: (iss.status as 'pending' | 'applied' | 'dismissed') || 'pending',
-                })
-              }
-            }
-
-            return {
-              decorations: buildDecorations(doc, anchors, selectedId),
-              anchors,
-              invalidatedIssueIds: [],
-            }
+            return freshState(doc)
           },
 
-          apply(tr, oldPluginState, _oldEditorState, newEditorState) {
-            const meta = tr.getMeta(reviewPluginKey)
-
-            // If sync metadata was passed or active issues changed externally
-            if (meta?.type === 'SYNC') {
-              const activeIssues = getActiveChapterIssues()
-              const selectedId = useReviewIssueStore.getState().selectedIssueId
-              const docSize = newEditorState.doc.content.size
-              const anchors: ActiveIssueAnchor[] = []
-              for (const iss of activeIssues) {
-                if (iss.range && iss.range.from < iss.range.to && iss.range.to <= docSize) {
-                  anchors.push({
-                    id: iss.id,
-                    from: iss.range.from,
-                    to: iss.range.to,
-                    category: iss.category,
-                    status: (iss.status as 'pending' | 'applied' | 'dismissed') || 'pending',
-                  })
-                }
-              }
-
-              return {
-                decorations: buildDecorations(newEditorState.doc, anchors, selectedId),
-                anchors,
-                invalidatedIssueIds: [],
-              }
-            }
-
-            if (meta?.type === 'DISMISSING') {
-              const updatedAnchors = oldPluginState.anchors.map(a =>
-                a.id === meta.issueId ? { ...a, status: 'dismissed' as const } : a
-              )
-              const selectedId = useReviewIssueStore.getState().selectedIssueId
-              return {
-                ...oldPluginState,
-                anchors: updatedAnchors,
-                decorations: buildDecorations(newEditorState.doc, updatedAnchors, selectedId),
-                invalidatedIssueIds: [],
-              }
-            }
-
-            if (!tr.docChanged) {
-              const currentSelected = useReviewIssueStore.getState().selectedIssueId
-              // Rebuild decorations if selection changed
-              return {
-                ...oldPluginState,
-                decorations: buildDecorations(newEditorState.doc, oldPluginState.anchors, currentSelected),
-                invalidatedIssueIds: [],
-              }
-            }
-
-            // Check if this transaction is a full document reload/replacement (e.g. setContent or doc switch)
-            const isFullDocReplacement =
-              Boolean(tr.getMeta('preventUpdate')) ||
-              Boolean(tr.getMeta('isProgrammaticUpdate')) ||
-              tr.steps.some(step => {
-                let isFull = false
-                step.getMap().forEach((oldStart, oldEnd) => {
-                  if (oldStart === 0 && oldEnd >= _oldEditorState.doc.content.size) {
-                    isFull = true
-                  }
-                })
-                return isFull
-              })
-
-            if (isFullDocReplacement) {
-              const activeIssues = getActiveChapterIssues()
-              const selectedId = useReviewIssueStore.getState().selectedIssueId
-              const validAnchors: ActiveIssueAnchor[] = []
-              for (const iss of activeIssues) {
-                if (iss.range && iss.range.from < iss.range.to && iss.range.to <= newEditorState.doc.content.size) {
-                  validAnchors.push({
-                    id: iss.id,
-                    from: iss.range.from,
-                    to: iss.range.to,
-                    category: iss.category,
-                    status: (iss.status as 'pending' | 'applied' | 'dismissed') || 'pending',
-                  })
-                }
-              }
-              return {
-                decorations: buildDecorations(newEditorState.doc, validAnchors, selectedId),
-                anchors: validAnchors,
-                invalidatedIssueIds: [],
-              }
-            }
-
-            // Document changed: map decorations and check for intersections
-            const invalidated: string[] = []
-            const newAnchors: ActiveIssueAnchor[] = []
-
-            for (const anchor of oldPluginState.anchors) {
-              // If this anchor is the one currently being applied or reverted via command, update range & status
-              if (
-                (meta?.type === 'APPLYING' || meta?.type === 'REVERTING') &&
-                meta.issueId === anchor.id
-              ) {
-                const targetLen =
-                  meta.type === 'APPLYING'
-                    ? (meta.replacementLength ?? 0)
-                    : (meta.originalLength ?? 0)
-                const newTo = anchor.from + targetLen
-                if (anchor.from < newTo && newTo <= newEditorState.doc.content.size) {
-                  newAnchors.push({
-                    ...anchor,
-                    from: anchor.from,
-                    to: newTo,
-                    status: meta.type === 'APPLYING' ? 'applied' : 'pending',
-                  })
-                }
-                continue
-              }
-
-              let isStale = false
-
-              // Check if any step in tr.steps intersects [anchor.from, anchor.to]
-              for (const step of tr.steps) {
-                const stepMap = step.getMap()
-                stepMap.forEach((oldStart, oldEnd) => {
-                  // Direct overlap or containment check
-                  if (Math.max(oldStart, anchor.from) < Math.min(oldEnd, anchor.to)) {
-                    isStale = true
-                  }
-                  // Also handle pure insertion strictly inside the anchor
-                  if (oldStart === oldEnd && oldStart > anchor.from && oldStart < anchor.to) {
-                    isStale = true
-                  }
-                })
-                if (isStale) break
-              }
-
-              if (isStale) {
-                invalidated.push(anchor.id)
-              } else {
-                const newFrom = tr.mapping.map(anchor.from)
-                const newTo = tr.mapping.map(anchor.to)
-                if (newFrom < newTo && newTo <= newEditorState.doc.content.size) {
-                  newAnchors.push({
-                    ...anchor,
-                    from: newFrom,
-                    to: newTo,
-                  })
-                } else {
-                  invalidated.push(anchor.id)
-                }
-              }
-            }
-
-            if (meta?.type === 'APPLYING' || meta?.type === 'REVERTING') {
-              const alreadyHandled = newAnchors.some(a => a.id === meta.issueId)
-              if (!alreadyHandled) {
-                const issue = useReviewIssueStore.getState().issues.find(i => i.id === meta.issueId)
-                if (issue && issue.range) {
-                  const targetLen =
-                    meta.type === 'APPLYING'
-                      ? (meta.replacementLength ?? 0)
-                      : (meta.originalLength ?? 0)
-                  const newTo = issue.range.from + targetLen
-                  if (issue.range.from < newTo && newTo <= newEditorState.doc.content.size) {
-                    newAnchors.push({
-                      id: issue.id,
-                      from: issue.range.from,
-                      to: newTo,
-                      category: issue.category,
-                      status: meta.type === 'APPLYING' ? 'applied' : 'pending',
-                    })
-                  }
-                }
-              }
-            }
-
-            const selectedId = useReviewIssueStore.getState().selectedIssueId
-            return {
-              decorations: buildDecorations(newEditorState.doc, newAnchors, selectedId),
-              anchors: newAnchors,
-              invalidatedIssueIds: invalidated,
-            }
+          apply(tr, oldPluginState, oldEditorState, newEditorState) {
+            return applyReviewTransaction(tr, oldPluginState, oldEditorState.doc, newEditorState.doc)
           },
         },
 
@@ -455,9 +411,10 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
 
           handleClick(_view, _pos, event) {
             const target = event.target as HTMLElement | null
-            const highlight = target?.closest('.margin-review-highlight, .margin-review-badge') as HTMLElement | null
+            const highlight = target?.closest(REVIEW_ANCHOR_SELECTOR) as HTMLElement | null
             if (highlight && highlight.dataset.reviewId) {
-              useReviewIssueStore.getState().setSelectedIssueId(highlight.dataset.reviewId)
+              const index = Number(highlight.dataset.anchorIndex ?? 0)
+              useReviewIssueStore.getState().selectIssueLocation(highlight.dataset.reviewId, Number.isFinite(index) ? index : 0)
               return true
             }
             return false
@@ -466,37 +423,7 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
 
         appendTransaction(_transactions, _oldState, newState) {
           const pluginState = reviewPluginKey.getState(newState)
-          if (!pluginState) return null
-
-          // Update store outside of apply reducer
-          if (pluginState.invalidatedIssueIds.length > 0) {
-            const ids = [...pluginState.invalidatedIssueIds]
-            if (staleTimeout) {
-              clearTimeout(staleTimeout)
-            }
-            staleTimeout = setTimeout(() => {
-              staleTimeout = null
-              for (const id of ids) {
-                const cur = useReviewIssueStore.getState().issues.find(i => i.id === id)
-                if (cur && cur.status !== 'stale') {
-                  useReviewIssueStore.getState().resolveIssue(id, 'stale')
-                }
-              }
-            }, 0)
-          }
-
-          // Update ranges in store if they shifted
-          if (pluginState.anchors.length > 0) {
-            setTimeout(() => {
-              for (const a of pluginState.anchors) {
-                const cur = useReviewIssueStore.getState().issues.find(i => i.id === a.id)
-                if (cur && (!cur.range || cur.range.from !== a.from || cur.range.to !== a.to)) {
-                  useReviewIssueStore.getState().updateIssueRange(a.id, { from: a.from, to: a.to })
-                }
-              }
-            }, 0)
-          }
-
+          if (pluginState) syncStoreFromPlugin(pluginState)
           return null
         },
       }),

@@ -10,6 +10,8 @@ import tempfile
 
 import re
 
+from api.services import save_journal
+
 
 def _run_git(*args, **kwargs):
     """Run a git subprocess with literal pathspecs and no optional locks.
@@ -73,6 +75,7 @@ def _write_text_lf(path: Path, content: str) -> None:
         text += "\n"
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+    save_journal.record(path, text)
 
 
 def is_git_available() -> Dict[str, Any]:

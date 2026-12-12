@@ -317,7 +317,7 @@ export interface AssistLogEntryMock {
  * Mocks the /api/assist/simple/logs endpoint to return pre-configured assist logs.
  */
 export async function mockAiAssistLogs(page: Page, logs: AssistLogEntryMock[]) {
-  await page.route('**/api/assist/simple/logs', async (route) => {
+  await page.route('**/api/assist/simple/logs*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -371,7 +371,7 @@ export async function mockAiAssistSession(
     })
   })
 
-  await page.route('**/api/assist/simple/logs', async (route) => {
+  await page.route('**/api/assist/simple/logs*', async (route) => {
     const syncedLog = {
       ...options.logEntry,
       session_id: activeSessionId,

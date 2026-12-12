@@ -19,6 +19,7 @@ import { ReviewHighlightExtension, reviewHighlightPluginKey } from './ReviewHigh
 import { useReviewStore } from '../../stores/reviewStore'
 import { ActiveSelectionExtension } from './ActiveSelectionExtension'
 import { ReviewExtension } from './ReviewExtension'
+import { ParagraphNumbersExtension } from './ParagraphNumbersExtension'
 import { ReviewPopover } from '../Review/ReviewPopover'
 import { useReviewIssueStore } from '../../stores/reviewIssueStore'
 import { reapplyAiHighlight } from '../../lib/applyHarnessResult'
@@ -221,6 +222,7 @@ export function NovelEditor({
       ReviewHighlightExtension,
       ActiveSelectionExtension,
       ReviewExtension,
+      ParagraphNumbersExtension,
     ],
     // Feed raw markdown — the Markdown extension parses it natively
     content: content || '',

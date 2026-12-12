@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ReviewPopover } from '../ReviewPopover'
 import { useReviewIssueStore, withReviewAlternatives, type ReviewIssue } from '../../../stores/reviewIssueStore'
 import { useEditorStore } from '../../../stores/editorStore'
+import { useThreadStore } from '../../../stores/threadStore'
 
 // @ts-expect-error React act environment flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -94,6 +95,27 @@ describe('ReviewPopover Refine button and input bar', () => {
     expect(document.body.textContent).toContain(', and slumped into the armchair.')
     expect(document.body.textContent).toContain('Suggested Replacement:')
     expect(document.body.textContent).toContain('disheveled and exhausted')
+  })
+
+  it('without a suggestion, shows the quote plainly instead of as text to delete', async () => {
+    useReviewIssueStore.setState({ issues: [{ ...mockIssue, suggested_replacement: '' }] })
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    const quote = document.body.querySelector('[data-testid="review-quote-text"]') as HTMLElement
+    expect(quote.dataset.quoteStyle).toBe('plain')
+    expect(quote.className).not.toContain('line-through')
+    expect(document.body.textContent).toContain('Quoted Text:')
+    expect(document.body.textContent).not.toContain('Original Text:')
+  })
+
+  it('with a suggestion, strikes the quote through as the text it replaces', async () => {
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    const quote = document.body.querySelector('[data-testid="review-quote-text"]') as HTMLElement
+    expect(quote.dataset.quoteStyle).toBe('struck')
+    expect(quote.className).toContain('line-through')
   })
 
   it('toggles the refine input bar and auto-focuses input when Refine is clicked', async () => {
@@ -203,6 +225,27 @@ describe('ReviewPopover Refine button and input bar', () => {
     expect(updated?.prefix).toBe('She walked into the ')
     expect(mockEditor.commands.syncReviewDecorations).toHaveBeenCalled()
     useReviewIssueStore.setState({ reviewReferenceChapters: [] })
+  })
+
+  it('shows Write suggestion instead of Accept when the issue has no replacement, and it runs the regenerate flow (B1)', async () => {
+    useReviewIssueStore.setState({ issues: [{ ...mockIssue, kind: 'span', suggested_replacement: '' }] })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ suggested_replacement: 'disheveled and exhausted' }),
+    } as Response)
+
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    expect(document.body.querySelector('[data-testid="review-accept-button"]')).toBeNull()
+    const writeBtn = document.body.querySelector('[data-testid="review-regenerate-button"]') as HTMLButtonElement
+    expect(writeBtn.textContent).toContain('Write suggestion')
+
+    await act(async () => {
+      writeBtn.click()
+    })
+    expect(fetchSpy.mock.calls[0][0]).toContain('/api/assist/review/regenerate')
+    expect(useReviewIssueStore.getState().issues[0].suggested_replacement).toBe('disheveled and exhausted')
   })
 
   it('closes refine input bar when cancel button is clicked', async () => {
@@ -796,5 +839,94 @@ describe('ReviewPopover Refine button and input bar', () => {
     expect(useReviewIssueStore.getState().revisionStatus).toEqual({})
     expect(document.body.textContent).not.toContain('Generating alternative...')
     expect((document.body.querySelector('textarea') as HTMLTextAreaElement).value).toBe('worn ragged')
+  })
+
+  it('offers Discuss as a secondary action on a span issue from a saved run, and opens its thread (5.3)', async () => {
+    const original = useThreadStore.getState().openThread
+    const openThread = vi.fn()
+    useThreadStore.setState({ openThread })
+    onTestFinished(() => useThreadStore.setState({ openThread: original }))
+    useReviewIssueStore.setState({ issues: [{ ...mockIssue, runId: 'run-1', kind: 'span' }] })
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    const buttons = Array.from(document.body.querySelectorAll('button')).map(b => b.getAttribute('data-testid'))
+    const discuss = document.body.querySelector<HTMLButtonElement>('[data-testid="review-discuss-button"]')
+    expect(discuss?.textContent).toContain('Discuss')
+    // After Accept / Regenerate / Refine on a span issue
+    expect(buttons.indexOf('review-discuss-button')).toBeGreaterThan(buttons.indexOf('review-refine-button'))
+    await act(async () => {
+      discuss?.click()
+    })
+    expect(openThread).toHaveBeenCalledWith('issue-test-1')
+    expect(useReviewIssueStore.getState().selectedIssueId).toBeNull()
+  })
+
+  it('leads with Discuss on a passage issue', async () => {
+    useReviewIssueStore.setState({ issues: [{ ...mockIssue, runId: 'run-1', kind: 'passage', suggested_replacement: '' }] })
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    const buttons = Array.from(document.body.querySelectorAll('button')).map(b => b.getAttribute('data-testid'))
+    expect(buttons.indexOf('review-discuss-button')).toBeGreaterThan(-1)
+    expect(buttons.indexOf('review-discuss-button')).toBeLessThan(buttons.indexOf('review-regenerate-button'))
+  })
+
+  it('has no Discuss button for an issue outside a saved run', async () => {
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    expect(document.body.querySelector('[data-testid="review-discuss-button"]')).toBeNull()
+  })
+
+  it('switches between review and edit mode without violating Rules of Hooks', async () => {
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    expect(document.body.querySelector('[data-testid="review-accept-button"]')).not.toBeNull()
+    await act(async () => {
+      useEditorStore.setState({ mode: 'edit' })
+    })
+    expect(document.body.querySelector('[data-testid="review-accept-button"]')).toBeNull()
+    await act(async () => {
+      useEditorStore.setState({ mode: 'review' })
+    })
+    expect(document.body.querySelector('[data-testid="review-accept-button"]')).not.toBeNull()
+  })
+
+  it('shows Resolved badge and Reopen (without Dismiss/Regenerate) for resolved issues', async () => {
+    useReviewIssueStore.setState({ issues: [{ ...mockIssue, runId: 'run-1', status: 'resolved' }] })
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    expect(document.body.textContent).toContain('Resolved')
+    expect(document.body.querySelector('[data-testid="review-reopen-button"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="review-regenerate-button"]')).toBeNull()
+  })
+
+  it('hides single-span replacement controls on chapter-level issues', async () => {
+    useReviewIssueStore.setState({
+      issues: [{ ...mockIssue, runId: 'run-1', kind: 'chapter', suggested_replacement: '' }],
+    })
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    expect(document.body.querySelector('[data-testid="review-discuss-button"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="suggested-replacement-input"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="review-regenerate-button"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="review-refine-button"]')).toBeNull()
+  })
+
+  it('hides the popover when switching to an unanchored issue instead of reusing stale coords', async () => {
+    const unanchored: ReviewIssue = { ...mockIssue, id: 'issue-unanchored', range: null }
+    useReviewIssueStore.setState({ issues: [mockIssue, unanchored] })
+    await act(async () => {
+      root.render(<ReviewPopover editor={mockEditor} />)
+    })
+    expect(document.body.querySelector('[data-testid="review-accept-button"]')).not.toBeNull()
+    await act(async () => {
+      useReviewIssueStore.setState({ selectedIssueId: 'issue-unanchored' })
+    })
+    expect(document.body.querySelector('[data-testid="review-accept-button"]')).toBeNull()
   })
 })

@@ -67,6 +67,7 @@ export interface AppSettings {
   /** Reserved for a future reference-image mapping; v1 ignores it. */
   image_comfy_negative_map?: { nodeId: string; input: string } | null
   show_file_action_labels?: boolean
+  review_auto_accept?: boolean
 }
 
 export type ParagraphSpacing = NonNullable<AppSettings['paragraph_spacing']>

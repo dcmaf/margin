@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { X, GitCommit, Sparkles, Loader2, Activity, AlertTriangle, FileText, Image as ImageIcon } from 'lucide-react'
+import { listPendingChangesets, type PendingChangesetRef } from '../lib/reviewChangesetApi'
 import { API_BASE } from '../lib/api'
 import { TelemetryViewerModal, type TelemetryData } from './TelemetryViewerModal'
 import { useEditorStore } from '../stores/editorStore'
@@ -243,6 +244,7 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null)
   const [showTelemetry, setShowTelemetry] = useState(false)
   const [openCount, setOpenCount] = useState(0)
+  const [pendingChangesets, setPendingChangesets] = useState<PendingChangesetRef[]>([])
   const titleInputRef = useRef<HTMLInputElement>(null)
   const { preview, show: showPreview, hide: hidePreview } = useThumbnailPreview()
   const previewVersion = `${PREVIEW_SESSION}-${openCount}`
@@ -264,6 +266,21 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
   const selectedSet = useMemo(() => new Set(selection.paths), [selection])
   const modifiedSelected = files.filter((f) => f.kind === 'staged_modified' && selectedSet.has(f.path))
   const allSelected = selection.paths.length === files.length
+  const pendingSelected = useMemo(() => {
+    if (pendingChangesets.length === 0) return []
+    const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '')
+    const pendingSet = new Set(pendingChangesets.map((p) => norm(p.path)))
+    return selection.paths.filter((p) => pendingSet.has(norm(p)))
+  }, [pendingChangesets, selection.paths])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const controller = new AbortController()
+    listPendingChangesets(controller.signal)
+      .then((list) => setPendingChangesets(list))
+      .catch(() => setPendingChangesets([]))
+    return () => controller.abort()
+  }, [isOpen])
   const canSubmit = Boolean(title.trim()) && selection.paths.length > 0 && !isCommitting
 
   const toggleFile = useCallback((path: string) => {
@@ -507,6 +524,19 @@ export const CommitDialog: React.FC<CommitDialogProps> = ({
                   )}
                 </div>
               </div>
+
+              {pendingSelected.length > 0 && (
+                <div
+                  data-testid="commit-pending-changesets-warning"
+                  className="flex items-start gap-2 px-2.5 py-2 rounded-[6px] border border-[color-mix(in_srgb,var(--accent-brown)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-brown)_10%,transparent)] text-[11px] text-[var(--accent-brown)] "
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--accent-brown)] " />
+                  <span>
+                    {pendingSelected.length} selected {pendingSelected.length === 1 ? 'file has' : 'files have'} unreviewed
+                    review-thread changesets. Accept or reject them in Review mode before committing if you don&apos;t want to commit pending proposals.
+                  </span>
+                </div>
+              )}
 
               <div
                 onScroll={hidePreview}

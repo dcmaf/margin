@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
-import { useReviewIssueStore, withReviewAlternatives, type ReviewIssue } from '../stores/reviewIssueStore'
+import { useReviewIssueStore } from '../stores/reviewIssueStore'
 import { toast } from '../stores/toastStore'
 import { API_BASE } from '../lib/api'
 import { streamSSE } from '../lib/stream-sse'
@@ -35,14 +35,25 @@ import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
 import { AssistTelemetryModal, type AssistLogEntry } from './AssistTelemetryModal'
 import { ReviewPanel } from './Review/ReviewPanel'
 import { StartReviewConfirmModal } from './Review/StartReviewConfirmModal'
+import { ReviewSetupBar } from './Review/ReviewSetupBar'
+import { ReviewRunSummary } from './Review/ReviewRunSummary'
+import { renderMarkdown } from './markdownNodes'
+import { buildReviewRequestFields, editorSelectionText, scopeProblem } from '../lib/reviewScope'
+import { adoptFinalRunId, applyReviewRunEvent, confirmRunSaved, currentReviewSetup, reviewIssuesFromEvent } from '../lib/reviewRunEvents'
 import { ThinkingDropdown } from './ThinkingDropdown'
+import { ComposerToggle } from './ComposerToggle'
+import { useComposerCollapsed } from '../lib/useComposerCollapsed'
 import type { AssistMode, FileEntry } from '../stores/editorStore'
 import { getStoredCurrentMode } from '../lib/sessionRestoration'
+import { useInputHeight } from '../hooks/useInputHeight'
+import { InputResizeHandle } from './InputResizeHandle'
+
+const ASSIST_INPUT_HEIGHT_KEY = 'margin-assist-input-height'
 
 interface SimpleLogEntry {
   id: string
   timestamp: string
-  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review' | 'review_harness'
+  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review' | 'review_harness' | 'review_computed' | 'review_thread'
   session_id?: string
   system_prompt: string
   user_prompt: string
@@ -305,126 +316,6 @@ function getInputData(el: HTMLElement): {
   return { text: clone.textContent?.trim() ?? '', rawText, refPaths, selection }
 }
 
-function renderMarkdown(text: string): React.ReactNode[] {
-  if (!text) return []
-  const lines = text.split('\n')
-  const nodes: React.ReactNode[] = []
-  let i = 0
-
-  while (i < lines.length) {
-    const line = lines[i]
-
-    // Fenced code block
-    if (line.startsWith('```')) {
-      const lang = line.slice(3).trim()
-      const codeLines: string[] = []
-      i++
-      while (i < lines.length && !lines[i].startsWith('```')) {
-        codeLines.push(lines[i])
-        i++
-      }
-      nodes.push(
-        <pre key={i} className="bg-[var(--bg-hover)] rounded-[6px] px-3 py-2 my-1.5 overflow-x-auto">
-          <code className="text-[11px] font-mono text-[var(--text)]">
-            {lang && <span className="text-[var(--text-muted)] text-[9px] uppercase tracking-widest block mb-1">{lang}</span>}
-            {codeLines.join('\n')}
-          </code>
-        </pre>
-      )
-      i++ // skip closing ```
-      continue
-    }
-
-    // Headings
-    const h6 = line.match(/^###### (.+)/)
-    const h5 = line.match(/^##### (.+)/)
-    const h4 = line.match(/^#### (.+)/)
-    const h3 = line.match(/^### (.+)/)
-    const h2 = line.match(/^## (.+)/)
-    const h1 = line.match(/^# (.+)/)
-    if (h1) { nodes.push(<p key={i} className="font-semibold text-[var(--text-heading)] mt-2 mb-0.5">{inlineMarkdown(h1[1])}</p>); i++; continue }
-    if (h2) { nodes.push(<p key={i} className="font-semibold text-[var(--text-heading)] mt-1.5 mb-0.5 text-[11px]">{inlineMarkdown(h2[1])}</p>); i++; continue }
-    if (h3) { nodes.push(<p key={i} className="font-medium text-[var(--text-secondary)] mt-1 mb-0.5 text-[10px] uppercase tracking-wide">{inlineMarkdown(h3[1])}</p>); i++; continue }
-    if (h4) { nodes.push(<p key={i} className="font-medium text-[var(--text-secondary)] mt-0.5 mb-0.5 text-[10px] uppercase tracking-wide">{inlineMarkdown(h4[1])}</p>); i++; continue }
-    if (h5) { nodes.push(<p key={i} className="font-medium text-[var(--text-muted)] mt-0.5 mb-0.5 text-[9px] uppercase tracking-wide">{inlineMarkdown(h5[1])}</p>); i++; continue }
-    if (h6) { nodes.push(<p key={i} className="font-medium text-[var(--text-muted)] mt-0.5 mb-0.5 text-[9px] uppercase tracking-wide">{inlineMarkdown(h6[1])}</p>); i++; continue }
-
-    // Blockquote
-    if (line.startsWith('> ')) {
-      nodes.push(
-        <div key={i} className="border-l-2 border-[var(--border)] pl-2.5 my-1 text-[var(--text-secondary)] italic">
-          {inlineMarkdown(line.slice(2))}
-        </div>
-      )
-      i++; continue
-    }
-
-    // Horizontal rule
-    if (/^[-*]{3,}$/.test(line.trim())) {
-      nodes.push(<hr key={i} className="border-[var(--border)] my-2" />)
-      i++; continue
-    }
-
-    // Bullet list
-    if (/^[-*+] /.test(line)) {
-      const items: React.ReactNode[] = []
-      while (i < lines.length && /^[-*+] /.test(lines[i])) {
-        items.push(<li key={i}>{inlineMarkdown(lines[i].slice(2))}</li>)
-        i++
-      }
-      nodes.push(<ul key={`ul-${i}`} className="list-disc list-inside my-1 space-y-0.5">{items}</ul>)
-      continue
-    }
-
-    // Numbered list
-    if (/^\d+\. /.test(line)) {
-      const items: React.ReactNode[] = []
-      while (i < lines.length && /^\d+\. /.test(lines[i])) {
-        items.push(<li key={i}>{inlineMarkdown(lines[i].replace(/^\d+\. /, ''))}</li>)
-        i++
-      }
-      nodes.push(<ol key={`ol-${i}`} className="list-decimal list-inside my-1 space-y-0.5">{items}</ol>)
-      continue
-    }
-
-    // Empty line → spacing
-    if (line.trim() === '') {
-      nodes.push(<div key={i} className="h-1.5" />)
-      i++; continue
-    }
-
-    // Normal paragraph
-    nodes.push(<p key={i} className="my-0.5 leading-relaxed">{inlineMarkdown(line)}</p>)
-    i++
-  }
-
-  return nodes
-}
-
-function inlineMarkdown(text: string): React.ReactNode[] {
-  // Handle bold, italic, inline code in sequence
-  const parts: React.ReactNode[] = []
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|__[^_]+__|_[^_]+_)/g
-  let last = 0
-  let m: RegExpExecArray | null
-  let idx = 0
-  while ((m = regex.exec(text)) !== null) {
-    if (m.index > last) parts.push(text.slice(last, m.index))
-    const raw = m[0]
-    if (raw.startsWith('`')) {
-      parts.push(<code key={idx++} className="bg-[var(--bg-hover)] px-1 py-0.5 rounded text-[10.5px] font-mono">{raw.slice(1, -1)}</code>)
-    } else if (raw.startsWith('**') || raw.startsWith('__')) {
-      parts.push(<strong key={idx++} className="font-semibold text-[var(--text-heading)]">{raw.slice(2, -2)}</strong>)
-    } else {
-      parts.push(<em key={idx++} className="italic text-[var(--text-secondary)]">{raw.slice(1, -1)}</em>)
-    }
-    last = m.index + raw.length
-  }
-  if (last < text.length) parts.push(text.slice(last))
-  return parts
-}
-
-
 export function SimpleAssist() {
   const {
     content, setContent, editor,
@@ -483,6 +374,7 @@ export function SimpleAssist() {
   const [rawInstructionText, setRawInstructionText] = useState('')
   const [historyLogs, setHistoryLogs] = useState<SimpleLogEntry[]>([])
   const [selectedTelemetryLog, setSelectedTelemetryLog] = useState<AssistLogEntry | null>(null)
+  const [telemetryRunId, setTelemetryRunId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const handleCopyPrompt = async (log: SimpleLogEntry) => {
@@ -507,6 +399,8 @@ export function SimpleAssist() {
   const [imageLogs, setImageLogs] = useState<ImageLogEntry[] | null>(null)
   const [imageLoadCount, setImageLoadCount] = useState(10)
   const [selectedImage, setSelectedImage] = useState<ImageLogEntry | null>(null)
+  const reviewRunMeta = useReviewIssueStore(s => s.runMeta)
+  const [composerCollapsed, setComposerCollapsed] = useComposerCollapsed(!!pendingEditSelection)
   const mode = useEditorStore((s) => s.mode)
   const setMode = useEditorStore((s) => s.setMode)
   const [activeHarness, setActiveHarness] = useState('none')
@@ -523,7 +417,6 @@ export function SimpleAssist() {
     reviewProgress,
     reviewError,
     maxIssues,
-    setMaxIssues,
     addIssues: addReviewIssues,
     clearAllIssues,
     setIsReviewing,
@@ -781,6 +674,9 @@ export function SimpleAssist() {
   const [fileQuery, setFileQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState(0)
   const inputRef = useRef<HTMLDivElement>(null)
+  // Height the author dragged the input to (null: it fits its text)
+  const measurePromptInput = useCallback(() => inputRef.current?.offsetHeight ?? 44, [])
+  const inputSize = useInputHeight(ASSIST_INPUT_HEIGHT_KEY, measurePromptInput)
   const outputRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -825,7 +721,7 @@ export function SimpleAssist() {
 
   const fetchLogs = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/assist/simple/logs`)
+      const res = await fetch(`${API_BASE}/api/assist/simple/logs?include_computed=false`)
       if (res.ok) {
         const data = await res.json()
         setHistoryLogs(data)
@@ -909,6 +805,8 @@ export function SimpleAssist() {
     for (const log of historyLogs) {
       const sid = log.session_id || ''
       if (!sid) continue
+      // Computed-metrics and issue-thread entries belong to a review run: they must not name or count a session
+      if (log.mode === 'review_computed' || log.mode === 'review_thread') continue
       if (!sessionLogs.has(sid)) sessionLogs.set(sid, [])
       sessionLogs.get(sid)!.push(log)
     }
@@ -932,7 +830,7 @@ export function SimpleAssist() {
   const displayLogs = useMemo(() =>
     filteredLogs.filter(l => {
       if (l.mode === 'edit_plan') return false
-      if (l.mode === 'review' || l.mode === 'review_harness') return false
+      if (l.mode === 'review' || l.mode === 'review_harness' || l.mode === 'review_thread') return false
       if (mode === 'chat') {
         return l.mode === 'chat'
       }
@@ -1585,6 +1483,8 @@ export function SimpleAssist() {
       return
     }
 
+    if (reviewScopeProblem()) return
+
     // A new review replaces the triage queue and its telemetry, so confirm in-app when either exists
     if (reviewIssues.length > 0 || Boolean(lastReviewTelemetryLog) || Boolean(reviewLogId)) {
       setShowStartReviewModal(true)
@@ -1594,14 +1494,27 @@ export function SimpleAssist() {
     await startReviewExecution()
   }
 
+  /** Toasts and returns true when the chosen scope can't run (no selection, no scene). */
+  const reviewScopeProblem = (): boolean => {
+    const setup = currentReviewSetup()
+    const selectionText = editorSelectionText(useEditorStore.getState().editor || editor)
+    const problem = scopeProblem(setup.prefs, selectionText, setup.sceneIndexes)
+    if (problem) toast.error(problem)
+    return Boolean(problem)
+  }
+
   const startReviewExecution = async () => {
     if (!currentFilePath) return
+    if (reviewScopeProblem()) return
+    const reviewSetup = currentReviewSetup()
+    const reviewSelectionText = editorSelectionText(useEditorStore.getState().editor || editor)
 
     // Start from a clean slate: drop the previous queue, its highlights, analysis text and log link
     clearAllIssues()
     const liveEditor = useEditorStore.getState().editor || editor
     liveEditor?.commands.syncReviewDecorations?.()
     setSelectedTelemetryLog(null)
+    setTelemetryRunId(null)
     setSuggestionProgress(null)
 
     setReviewError(null)
@@ -1617,6 +1530,9 @@ export function SimpleAssist() {
     thinkingBufferRef.current = ''
     reviewStageHeadersRef.current = new Set()
     setStreamingChatText('')
+    // The last run's tool calls and file reads belong to that run, not this one
+    setActiveToolRows([])
+    setActiveRefFiles([])
 
     abortRef.current = new AbortController()
 
@@ -1643,8 +1559,9 @@ export function SimpleAssist() {
         promptText = instructionText.trim() || rawInstructionText.trim()
       }
       const message = promptText || 'Review chapter for continuity, pacing, character voice, and style.'
-      setActiveInstruction(message)
-      setReviewPrompt(message)
+      // The bubble shows only what the author typed: the default instruction is not theirs
+      setActiveInstruction(promptText)
+      setReviewPrompt(promptText || null)
       setReviewAuthorGoal(message)
       const reviewRunSessionId = `rev_${crypto.randomUUID()}`
       setReviewSessionId(reviewRunSessionId)
@@ -1659,7 +1576,18 @@ export function SimpleAssist() {
         max_issues: maxIssues,
         session_id: reviewRunSessionId,
         harness: harness,
+        // Phase 3a: template, scope row and author focus (the typed text only, without the default)
+        ...buildReviewRequestFields({
+          template: reviewSetup.template,
+          prefs: reviewSetup.prefs,
+          authorFocus: promptText,
+          selectionText: reviewSelectionText,
+          sceneIndexes: reviewSetup.sceneIndexes,
+          promptOverride: reviewSetup.promptOverride,
+        }),
       }
+      // "Edit for this run" applies to this run only
+      useReviewIssueStore.getState().setPromptOverride(null)
 
       if (inputRef.current) {
         inputRef.current.textContent = ''
@@ -1676,7 +1604,9 @@ export function SimpleAssist() {
         `${API_BASE}/api/assist/review`,
         body,
         (status, data) => {
-          if (status === 'planning') {
+          if (applyReviewRunEvent(status, data, currentFilePath)) {
+            return
+          } else if (status === 'planning') {
             setIsPlanning(true)
             setIsGenerating(false)
             setReviewProgress(data?.harness ? `Autonomous Review: Launching ${harnessLabel(String(data.harness || ''))}...` : 'Stage 1: Analyzing context and manifests...')
@@ -1748,29 +1678,27 @@ export function SimpleAssist() {
             if (chunk) {
               setStreamingChatText(prev => prev + chunk)
               const isEndpointReview = harness === 'none'
+              const prevNarrativeLen = reviewNarrativeBuffer.length
+              reviewNarrativeBuffer += chunk
               if (!isEndpointReview) {
-                reviewNarrativeBuffer += chunk
                 const fenceIdx = reviewNarrativeBuffer.indexOf('```')
-                const narrative = fenceIdx !== -1 ? reviewNarrativeBuffer.slice(0, fenceIdx).trim() : reviewNarrativeBuffer.trim()
-                if (narrative) {
-                  setReviewThinkingText(narrative)
-                  setStreamingThinkingText(narrative)
+                const prevFenceIdx = prevNarrativeLen > 0 ? reviewNarrativeBuffer.slice(0, prevNarrativeLen).indexOf('```') : -1
+                if (prevFenceIdx === -1) {
+                  const delta = fenceIdx !== -1 ? reviewNarrativeBuffer.slice(prevNarrativeLen, fenceIdx) : chunk
+                  if (delta) {
+                    appendThinkingChunk(delta, true)
+                  }
                 }
               } else {
                 // When running an endpoint review, suppress displaying the JSON output in the streaming response in the review panel
-                reviewNarrativeBuffer += chunk
                 const jsonStartIdx = reviewNarrativeBuffer.search(/```|\{|\[/)
-                if (jsonStartIdx > 0) {
-                  const narrative = reviewNarrativeBuffer.slice(0, jsonStartIdx).trim()
-                  if (narrative) {
-                    setReviewThinkingText(narrative)
-                    setStreamingThinkingText(narrative)
-                  }
-                } else if (jsonStartIdx === -1) {
+                const prevSlice = reviewNarrativeBuffer.slice(0, prevNarrativeLen)
+                const prevJsonIdx = prevSlice.search(/```|\{|\[/)
+                if (prevJsonIdx === -1) {
+                  const delta = jsonStartIdx !== -1 ? reviewNarrativeBuffer.slice(prevNarrativeLen, jsonStartIdx) : chunk
                   const trimmed = reviewNarrativeBuffer.trim()
-                  if (trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('```') && !trimmed.startsWith('"')) {
-                    setReviewThinkingText(trimmed)
-                    setStreamingThinkingText(trimmed)
+                  if (delta && trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('```') && !trimmed.startsWith('"')) {
+                    appendThinkingChunk(delta, true)
                   }
                 }
               }
@@ -1788,24 +1716,9 @@ export function SimpleAssist() {
             flushThinkingBuffer(true)
             // Each compose batch lands in the queue as it arrives, so a later failure keeps it
             // The other options the review kept become browsable suggestions, so no regenerate is needed
-            const batch: ReviewIssue[] = data.issues.map((iss: any) =>
-              withReviewAlternatives(
-                {
-                  id: iss.id || `issue-${crypto.randomUUID()}`,
-                  chapter: iss.chapter || currentFilePath,
-                  category: iss.category || 'general',
-                  diagnosis: iss.diagnosis || '',
-                  prefix: iss.prefix || '',
-                  exact_quote: iss.exact_quote || '',
-                  suffix: iss.suffix || '',
-                  suggested_replacement: iss.suggested_replacement || '',
-                  source_ref: iss.source_ref || null,
-                  status: 'pending',
-                },
-                iss.alternatives
-              )
-            )
-            issuesReceived += batch.length
+            // Issues carry their placement: held findings go to the Held list, not the queue
+            const batch = reviewIssuesFromEvent(data.issues, currentFilePath)
+            issuesReceived += batch.filter(i => i.placement !== 'held').length
             setSuggestionProgress(prev => (prev ? { ...prev, ready: issuesReceived } : prev))
             addReviewIssues(batch)
             const batchEditor = useEditorStore.getState().editor || editor
@@ -1816,6 +1729,19 @@ export function SimpleAssist() {
           } else if (status === 'complete') {
             streamFinished = true
             flushThinkingBuffer(true)
+            adoptFinalRunId(data)
+            if (data?.partial === true) {
+              const note = 'The review agent exited early; the findings it recorded are kept. Use Continue to resume it.'
+              useReviewIssueStore.getState().addRunNote(note)
+              toast.info(note)
+            }
+            if (Array.isArray(data?.notes)) {
+              for (const item of data.notes) {
+                if (typeof item === 'string' && item.trim()) {
+                  useReviewIssueStore.getState().addRunNote(item)
+                }
+              }
+            }
             if (data?.log_id) {
               setReviewLogId(String(data.log_id))
             }
@@ -1826,6 +1752,7 @@ export function SimpleAssist() {
           } else if (status === 'error') {
             streamFinished = true
             flushThinkingBuffer(true)
+            adoptFinalRunId(data)
             if (data?.log_id) {
               setReviewLogId(String(data.log_id))
             }
@@ -1875,6 +1802,7 @@ export function SimpleAssist() {
       }
     } finally {
       flushThinkingBuffer(true)
+      confirmRunSaved()
       setIsWorking(false)
       setIsPlanning(false)
       setIsGenerating(false)
@@ -2137,10 +2065,26 @@ export function SimpleAssist() {
   const hasHistory = filteredLogs.length > 0 || isWorking || !!errorText || !!noticeText
 
   const renderInputCard = () => (
-    <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus-within:border-[var(--text-muted)] shadow-[0_2px_8px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 rounded-[14px] pt-3 px-3 pb-2 flex flex-col relative animate-scale-in">
+    <div data-testid="assist-input-card" className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus-within:border-[var(--text-muted)] shadow-[0_2px_8px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 rounded-[14px] pt-3 px-3 pb-2 flex flex-col relative animate-scale-in">
+      {mode === 'review' && (() => {
+        const activeEp = settings?.active_endpoint ? settings?.endpoints?.[settings.active_endpoint] : undefined
+        const epKey = `${harness}|${settings?.active_endpoint ?? ''}|${activeEp?.context_window ?? ''}|${activeEp?.is_thinking ?? ''}`
+        return (
+          <ReviewSetupBar
+            currentFilePath={currentFilePath}
+            fileContent={content ?? ''}
+            configKey={epKey}
+            harness={harness}
+            disabled={isWorking}
+            getAuthorFocus={() => (inputRef.current ? getInputData(inputRef.current).text.trim() : instructionText.trim())}
+          />
+        )
+      })()}
+      <InputResizeHandle testId="assist-input-resize" onPointerDown={inputSize.startDrag} onReset={inputSize.reset} />
       <div className="flex items-start gap-1.5 w-full">
         <div
           ref={inputRef}
+          style={inputSize.height !== null ? { height: inputSize.height } : undefined}
           contentEditable
           role="textbox"
           aria-multiline="true"
@@ -2166,7 +2110,7 @@ export function SimpleAssist() {
           }
           data-testid={mode === 'review' ? 'review-prompt-textarea' : undefined}
           data-show-placeholder={!rawInstructionText.trim() ? 'true' : undefined}
-          className="prompt-input flex-1 min-w-0 bg-transparent border-0 p-0 text-xs focus:ring-0 focus:outline-none resize-none text-[var(--text)] min-h-[44px] font-sans leading-relaxed whitespace-pre-wrap"
+          className={`prompt-input flex-1 min-w-0 bg-transparent border-0 p-0 text-xs focus:ring-0 focus:outline-none resize-none text-[var(--text)] min-h-[44px] font-sans leading-relaxed whitespace-pre-wrap ${inputSize.height !== null ? 'overflow-y-auto' : ''}`}
         />
       </div>
 
@@ -2383,25 +2327,6 @@ export function SimpleAssist() {
             )}
           </div>
 
-          {/* Max issues selector when in Review mode */}
-          {mode === 'review' && (
-            <div className="flex items-center gap-1 ml-1.5 text-[10px] text-[var(--text-secondary)] select-none">
-              <span>Max:</span>
-              <select
-                id="max-issues-select"
-                data-testid="max-issues-select"
-                value={maxIssues}
-                onChange={e => setMaxIssues(Number(e.target.value))}
-                disabled={isWorking}
-                className="bg-transparent border border-[var(--border-subtle)] rounded px-1 py-0 text-[10px] text-[var(--text)] focus:outline-none cursor-pointer"
-              >
-                <option value={5}>5</option>
-                <option value={10}>10</option>
-                <option value={15}>15</option>
-                <option value={20}>20</option>
-              </select>
-            </div>
-          )}
         </div>
 
         {/* Context Ring and Action Button Group */}
@@ -2692,12 +2617,14 @@ export function SimpleAssist() {
 
       {mode === 'review' ? (
         <div className="flex-1 overflow-y-auto flex flex-col gap-3 pr-1 pt-2 min-h-0 select-text">
-          {(activeInstruction || reviewPrompt) && (
+          {/* A finished run: a terse line of its settings instead of the prompt bubble */}
+          {reviewRunMeta && !isWorking && <ReviewRunSummary meta={reviewRunMeta} />}
+          {(activeInstruction || reviewPrompt || isWorking) && (
             <div className="flex flex-col gap-2.5 animate-fade-in shrink-0">
-              {/* User Prompt */}
-              <div className="self-end max-w-[85%] bg-[var(--bg-bubble)] border border-[var(--border)] rounded-[16px] rounded-tr-[4px] px-3.5 py-2.5 font-sans text-xs text-[var(--text)] shadow-none leading-relaxed select-text flex flex-wrap items-center gap-1 opacity-70">
+              {/* The author's typed focus, while the run is under way (or for a run without saved settings) */}
+              {(activeInstruction || reviewPrompt) && !(reviewRunMeta && !isWorking) && <div data-testid="review-prompt-bubble" className="self-end max-w-[85%] bg-[var(--bg-bubble)] border border-[var(--border)] rounded-[16px] rounded-tr-[4px] px-3.5 py-2.5 font-sans text-xs text-[var(--text)] shadow-none leading-relaxed select-text flex flex-wrap items-center gap-1 opacity-70">
                 <span>{renderUserPrompt(activeInstruction || reviewPrompt || '')}</span>
-              </div>
+              </div>}
               {/* Context Readings Logs */}
               {isWorking && activeRefFiles.map((file) => (
                 <div key={file.path} className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] font-sans select-none ml-1 min-w-0 overflow-hidden">
@@ -2837,6 +2764,10 @@ export function SimpleAssist() {
           <ReviewPanel
             latestReviewLog={latestReviewLog}
             onOpenTelemetry={log => setSelectedTelemetryLog(log as AssistLogEntry)}
+            onOpenRunTelemetry={(runId, log) => {
+              setTelemetryRunId(runId)
+              setSelectedTelemetryLog(log)
+            }}
             thinkingText={streamingThinkingText || reviewThinkingText}
             isWorking={isWorking}
             elapsedSeconds={elapsedSeconds}
@@ -3125,8 +3056,14 @@ export function SimpleAssist() {
       )}
 
       {/* Input Card always anchored cleanly at the bottom */}
-      <div className="shrink-0 mt-auto pt-2">
-        {renderInputCard()}
+      <div className="shrink-0 mt-auto pt-2" data-testid="assist-composer">
+        <ComposerToggle
+          collapsed={composerCollapsed}
+          onToggle={() => setComposerCollapsed(!composerCollapsed)}
+          hasDraft={!!rawInstructionText.trim()}
+        />
+        {/* Hidden, not unmounted: the draft and its chips survive */}
+        <div className={composerCollapsed ? 'hidden' : undefined}>{renderInputCard()}</div>
       </div>
 
       {selectedImage && (
@@ -3135,10 +3072,15 @@ export function SimpleAssist() {
 
       {/* Assist Telemetry & Context Inspector Dialog */}
       <AssistTelemetryModal
-        key={selectedTelemetryLog?.id ?? 'none'} // a fresh modal, on its first tab, per log
-        isOpen={Boolean(selectedTelemetryLog)}
-        onClose={() => setSelectedTelemetryLog(null)}
+        // a fresh modal, on its first tab, per log or run
+        key={`${selectedTelemetryLog?.id ?? ''}:${telemetryRunId ?? ''}`}
+        isOpen={Boolean(selectedTelemetryLog) || Boolean(telemetryRunId)}
+        onClose={() => {
+          setSelectedTelemetryLog(null)
+          setTelemetryRunId(null)
+        }}
         log={selectedTelemetryLog}
+        runId={telemetryRunId}
       />
 
       {/* Start Review Confirmation Modal */}

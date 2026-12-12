@@ -21,21 +21,31 @@ def prompts_dir() -> Path:
     return Path(override) if override else _REPO_PROMPTS
 
 
+_ALLOWED_SUBDIRS = {(), ("reviews",), ("reviews", "craft")}
+
+
 def prompt_path(filename: str) -> Path:
-    """Path of a prompt file, refusing anything but a plain `<name>.md` in the folder."""
-    name = filename or ""
+    """Path of a prompt file, allowing root `<name>.md`, `reviews/<name>.md`, and `reviews/craft/<name>.md`."""
+    raw = filename or ""
     if (
-        len(name) > _MAX_NAME
-        or any(ord(c) < 32 for c in name)  # NUL bytes and control characters
-        or name != Path(name.replace("\\", "/")).name  # no separators of either kind
-        or name.startswith(".")
-        or ":" in name  # drive-relative paths and NTFS alternate data streams
-        or not name.lower().endswith(".md")
+        len(raw) > _MAX_NAME
+        or any(ord(c) < 32 for c in raw)  # NUL bytes and control characters
+        or "\\" in raw
+        or ":" in raw  # drive-relative paths and NTFS alternate data streams
+        or raw.startswith("/")
+        or not raw.lower().endswith(".md")
     ):
         raise InvalidPromptName("Invalid prompt file name.")
+    parts = raw.split("/")
+    if any(not p or p in (".", "..") or p.startswith(".") for p in parts):
+        raise InvalidPromptName("Invalid prompt file name.")
+    subdir = tuple(parts[:-1])
+    if subdir not in _ALLOWED_SUBDIRS:
+        raise InvalidPromptName("Invalid prompt file name.")
     base = prompts_dir().resolve()
-    path = (base / name).resolve()
-    if path.parent != base:
+    path = (base.joinpath(*parts)).resolve()
+    expected_parent = base.joinpath(*subdir).resolve() if subdir else base
+    if path.parent != expected_parent:
         raise InvalidPromptName("Invalid prompt file name.")
     return path
 
@@ -44,14 +54,18 @@ def list_prompts() -> List[Dict[str, str]]:
     base = prompts_dir()
     if not base.is_dir():
         return []
-    return sorted(
-        (
-            {"name": f.name, "path": f.name}
-            for f in base.glob("*.md")
-            if f.is_file() and not f.name.startswith(".")
-        ),
-        key=lambda x: x["name"],
-    )
+    entries: List[Dict[str, str]] = []
+    for subdir in sorted(_ALLOWED_SUBDIRS):
+        folder = base.joinpath(*subdir) if subdir else base
+        if not folder.is_dir():
+            continue
+        prefix = "/".join(subdir) + "/" if subdir else ""
+        for f in sorted(folder.glob("*.md"), key=lambda p: p.name):
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            rel = f"{prefix}{f.name}"
+            entries.append({"name": rel, "path": rel})
+    return entries
 
 
 def read_prompt(filename: str) -> str:

@@ -3,6 +3,7 @@ import { useSettingsStore } from '../stores/settingsStore'
 import { toast } from '../stores/toastStore'
 import { createPortal } from 'react-dom'
 import { API_BASE } from '../lib/api'
+import { ReviewRunView } from './Review/ReviewRunView'
 import {
   X,
   Activity,
@@ -242,12 +243,52 @@ interface AssistTelemetryModalProps {
   isOpen: boolean
   onClose: () => void
   log: AssistLogEntry | null
+  /** A review run to inspect: adds the Run view tab (design 11.2) and opens on it. */
+  runId?: string | null
+}
+
+/** Run view alone, when the review run has no telemetry log entry loaded in the panel. */
+function RunOnlyModal({ runId, onClose }: { runId: string; onClose: () => void }) {
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose])
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 md:p-6 bg-black/60 backdrop-blur-[2px] animate-fade-in select-none"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+      data-testid="review-run-telemetry-modal"
+    >
+      <div className="bg-[var(--bg-elevated)] border border-[var(--border)] rounded-[12px] shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--border-subtle)]">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-heading)]">
+            <Activity className="w-4 h-4 text-[var(--accent-brown)]" />
+            Review run
+          </h2>
+          <button onClick={onClose} aria-label="Close" className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="flex-1 p-5 overflow-y-auto bg-[var(--bg-editor)] select-text">
+          <ReviewRunView runId={runId} />
+        </div>
+      </div>
+    </div>,
+    document.body
+  )
 }
 
 export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
   isOpen,
   onClose,
   log,
+  runId = null,
 }) => {
   const isDualAgent = Boolean(log?.planner_system_prompt || log?.planner_output)
   const isHarness = Boolean(log?.mode === 'review_harness') || Boolean(log?.tool_calls && log.tool_calls.length > 0) || Boolean(log?.harness_command) || (log?.model_used?.includes(':') ?? false)
@@ -262,11 +303,11 @@ export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
   })
 
   // Sub-step interaction switcher for multi-step interactions
-  type TabType = 'overview' | 'system' | 'user' | 'thinking' | 'output' | 'tools'
+  type TabType = 'overview' | 'system' | 'user' | 'thinking' | 'output' | 'tools' | 'run'
   type StepType = 'overview' | 'planner' | 'generator'
 
   const [activeStep, setActiveStep] = useState<StepType>('overview')
-  const [activeTab, setActiveTab] = useState<TabType>('overview')
+  const [activeTab, setActiveTab] = useState<TabType>(runId ? 'run' : 'overview') // a review run opens on its Run view
   const [toolsSortAsc, setToolsSortAsc] = useState<boolean>(true)
   const [pipelineExpanded, setPipelineExpanded] = useState<boolean>(true)
   const [expandAllDetails, setExpandAllDetails] = useState<boolean>(false)
@@ -421,6 +462,7 @@ export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isOpen, onClose])
 
+  if (isOpen && !log && runId) return <RunOnlyModal runId={runId} onClose={onClose} />
   if (!isOpen || !log) return null
 
   const estTokens = (chars: number) => (chars > 0 ? Math.max(1, Math.round(chars / 3.8)) : 0)
@@ -608,6 +650,8 @@ export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
       ? currentThinking || ''
       : activeTab === 'tools'
       ? JSON.stringify(log.tool_calls || [], null, 2)
+      : activeTab === 'run'
+      ? `Run ID: ${runId || '(none)'}\n\n=== USER PROMPT ===\n${log.instruction || log.user_prompt || ''}\n\n=== RAW GENERATOR OUTPUT ===\n${log.output || ''}`
       : currentRawOutput
 
   // Distinct categorization of injected files
@@ -831,6 +875,21 @@ export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
         {/* Tab Navigation */}
         <div className="flex items-center justify-between px-5 pt-3 pb-1 border-b border-[var(--border-subtle)] bg-[var(--bg)] shrink-0">
           <div className="flex items-center gap-1 flex-wrap">
+            {runId && (
+              <button
+                data-testid="telemetry-run-tab"
+                onClick={() => setActiveTab('run')}
+                className={`px-3 py-1 rounded-t-[6px] text-xs font-medium transition-all cursor-pointer border-b-2 flex items-center gap-1.5 ${
+                  activeTab === 'run'
+                    ? 'border-[var(--accent-brown)] text-[var(--text-heading)] bg-[var(--bg-hover)]/50'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)]/30'
+                }`}
+                title="Review run: stages, tokens and time, funnel, guard trips, notes and template"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>Run</span>
+              </button>
+            )}
             <button
               onClick={() => handleTabChange('overview')}
               className={`px-3 py-1 rounded-t-[6px] text-xs font-medium transition-all cursor-pointer border-b-2 flex items-center gap-1.5 ${
@@ -926,7 +985,9 @@ export const AssistTelemetryModal: React.FC<AssistTelemetryModalProps> = ({
 
         {/* Content Body (Flex-1 scrollable inside fixed modal container) */}
         <div className="flex-1 p-5 overflow-y-auto bg-[var(--bg-editor)] text-[11px] leading-relaxed select-text">
-          {activeTab === 'overview' ? (
+          {activeTab === 'run' && runId ? (
+            <ReviewRunView runId={runId} />
+          ) : activeTab === 'overview' ? (
             <div className="flex flex-col gap-4">
               {/* 1. Context Size and Latency Comparison Card for Planner and Generator/Writer */}
               <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[10px] p-4 flex flex-col gap-3 shadow-2xs">

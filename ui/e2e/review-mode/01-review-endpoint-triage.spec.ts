@@ -271,7 +271,7 @@ test.describe('Review Mode - Core Review Surface, State Resilience & Direct Endp
     })
 
     // 2. Mock GET logs to include an older review log ("slop") and the new active review log
-    await page.route('**/api/assist/simple/logs', async (route) => {
+    await page.route('**/api/assist/simple/logs*', async (route) => {
       await route.fulfill({
         status: 200,
         headers: { 'Content-Type': 'application/json' },

@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import List, Optional, Dict, Any, Tuple
 
 logger = logging.getLogger(__name__)
+_HARNESS_SESSIONS_LOCK = threading.Lock()
 
 LEGACY_IMAGE_KEYS = ("image_provider", "image_base_url", "image_api_key", "image_model")
 
@@ -47,7 +48,7 @@ def _migrate_image_endpoints(data: Dict[str, Any]) -> None:
         data.pop(k, None)
 
 
-from api.services import git_service
+from api.services import git_service, save_journal
 from api.services.asset_references import find_asset_references
 from api.services.git_service import is_git_available, _init_git_repo
 
@@ -355,6 +356,7 @@ def _write_text_lf(path: Path, content: str) -> None:
         text += "\n"
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+    save_journal.record(path, text)
 
 
 
@@ -829,6 +831,7 @@ class FileStorageService:
             # Reserved for a future negative-prompt mapping; v1 ignores it.
             "image_comfy_negative_map": None,
             "show_file_action_labels": False,
+            "review_auto_accept": False,
         }
 
         if self.settings_path.exists():
@@ -1896,11 +1899,20 @@ class FileStorageService:
         except Exception:
             return {}
 
+    def _write_harness_sessions_atomic(self, data: Dict[str, Any]) -> None:
+        self.outputs_dir.mkdir(parents=True, exist_ok=True)
+        target = self._harness_sessions_path()
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, target)
+
     def get_harness_session(self, session_id: str, harness_id: str) -> Optional[str]:
         """Harness-side conversation id for a Margin session, if resuming."""
         if not session_id:
             return None
-        entry = self._load_harness_sessions().get(session_id) or {}
+        with _HARNESS_SESSIONS_LOCK:
+            entry = self._load_harness_sessions().get(session_id) or {}
         val = entry.get(harness_id)
         return str(val) if val else None
 
@@ -1909,13 +1921,12 @@ class FileStorageService:
         if not session_id or not harness_session_id:
             return
         try:
-            self.outputs_dir.mkdir(parents=True, exist_ok=True)
-            data = self._load_harness_sessions()
-            entry = data.get(session_id) or {}
-            entry[harness_id] = harness_session_id
-            data[session_id] = entry
-            with open(self._harness_sessions_path(), "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            with _HARNESS_SESSIONS_LOCK:
+                data = self._load_harness_sessions()
+                entry = data.get(session_id) or {}
+                entry[harness_id] = harness_session_id
+                data[session_id] = entry
+                self._write_harness_sessions_atomic(data)
         except Exception as e:
             print(f"Failed to save harness session mapping: {e}")
 
@@ -1928,17 +1939,17 @@ class FileStorageService:
         if not session_id:
             return
         try:
-            data = self._load_harness_sessions()
-            if session_id not in data:
-                return
-            if harness_id:
-                data[session_id].pop(harness_id, None)
-                if not data[session_id]:
+            with _HARNESS_SESSIONS_LOCK:
+                data = self._load_harness_sessions()
+                if session_id not in data:
+                    return
+                if harness_id:
+                    data[session_id].pop(harness_id, None)
+                    if not data[session_id]:
+                        data.pop(session_id, None)
+                else:
                     data.pop(session_id, None)
-            else:
-                data.pop(session_id, None)
-            with open(self._harness_sessions_path(), "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                self._write_harness_sessions_atomic(data)
         except Exception as e:
             print(f"Failed to clear harness session mapping: {e}")
 

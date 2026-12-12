@@ -155,6 +155,19 @@ export function GeneralSettings({ settings, updateSettings, query }: { settings:
                 />
               }
             />
+            <Row
+              label="Auto-accept thread changes"
+              description="Automatically mark review-thread Apply changesets as accepted instead of leaving them pending review."
+              control={
+                <input
+                  type="checkbox"
+                  data-testid="setting-review-auto-accept"
+                  checked={Boolean(settings.review_auto_accept)}
+                  onChange={(e) => updateSettings({ review_auto_accept: e.target.checked })}
+                  className="h-4 w-4 accent-[var(--accent-brown)] cursor-pointer"
+                />
+              }
+            />
           </SectionCard>
         </section>
       </FilterSection>

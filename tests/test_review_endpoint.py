@@ -47,6 +47,11 @@ from api.services.review_service import (
 )
 
 
+def run_log_calls(mock_log):
+    """Run-level telemetry entries: Phase 3a also logs computed steps (metrics, rank) separately."""
+    return [c for c in mock_log.call_args_list if c.kwargs.get("mode") != "review_computed"]
+
+
 class TestReviewModeBackend(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
@@ -94,6 +99,8 @@ class TestReviewModeBackend(unittest.TestCase):
         self._p_assist_storage = patch("api.routers.assist.storage", self.storage)
         self._p_review_storage = patch("api.routers.review.storage", self.storage)
         self._p_service_storage = patch("api.services.review_service.storage", self.storage)
+        # Phase 3a: every review persists a run under the workspace's outputs/reviews/
+        patch("api.services.review_runs.storage", self.storage).start()
         self._p_assist_storage.start()
         self._p_review_storage.start()
         self._p_service_storage.start()
@@ -480,8 +487,8 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertEqual({r for p, r in prompts_seen if p is compose_prompt}, {"low"})
 
                     # Telemetry check
-                    mock_log_assist.assert_called_once()
-                    call_kwargs = mock_log_assist.call_args[1]
+                    self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
+                    call_kwargs = run_log_calls(mock_log_assist)[0].kwargs
                     self.assertEqual(call_kwargs["mode"], "review")
                     self.assertEqual(call_kwargs["instruction"], "Audit continuity")
                     self.assertEqual(call_kwargs["session_id"], "session-test-123")
@@ -532,8 +539,8 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertIn("exceeded 300s", body_text)
                     self.assertIn("err-log-999", body_text)
 
-                    mock_log_assist.assert_called_once()
-                    call_kwargs = mock_log_assist.call_args[1]
+                    self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
+                    call_kwargs = run_log_calls(mock_log_assist)[0].kwargs
                     self.assertEqual(call_kwargs["mode"], "review")
                     self.assertEqual(call_kwargs["success"], False)
                     self.assertEqual(call_kwargs["session_id"], "session-timeout-456")
@@ -833,8 +840,8 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertIn("simple_failure_123", body_text)
 
                     # Verify failure telemetry was captured
-                    mock_log_assist.assert_called_once()
-                    call_kwargs = mock_log_assist.call_args[1]
+                    self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
+                    call_kwargs = run_log_calls(mock_log_assist)[0].kwargs
                     self.assertEqual(call_kwargs["mode"], "review")
                     self.assertFalse(call_kwargs["success"])
                     self.assertEqual(call_kwargs["session_id"], "sess-timeout-test")
@@ -871,8 +878,8 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertIn('"status": "error"', body_text)
                     self.assertIn("Planner connection dropped", body_text)
 
-                    mock_log_assist.assert_called_once()
-                    call_kwargs = mock_log_assist.call_args[1]
+                    self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
+                    call_kwargs = run_log_calls(mock_log_assist)[0].kwargs
                     self.assertEqual(call_kwargs["mode"], "review")
                     self.assertFalse(call_kwargs["success"])
                     self.assertEqual(call_kwargs["session_id"], "sess-stage1-fail")
@@ -1460,8 +1467,8 @@ class TestReviewModeBackend(unittest.TestCase):
         self.assertIn("Request to AI endpoint timed out after inactivity", res.text)
         mock_llm.generate_to_completion.assert_not_called()
         # The failed retry is logged once, with the call that timed out
-        mock_log_assist.assert_called_once()
-        self.assertIn("### Compose batch 1/1 (retry)", mock_log_assist.call_args[1]["response"])
+        self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
+        self.assertIn("### Compose batch 1/1 (retry)", run_log_calls(mock_log_assist)[0].kwargs["response"])
 
     @patch("api.routers.review.resolve_simple_assist_client")
     @patch("api.routers.review._log_simple_assist")
@@ -1498,8 +1505,8 @@ class TestReviewModeBackend(unittest.TestCase):
                     )
         self.assertEqual(res.status_code, 200)
         self.assertNotIn('"status": "complete"', res.text)
-        mock_log_assist.assert_called_once()
-        kwargs = mock_log_assist.call_args[1]
+        self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
+        kwargs = run_log_calls(mock_log_assist)[0].kwargs
         self.assertFalse(kwargs["success"])
         self.assertTrue(kwargs["response"].startswith("Stopped: stopped by user"))
         # Both the finished triage call and the compose call cut short are there

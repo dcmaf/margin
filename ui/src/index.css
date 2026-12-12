@@ -2145,6 +2145,105 @@ body {
   .dark .margin-review-badge.revising { border-color: rgba(165, 180, 252, 1); }
 }
 
+/* ── Phase 3 anchors: passage washes and occurrence underlines ─── */
+/* Built from theme variables only, so every light and dark palette tints them with its own accent. */
+.margin-review-passage {
+  background-color: color-mix(in srgb, var(--accent-brown) 7%, transparent);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.margin-review-passage:hover,
+.margin-review-passage.active {
+  background-color: color-mix(in srgb, var(--accent-brown) 14%, transparent);
+}
+.margin-review-passage.applied {
+  background-color: color-mix(in srgb, var(--accent-green) 9%, transparent);
+}
+.margin-review-passage.dismissed {
+  background-color: color-mix(in srgb, var(--text-muted) 8%, transparent);
+}
+
+/* Review mode: each paragraph's number (the file line it starts on), quiet in the left gutter.
+   Drawn from a data attribute, so it is never part of the text, the selection or a copy. The
+   block itself is not positioned: the number is placed against the editor (which is), in its
+   left padding, so list items line up with paragraphs instead of sitting on their bullets; with
+   no top set, it stays level with the block's first line. */
+.ProseMirror .margin-para-num::before {
+  content: attr(data-para-line);
+  position: absolute;
+  left: 0;
+  width: 2rem;
+  padding-right: 0.55rem;
+  box-sizing: border-box;
+  text-align: right;
+  white-space: nowrap;
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  /* The block's own size and line height keep the number on its first line; scaling shrinks it */
+  font-size: inherit;
+  line-height: inherit;
+  transform: scale(0.7);
+  transform-origin: right center;
+  font-weight: 400;
+  font-style: normal;
+  letter-spacing: 0;
+  text-transform: none;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  opacity: 0.75;
+  pointer-events: none;
+  user-select: none;
+}
+/* A heading's number matches the body text's: scale by the heading's size (see .prose h1–h3) */
+.ProseMirror h1.margin-para-num::before {
+  transform: scale(calc(0.7 / 1.7));
+}
+.ProseMirror h2.margin-para-num::before {
+  transform: scale(calc(0.7 / 1.4));
+}
+.ProseMirror h3.margin-para-num::before {
+  transform: scale(calc(0.7 / 1.15));
+}
+
+.margin-review-occurrence {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent-brown) 70%, transparent);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.margin-review-occurrence:hover,
+.margin-review-occurrence.active {
+  background-color: color-mix(in srgb, var(--accent-brown) 16%, transparent);
+  text-decoration-color: var(--accent-brown);
+}
+/* The location the navigator is on, among a repetition's or continuity issue's locations */
+.margin-review-occurrence.current,
+.margin-review-highlight.active.current {
+  background-color: color-mix(in srgb, var(--accent-brown) 30%, transparent);
+  outline: 1.5px solid var(--accent-brown);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+/* A location the author kept as it is: still marked, but quieter */
+.margin-review-occurrence.kept,
+.margin-review-highlight.kept {
+  text-decoration-style: solid;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--text-muted) 60%, transparent);
+  border-bottom-color: transparent;
+  background-color: transparent;
+}
+.margin-review-occurrence.dismissed {
+  text-decoration-color: color-mix(in srgb, var(--text-muted) 60%, transparent);
+}
+.margin-review-occurrence.applied {
+  text-decoration-color: color-mix(in srgb, var(--accent-green) 70%, transparent);
+}
+
 
 
 

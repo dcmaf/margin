@@ -36,6 +36,8 @@ class HarnessDescriptor(TypedDict, total=False):
     # official docs and is untested live.
     resume_flag: str
     resume_subcommand: str
+    # Optional flag to fork an existing session instead of appending to it (e.g. claude --fork-session)
+    fork_flag: str
     # Stream format: which line parser normalizes this CLI's stdout into
     # queue items (chunk/thinking/tool/usage/error_text). "text" = raw
     # human output, no structured events. format_args enables the stream.
@@ -113,6 +115,7 @@ HARNESS_DESCRIPTORS: Dict[str, HarnessDescriptor] = {
         # session_id arrives in init + result frames; -p --resume <id>
         # continues with full history including tool calls/results.
         "resume_flag": "--resume",
+        "fork_flag": "--fork-session",
         "mcp_config_flag": "--mcp-config",
         # -p has no one to approve an MCP tool prompt, so unlisted bridge tools are denied
         # (acceptEdits covers file edits only). Verified 2026-11-03 (2.1.316).

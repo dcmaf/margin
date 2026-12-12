@@ -3,6 +3,7 @@ import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useReviewStore } from '../stores/reviewStore'
 import { toast } from '../stores/toastStore'
+import { refreshWorkspaceStatus } from './workspaceStatus'
 import {
   type DecisionMap,
   type ReviewSource,
@@ -156,11 +157,65 @@ export interface HarnessApplyResult {
 // unless it holds unsaved text.
 function markUnloaded(path: string | null): void {
   if (!path) return
+  const target = normRelPath(path)
   useEditorStore.setState((state) => ({
-    openedFiles: state.openedFiles.map((f) =>
-      f.path === path && f.content === f.originalContent ? { ...f, content: '', originalContent: '' } : f
-    ),
+    openedFiles: state.openedFiles.map((f) => {
+      const fNorm = normRelPath(f.path)
+      const same = fNorm === target || fNorm.endsWith('/' + target) || target.endsWith('/' + fNorm)
+      return same && f.content === f.originalContent ? { ...f, content: '', originalContent: '' } : f
+    }),
   }))
+}
+
+function normRelPath(p: string | null | undefined): string {
+  return (p || '').replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
+/**
+ * Syncs open editor state with files modified by a review changeset (or its resolution).
+ * Merges concurrent user edits via `threeWayMerge` (design 7.1, 7.2) so any open file
+ * touched by the changeset updates cleanly without losing unsaved typing or dirty state.
+ */
+export function applyChangesetToOpenFile(
+  files: ReadonlyArray<{ path: string; before: string; after: string }>
+): { updatedOpenFile: boolean; conflicts: number } {
+  const s = useEditorStore.getState()
+  const openNorm = normRelPath(s.currentFilePath)
+  let updatedOpenFile = false
+  let conflicts = 0
+
+  for (const file of files) {
+    const fileNorm = normRelPath(file.path)
+    if (!fileNorm) continue
+    if (openNorm && (openNorm === fileNorm || openNorm.endsWith('/' + fileNorm) || fileNorm.endsWith('/' + openNorm))) {
+      const currentEditorText = s.content ?? ''
+      const { merged, conflicts: c } = threeWayMerge(
+        splitParas(file.before),
+        splitParas(file.after),
+        splitParas(currentEditorText)
+      )
+      const mergedText = merged.join('\n\n')
+      conflicts += c
+      const diskNorm = file.after.replace(/\r\n/g, '\n').replace(/\n+$/, '')
+      const mergedNorm = mergedText.replace(/\r\n/g, '\n').replace(/\n+$/, '')
+      if (mergedNorm === diskNorm) {
+        setEditorContent(mergedText)
+      } else if (s.currentFilePath) {
+        // Concurrent user edits were merged in: disk holds `file.after`, so keep dirty state true
+        s.loadFileContent(s.currentFilePath, file.after)
+        s.updateFileContent(s.currentFilePath, mergedText)
+        s.setContent(mergedText)
+        s.editor?.commands.setContent(mergedText, { emitUpdate: false })
+      }
+      updatedOpenFile = true
+    } else {
+      markUnloaded(file.path)
+    }
+  }
+  if (files.length > 0) {
+    void refreshWorkspaceStatus(true)
+  }
+  return { updatedOpenFile, conflicts }
 }
 
 /**
