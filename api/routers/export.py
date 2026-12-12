@@ -151,4 +151,9 @@ def export_print(req: ExportRequest):
 def export_estimate(req: ExportRequest):
     """Approximate output size so the dialog can warn about heavy files."""
     plan, assets = _prepare(req)
-    return {"bytes": estimate_bytes(plan.all_sources, assets, req.format), "warnings": assets.warnings}
+    try:
+        size = estimate_bytes(plan.all_sources, assets, req.format)
+    except OSError as e:
+        logger.exception("Export estimate failed: %s", e)
+        raise HTTPException(status_code=500, detail="Could not estimate export size")
+    return {"bytes": size, "warnings": assets.warnings}

@@ -86,11 +86,15 @@ def build_markdown(plan: ExportPlan, assets: AssetSet, title: str,
         return ExportResult(f"{stem}.md", "text/markdown; charset=utf-8",
                             text.encode("utf-8"), assets.warnings)
     buf = new_spool()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"{stem}.md", text)
-        for asset in assets.assets.values():
-            zf.write(asset.path, asset.ref)
-    buf.seek(0)
+    try:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(f"{stem}.md", text)
+            for asset in assets.assets.values():
+                zf.write(asset.path, asset.ref)
+        buf.seek(0)
+    except Exception:
+        buf.close()
+        raise
     return ExportResult(f"{stem}.zip", "application/zip", buf, assets.warnings)
 
 

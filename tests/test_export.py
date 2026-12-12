@@ -279,12 +279,6 @@ class TestEpub(StorageCase):
         self.assertNotIn("text-indent", reader)
         self.assertNotIn("section>p", reader)
 
-    def test_paragraph_style_validated(self):
-        from api.main import app
-        res = TestClient(app).post("/api/export/file",
-                                   json={"files": ["x.md"], "format": "epub", "paragraphs": "fancy"})
-        self.assertEqual(res.status_code, 422)
-
     def test_manifest_matches_zip_and_spine_order(self):
         _, zf = self.build()
         ns = {"opf": "http://www.idpf.org/2007/opf"}
@@ -546,6 +540,17 @@ class TestEndpoints(StorageCase):
         self.assertIn(b'class="appendix-divider"', res.content)
         only = self.post("file", format="markdown", files=[], appendix=["notes/idea.md"])
         self.assertEqual(only.content, b"Just an idea.\n")
+
+    def test_paragraph_style_validated(self):
+        res = self.post("file", format="epub", paragraphs="fancy")
+        self.assertEqual(res.status_code, 422)
+
+    def test_estimate_returns_500_on_os_error(self):
+        import api.routers.export as export_router
+        with patch.object(export_router, "estimate_bytes", side_effect=OSError("stat failed")):
+            res = self.post("estimate", format="html")
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(res.json()["detail"], "Could not estimate export size")
 
     def test_errors(self):
         self.assertEqual(self.post("file", files=["../x.md"]).status_code, 404)

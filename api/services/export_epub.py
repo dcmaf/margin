@@ -257,7 +257,11 @@ def build_epub(plan: ExportPlan, assets: AssetSet, title: str, toc: str,
     images = epub_image_names(assets)
     doc = _render(plan, assets, images, warnings)
     buf = new_spool()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        _write_epub(zf, title, doc, assets, images, EpubOptions(toc, cover, paragraphs, language))
-    buf.seek(0)
+    try:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            _write_epub(zf, title, doc, assets, images, EpubOptions(toc, cover, paragraphs, language))
+        buf.seek(0)
+    except Exception:
+        buf.close()
+        raise
     return ExportResult(f"{safe_stem(title)}.epub", "application/epub+zip", buf, warnings)
