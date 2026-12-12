@@ -170,7 +170,7 @@ Besides uploading, margin can imagine images from words. There are four operatio
 - **Upload** — file or URL into `assets/`, as above.
 - **Imagine** — a prompt (plus an optional look) into a new image under `assets/generated/`, inserted at your cursor.
 - **Re-imagine** — a brand-new image that takes an existing one's place, starting from the prompt that image was first made with. Nothing of the old picture is reused, but the caption, size and alignment stay.
-- **Imagine again** — an existing image plus your change description into a *new* file under `assets/generated/`; only the reference changes, so **undo restores the previous image** and old versions stay on disk.
+- **Imagine again** — an existing image plus your change description into a *new* file under `assets/generated/`; only the reference changes, so **undo restores the previous image**. Every replaced image is also kept as a [variant](#image-variants).
 
 Entry points:
 
@@ -178,6 +178,18 @@ Entry points:
 - Select text and click **Imagine** in the bubble menu — the selection becomes the starting prompt (your text is never deleted). Expand the bar for a larger prompt and the look picker.
 - Select an image and click the pencil (✎) in its pill — the current image becomes the reference. Describe the change ("make the suit blue") and submit; empty never submits. Expand the bar to pick the provider and look.
 - Select an image and click the circular arrow in its pill to **Re-imagine** it. If the original prompt isn't in the history any more, write a new one or draft it from the scene.
+
+#### Image variants
+
+When Imagine again or Re-imagine replaces an image, Margin keeps both as variants of the same picture. Select the image to see a counter such as `2/4` in its pill:
+
+- **Step through them** with the arrows beside the counter, or press `[` and `]`. The caption, size and alignment stay, and undo works as usual.
+- **See them all** by clicking the counter, then click a thumbnail to show it.
+- **Remove one** with the × on its thumbnail, or use **Remove shown** or **Keep only this**.
+
+Removing a variant takes it out of the series but leaves its file on disk. To delete the file too, tick **Also delete the file** when you confirm. This is permanent, and undo can't bring the file back. Margin only deletes images in `assets/generated/`. It keeps uploaded images, files a chapter still uses, and every file if a chapter can't be read to check.
+
+If an image's file goes missing but it has other variants, the placeholder offers to show the latest one instead.
 
 #### Drafting a prompt from the scene
 

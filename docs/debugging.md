@@ -62,6 +62,8 @@ Images are plain Markdown references (`![alt](assets/foo.png)`), so most problem
 
 The referenced asset file is missing — it was renamed, moved, or deleted. Check that the file exists under your workspace's `assets/` folder and that the path in the Markdown matches exactly (including case). Editing the source line to the correct path restores the image.
 
+If the image had variants, the placeholder also offers to show the latest one that still exists.
+
 ### Pasted image doesn't appear
 
 - If an upload toast appeared, the file wasn't a supported image (PNG, JPG, WebP, GIF) — the pasted text itself is untouched.
