@@ -20,12 +20,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Callable, Iterator, List, Optional, Set, Tuple
+from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 
 ALIGNS = ("left", "center", "right")
 
-_DEST_PAT = r'(<[^<>\r\n]+>|(?:[^\s()]+|\([^\s()]*\))+)'
+# One character (or one bracketed run) per repeat: a nested `+` here would
+# take exponential time on an image whose closing parenthesis is missing.
+_BARE_DEST = r'(?:[^\s()]|\([^\s()]*\))+'
+_DEST_PAT = rf'(<[^<>\r\n]+>|{_BARE_DEST})'
+_BARE_DEST_RE = re.compile(_BARE_DEST)
 _IMAGE_MD_RE = re.compile(rf'^!\[([^\]]*)\]\({_DEST_PAT}(?:\s+"((?:[^"\\]|\\.)*)")?\)$')
 _DIMS_SUFFIX_RE = re.compile(r"^(.*)\|(?:(\d+)x(\d+)|(\d+)|x(\d+))$", re.S)
 _ALIGN_SUFFIX_RE = re.compile(r"\{align=(left|center|right)\}$")
@@ -88,6 +93,16 @@ def parse_image_markdown(text: str) -> Optional[ParsedImage]:
     return ParsedImage(alt, src, _unescape_title(m.group(3)), width, height, align)
 
 
+def _serialize_dest(src: str) -> str:
+    """`src` as a link destination: bare when possible, else in `<…>`
+    (spaces, unbalanced parentheses), else percent-encoded."""
+    if not src or (_BARE_DEST_RE.fullmatch(src) and not src.startswith("<")):
+        return src
+    if not re.search(r"[<>\r\n]", src):
+        return f"<{src}>"
+    return re.sub(r"[\s()<>]", lambda m: quote(m.group(), safe=""), src)
+
+
 def serialize_image_markdown(alt: str, src: str, title: Optional[str] = None,
                              width: Optional[int] = None, height: Optional[int] = None,
                              align: Optional[str] = None) -> str:
@@ -101,7 +116,7 @@ def serialize_image_markdown(alt: str, src: str, title: Optional[str] = None,
     else:
         dims = ""
     a = f"{{align={align}}}" if align else ""
-    return f"![{alt}{dims}]({src}{t}){a}"
+    return f"![{alt}{dims}]({_serialize_dest(src)}{t}){a}"
 
 
 def serialize_portable(image: ParsedImage) -> str:

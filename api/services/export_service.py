@@ -20,8 +20,9 @@ MAX_TITLE = 200
 DEFAULT_LANGUAGE = "en"
 # BCP 47-shaped tag (en, en-US, pt-BR, zh-Hant-TW); anything else falls back.
 _LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
-# XML 1.0 forbids most C0 controls; strip them so EPUB/XHTML stays well-formed.
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# XML 1.0 forbids most C0 controls, lone surrogates and two noncharacters;
+# strip them so EPUB/XHTML stays well-formed.
+_CONTROL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _REMOTE_RE = re.compile(r"^(https?:|data:)", re.I)
 
 
@@ -66,7 +67,7 @@ def normalize_text(text: str) -> str:
 
 
 def clean_title(title: str) -> str:
-    return " ".join((title or "").split())[:MAX_TITLE]
+    return _CONTROL_RE.sub("", " ".join((title or "").split()))[:MAX_TITLE]
 
 
 def clean_language(tag: str) -> str:

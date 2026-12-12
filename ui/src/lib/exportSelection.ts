@@ -3,7 +3,8 @@
  * be exported, the ordered selection, and ordering by a folder manifest
  * (e.g. chapters/CHAPTERS.md). No React, no DOM.
  *
- * Chapters (non-manifest files in `chapters/`) are the export's body. Any
+ * Chapters (non-manifest files in `chapters/` or a folder inside it, such
+ * as `chapters/part-1/`) are the export's body. Any
  * other file is an appendix; appendices are grouped by folder, lettered in
  * the order each folder first appears (mirrors the backend's load_plan).
  */
@@ -36,6 +37,10 @@ function folderOf(path: string): string {
   return i === -1 ? '' : path.slice(0, i)
 }
 
+function isChapterFolder(folder: string): boolean {
+  return folder === CHAPTER_FOLDER || folder.startsWith(`${CHAPTER_FOLDER}/`)
+}
+
 /** Workspace Markdown files that can be exported, grouped by folder order. */
 export function exportableFiles(files: FileLike[]): ExportableFile[] {
   return files
@@ -43,12 +48,13 @@ export function exportableFiles(files: FileLike[]): ExportableFile[] {
     .map((f) => {
       const folder = folderOf(f.path)
       const isManifest = isManifestPath(f.path)
+        || f.path.toLowerCase() === manifestPathFor(folder)?.toLowerCase()
       return {
         path: f.path,
         name: f.name || f.path.split('/').pop() || f.path,
         folder,
         isManifest,
-        isChapter: folder === CHAPTER_FOLDER && !isManifest,
+        isChapter: isChapterFolder(folder) && !isManifest,
       }
     })
     // Folder order, manifests last within their folder, then by path.
