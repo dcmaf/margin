@@ -24,6 +24,16 @@ describe('exportableFiles', () => {
     expect(files[0]).toMatchObject({ folder: 'chapters', name: 'chapter-1.md', isManifest: false })
   })
 
+  it('counts chapters in subfolders, but not their manifests', () => {
+    const nested = exportableFiles([
+      { path: 'chapters/prologue.md' }, { path: 'chapters/part-1/one.md' },
+      { path: 'chapters/part-1/PART-1.md' }, { path: 'chapters-old/draft.md' },
+    ])
+    expect(allChapters(nested)).toEqual(['chapters/prologue.md', 'chapters/part-1/one.md'])
+    expect(splitSelection(nested.map((f) => f.path), nested).appendix)
+      .toEqual(['chapters-old/draft.md', 'chapters/part-1/PART-1.md'])
+  })
+
   it('names a folder manifest', () => {
     expect(manifestPathFor('chapters')).toBe('chapters/CHAPTERS.md')
     expect(manifestPathFor('')).toBeNull()

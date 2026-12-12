@@ -75,6 +75,20 @@ describe('serializeImageMarkdown', () => {
       .toBe('![a|400](s.png "t"){align=left}')
   })
 
+  it('rejects an unclosed destination without hanging', () => {
+    expect(parseImageMarkdown(`![x](assets/generated/${'a'.repeat(5000)}`)).toBeNull()
+  })
+
+  it('brackets destinations that a bare link cannot hold', () => {
+    for (const src of ['assets/my photo.png', 'assets/a(b.png', 'assets/a(b(c)).png']) {
+      const md = serializeImageMarkdown('x', src, 't')
+      expect(md).toBe(`![x](<${src}> "t")`)
+      expect(parseImageMarkdown(md)?.src).toBe(src)
+    }
+    expect(serializeImageMarkdown('x', 'assets/a <b>.png', null)).toBe('![x](assets/a%20%3Cb%3E.png)')
+    expect(serializeImageMarkdown('x', '', null)).toBe('![x]()')
+  })
+
   it('round-trips parse → serialize → parse', () => {
     const cases: string[] = [
       '![plain](s.png "t")',

@@ -29,7 +29,11 @@ export interface ParsedImageMarkdown {
   align: ImageAlign | null
 }
 
-const DEST_PAT = '(<[^<>\\r\\n]+>|(?:[^\\s()]+|\\([^\\s()]*\\))+)'
+// One character (or one bracketed run) per repeat: a nested `+` here would
+// take exponential time on an image whose closing parenthesis is missing.
+const BARE_DEST = '(?:[^\\s()]|\\([^\\s()]*\\))+'
+const DEST_PAT = `(<[^<>\\r\\n]+>|${BARE_DEST})`
+const BARE_DEST_RE = new RegExp(`^${BARE_DEST}$`)
 const IMAGE_MD_RE = new RegExp(`^!\\[([^\\]]*)\\]\\(${DEST_PAT}(?:\\s+"((?:[^"\\\\]|\\\\.)*)")?\\)$`)
 const DIMS_SUFFIX_RE = /^(.*)\|(?:(\d+)x(\d+)|(\d+)|x(\d+))$/
 const ALIGN_SUFFIX_RE = /\{align=(left|center|right)\}$/
@@ -68,6 +72,16 @@ export function parseImageMarkdown(text: string): ParsedImageMarkdown | null {
   }
 }
 
+const hexEscape = (c: string) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`
+
+/** `src` as a link destination: bare when possible, else in `<…>` (spaces,
+ *  unbalanced parentheses), else percent-encoded. */
+function serializeDest(src: string): string {
+  if (!src || (BARE_DEST_RE.test(src) && !src.startsWith('<'))) return src
+  if (!/[<>\r\n]/.test(src)) return `<${src}>`
+  return src.replace(/[ \t\r\n()<>]/g, hexEscape)
+}
+
 export function serializeImageMarkdown(
   alt: string,
   src: string,
@@ -82,5 +96,5 @@ export function serializeImageMarkdown(
     : height != null ? `|x${height}`
     : ''
   const a = align ? `{align=${align}}` : ''
-  return `![${alt}${dims}](${src}${t})${a}`
+  return `![${alt}${dims}](${serializeDest(src)}${t})${a}`
 }

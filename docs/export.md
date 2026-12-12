@@ -5,7 +5,7 @@ Export turns one or more workspace files into a single document you can read, sh
 - the **Export** button (download icon) in the files panel header, or **Ctrl+Shift+E** (**⌘+Shift+E** on macOS). Every chapter starts out ticked, in the order `chapters/CHAPTERS.md` lists them.
 - **Export…** in a file's right-click menu in the sidebar. Only that file starts out ticked.
 
-The left-hand list shows your **chapters** (the files in `chapters/`). Tick the ones to include. They appear in order on the right, where the arrows reorder them. **Add all** ticks every chapter, and the **chapter order** button sorts the ticked chapters the way `chapters/CHAPTERS.md` lists them (it never re-ticks chapters you left out; if none are ticked, it ticks them all in that order). The export downloads through your browser. Nothing leaves your machine.
+The left-hand list shows your **chapters** (the files in `chapters/` and its subfolders). Tick the ones to include. They appear in order on the right, where the arrows reorder them. **Add all** ticks every chapter, and the **chapter order** button sorts the ticked chapters the way `chapters/CHAPTERS.md` lists them (it never re-ticks chapters you left out; if none are ticked, it ticks them all in that order). The export downloads through your browser. Nothing leaves your machine.
 
 The title starts as the chapter's name when you export one chapter, and as the project's (workspace's) name when you export several. Both follow the file-name rule below, so a workspace folder named `Performance_of_Innocence` suggests "Performance of Innocence". Once you type a title, the dialog keeps it.
 

@@ -556,6 +556,22 @@ class TestEndpoints(StorageCase):
         self.assertEqual(res.status_code, 400)
         self.assertNotIn(str(self.svc.workspace_dir), res.text)
 
+    def test_warnings_header_stays_small(self):
+        urls = [f"https://example.com/{i}.png?sig={'é' * 2000}" for i in range(60)]
+        (self.svc.workspace_dir / "chapters" / "web.md").write_text(
+            "\n\n".join(f"![w]({u})" for u in urls), encoding="utf-8")
+        res = self.post("file", format="epub", files=["chapters/web.md"])
+        self.assertEqual(res.status_code, 200)
+        self.assertLess(len(res.headers["x-export-warnings"]), 4200)
+        self.assertRegex(json.loads(res.headers["x-export-warnings"])[-1], r"^\d+ more warnings$")
+
+    def test_title_with_control_characters_keeps_epub_well_formed(self):
+        res = self.post("file", format="epub", title="A\x01 Bo\ufffeok")
+        with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+            opf = ET.fromstring(zf.read("OEBPS/content.opf"))
+        title = opf.find(".//{http://purl.org/dc/elements/1.1/}title")
+        self.assertEqual(title.text, "A Book")
+
     def test_content_disposition_is_header_safe(self):
         header = content_disposition('evil"\r\nX-Injected: 1.md')
         self.assertNotIn("\r", header)

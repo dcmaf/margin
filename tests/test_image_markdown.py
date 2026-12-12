@@ -44,6 +44,22 @@ class TestParse(unittest.TestCase):
         p2 = parse_image_markdown('![alt](<assets/diagram (1).png>)')
         self.assertEqual((p2.alt, p2.src), ("alt", "assets/diagram (1).png"))
 
+    def test_unclosed_destination_is_rejected_quickly(self):
+        # Exponential before: 40 characters took hours.
+        text = "![x](assets/generated/" + "a" * 5000
+        self.assertIsNone(parse_image_markdown(text))
+        self.assertEqual(list(iter_images(text)), [])
+
+    def test_destinations_that_need_brackets_round_trip(self):
+        for src in ("assets/my photo.png", "assets/a(b.png", "assets/a(b(c)).png"):
+            md = serialize_image_markdown("x", src, "t")
+            self.assertEqual(md, f'![x](<{src}> "t")')
+            self.assertEqual(parse_image_markdown(md).src, src)
+            self.assertEqual(len(image_srcs(md)), 1)
+        self.assertEqual(serialize_image_markdown("x", "assets/a <b>.png"), "![x](assets/a%20%3Cb%3E.png)")
+        self.assertEqual(rewrite_images("![x|80](<assets/my photo.png>)", serialize_portable),
+                         "![x](<assets/my photo.png>)")
+
     def test_malformed(self):
         for text in ["not markdown", "", "![a](s.png){align=diagonal}", "![a](s.png) trailing"]:
             with self.subTest(text=text):

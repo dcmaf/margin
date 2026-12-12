@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/export", tags=["export"])
 
 _CHUNK = 1024 * 1024
+# Proxies and browsers drop responses whose headers grow past 8-16 KB.
+_MAX_WARNINGS_HEADER = 4000
 
 
 class PageOptionsModel(BaseModel):
@@ -89,6 +91,19 @@ def _build(req: ExportRequest) -> ExportResult:
                       clean_language(req.language))
 
 
+def _warnings_header(warnings: List[str]) -> str:
+    """The warnings as JSON, cut to a size any proxy accepts. ASCII-only
+    (json.dumps default), so the header stays latin-1 safe."""
+    kept: List[str] = []
+    for i, warning in enumerate(warnings):
+        short = warning if len(warning) <= 200 else f"{warning[:200]}…"
+        if len(json.dumps([*kept, short])) > _MAX_WARNINGS_HEADER:
+            kept.append(f"{len(warnings) - i} more warnings")
+            break
+        kept.append(short)
+    return json.dumps(kept)
+
+
 def _iter_file(f) -> Iterator[bytes]:
     try:
         while chunk := f.read(_CHUNK):
@@ -111,8 +126,7 @@ def export_file(req: ExportRequest):
         raise HTTPException(status_code=500, detail="Export failed")
     headers = {
         "Content-Disposition": content_disposition(result.filename),
-        # ensure_ascii keeps the header latin-1 safe.
-        "X-Export-Warnings": json.dumps(result.warnings[:50]),
+        "X-Export-Warnings": _warnings_header(result.warnings),
     }
     if isinstance(result.body, bytes):
         return Response(result.body, media_type=result.media_type, headers=headers)
