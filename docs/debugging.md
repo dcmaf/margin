@@ -81,11 +81,14 @@ New images render at natural size bounded by the editor width. Select the image 
 
 ### Image generation fails
 
-- **"Prompt is required" / unknown style / missing reference** — your request or style selection is wrong. Check the prompt and Settings → Images → Styles.
-- **"API key rejected", "not configured", stale mapping warnings** — your provider configuration is wrong. Re-check Settings → Images and use **Test provider**; for ComfyUI, re-import the workflow if you changed it (mappings go stale when nodes are renamed).
-- **Anything else (timeouts, execution failures, bad responses)** — the provider itself failed. Check the provider is reachable (local ComfyUI running? service status page?) and try again.
+- **"Prompt is required" / unknown style / missing reference** — your request or look selection is wrong. Check the prompt and Settings → Imagine → Looks.
+- **The prompt is too long** — the prompt plus the look is over the model's limit. Shorten it, choose a shorter look, or correct the provider's **Max prompt length** in Settings → Imagine if the model accepts more.
+- **"Timed out after … s"** — the server was still working when Margin stopped waiting. Raise the provider's **Generation timeout** in Settings → Imagine. A ComfyUI run may still finish in ComfyUI.
+- **"API key rejected", "not configured", stale mapping warnings** — your provider configuration is wrong. Re-check Settings → Imagine and use **Test provider**; for ComfyUI, re-import the workflow if you changed it (mappings go stale when nodes are renamed).
+- **Anything else (execution failures, bad responses)** — the provider itself failed. Check the provider is reachable (local ComfyUI running? service status page?) and try again.
+- **Draft doesn't work** — drafting uses your text endpoint, not the image provider. Check that one is selected in Settings → Endpoints. If it times out, try again or use a faster model.
 - **Imagine again changed more than expected** — only your typed change description plus the style is submitted alongside the reference image. A bare instruction ("make it blue") gives the model little to anchor on, so results vary more — describe the change relative to the current image.
-- **Every Imagine again looks oddly similar** — your workflow's saved seed is being reused. Register a seed mapping in Settings → Images so each run gets a fresh random seed; the submitted seed is recorded in History → Images.
+- **Every Imagine again looks oddly similar** — your workflow's saved seed is being reused. Register a seed mapping in Settings → Imagine so each run gets a fresh random seed; the submitted seed is recorded in History → Images.
 
 ### Generation history
 

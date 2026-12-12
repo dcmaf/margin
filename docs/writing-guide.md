@@ -165,20 +165,40 @@ If an image breaks (renamed, moved, or deleted file), margin shows a placeholder
 
 ### AI image generation
 
-Besides uploading, margin can imagine images from words. There are three operations and nothing else:
+Besides uploading, margin can imagine images from words. There are four operations:
 
 - **Upload** — file or URL into `assets/`, as above.
-- **Imagine** — a prompt (plus an optional style) into a new image under `assets/generated/`, inserted at your cursor.
+- **Imagine** — a prompt (plus an optional look) into a new image under `assets/generated/`, inserted at your cursor.
+- **Re-imagine** — a brand-new image that takes an existing one's place, starting from the prompt that image was first made with. Nothing of the old picture is reused, but the caption, size and alignment stay.
 - **Imagine again** — an existing image plus your change description into a *new* file under `assets/generated/`; only the reference changes, so **undo restores the previous image** and old versions stay on disk.
 
 Entry points:
 
-- Type `/` and pick **Imagine** for free-form generation.
-- Select text and click **Imagine** in the bubble menu — the selection becomes the starting prompt (your text is never deleted). Expand the bar for a larger prompt and the style picker.
-- Select an image and click the pencil (✎) in its pill — the current image becomes the reference. Describe the change ("make the suit blue") and submit; empty never submits.
+- Type `/` and pick **Imagine** for free-form generation, or to [draft the prompt from your scene](#drafting-a-prompt-from-the-scene).
+- Select text and click **Imagine** in the bubble menu — the selection becomes the starting prompt (your text is never deleted). Expand the bar for a larger prompt and the look picker.
+- Select an image and click the pencil (✎) in its pill — the current image becomes the reference. Describe the change ("make the suit blue") and submit; empty never submits. Expand the bar to pick the provider and look.
+- Select an image and click the circular arrow in its pill to **Re-imagine** it. If the original prompt isn't in the history any more, write a new one or draft it from the scene.
 
-Providers live in **Settings → Images**. Margin supports OpenAI-compatible endpoints, Stability, FAL, Google Gemini, and local ComfyUI — the editor never cares which one produced the image. Use **Test provider** after configuring. For ComfyUI, import your own API-format workflows into two slots under **ComfyUI Workflows**: a **text-to-image workflow** for Imagine and an **image edit workflow** (with a `LoadImage` input) for Imagine again. Each slot also accepts an optional **seed mapping** so every run gets a fresh random seed; without one, the workflow's saved seed is reused verbatim. Your workflows are never modified — margin overlays prompt, reference, and seed onto a per-run copy.
+#### Drafting a prompt from the scene
 
-**Styles** append extra direction to your prompt for the style you pick. The shipped styles (`Cinematic`, `Illustration`) can be edited, hidden (Restore brings them back), or reset to their shipped text; add your own below the list. `None` can never be deleted and always means no suffix.
+In the Imagine or Re-imagine dialog, click **Draft** and Margin writes the prompt for you. It reads:
+
+- the scene before the cursor (or before the image, for Re-imagine), with as much of the earlier chapter as fits for background,
+- the notes the scene mentions, others the model thinks describe what is visible, and your pinned reference files. Chapters, style files and blocked files are never used as notes,
+- the selected look, and the model's prompt limit.
+
+Use the **Draft from the scene** field to say what to focus on, such as "Ada's lantern, wide shot of the harbour". The notes it used are listed under the prompt. The draft replaces what is in the prompt box, so you can edit it or click **Redraft** before generating.
+
+Drafting runs on your active text endpoint, so that endpoint receives the chapter text and notes above, plus a one-line summary of your other unblocked notes to choose from. The image provider only receives the finished prompt. Agent harnesses can't draft image prompts, so you need an endpoint in [Settings → Endpoints](./configuration/endpoints.md). To change how drafts are written, edit the **Image Prompt** and **Image Context** instructions in **Settings → Context** (see [Prompts](./configuration/prompts.md)).
+
+#### Long prompts
+
+**Larger editor** opens the prompt in a bigger window. Below the prompt, Margin counts words and characters against the model's limit, less the space the look needs. If a prompt is too long it can't be sent until you shorten it or [raise the limit](./configuration/images.md#models-prompt-limits-and-timeouts).
+
+#### Providers and looks
+
+Providers live in **Settings → Imagine**. Margin supports OpenAI-compatible endpoints, Stability, FAL, Google Gemini, and local ComfyUI — the editor never cares which one produced the image. Use **Test provider** after configuring. For ComfyUI, import your own API-format workflows into two slots under **ComfyUI Workflows**: a **text-to-image workflow** for Imagine and an **image edit workflow** (with a `LoadImage` input) for Imagine again. Each slot also accepts an optional **seed mapping** so every run gets a fresh random seed; without one, the workflow's saved seed is reused verbatim. Your workflows are never modified — margin overlays prompt, reference, and seed onto a per-run copy.
+
+**Looks** append extra direction to your prompt for the look you pick. The shipped looks (`Cinematic`, `Illustration`) can be edited, hidden (Restore brings them back), or reset to their shipped text; add your own below the list. `None` can never be deleted and always means no suffix.
 
 Every run is recorded under **History → Images** in the assistant sidebar (newest first, refetch on open): thumbnail, prompt, timestamp, seed, and provider. Click any entry for the full details — input and output images, submitted prompt, paths — plus Copy prompt and Open-folder actions. Delete individual entries with the hover × button, like chat sessions. Generation history lives in your workspace's `outputs/image_logs/` folder, per workspace like everything else.
