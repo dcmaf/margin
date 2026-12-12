@@ -26,6 +26,7 @@ def prompt_path(filename: str) -> Path:
     name = filename or ""
     if (
         len(name) > _MAX_NAME
+        or any(ord(c) < 32 for c in name)  # NUL bytes and control characters
         or name != Path(name.replace("\\", "/")).name  # no separators of either kind
         or name.startswith(".")
         or ":" in name  # drive-relative paths and NTFS alternate data streams
@@ -43,7 +44,14 @@ def list_prompts() -> List[Dict[str, str]]:
     base = prompts_dir()
     if not base.is_dir():
         return []
-    return sorted(({"name": f.name, "path": f.name} for f in base.glob("*.md")), key=lambda x: x["name"])
+    return sorted(
+        (
+            {"name": f.name, "path": f.name}
+            for f in base.glob("*.md")
+            if f.is_file() and not f.name.startswith(".")
+        ),
+        key=lambda x: x["name"],
+    )
 
 
 def read_prompt(filename: str) -> str:

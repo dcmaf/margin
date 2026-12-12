@@ -1,4 +1,8 @@
+import logging
+
 from api.services import prompt_files
+
+logger = logging.getLogger(__name__)
 
 
 def extract_anchor_context(
@@ -61,5 +65,5 @@ def _load_simple_prompt(filename: str) -> str:
     try:
         return prompt_files.read_prompt(filename).strip()
     except (OSError, ValueError) as e:
-        print(f"Error loading prompt {filename}: {e}")
+        logger.warning("Error loading prompt %r: %s", filename, e)
         return ""
