@@ -15,6 +15,7 @@ Instead of treating AI as a chat window, Margin integrates it directly into the 
 - **Customizable AI Workflows** -- Configure prompts, agents, and writing pipelines to match your process instead of adapting to rigid presets.
 - **Interactive Diff Review** -- Review AI-generated edits with clear inline diffs before accepting or rejecting changes.
 - **Imagine Images** -- Describe maps, mood boards, character sketches, or scene references in words and generate them with OpenAI, Stability, FAL, Google Gemini, or local ComfyUI workflows. Margin can draft the prompt from the scene you're writing, and keeps replaced images as variants.
+- **Export** -- Combine chapters into an EPUB, a web page, a printed or PDF copy, or one Markdown file, built entirely on your machine.
 - **Workspace Profiles** -- Link or scaffold multiple project folders, switch from the sidebar, with optional Git init.
 
 ### Sections
@@ -22,6 +23,7 @@ Instead of treating AI as a chat window, Margin integrates it directly into the 
 - [Getting Started](./getting-started.md) -- System requirements, installation, and first launch.
 - [Configuration](./configuration/workspaces.md) -- All settings explained: workspaces, appearance, context, endpoints, harness, images.
 - [Writing Guide](./writing-guide.md) -- How AI assist works, character profiles, style guides, manifests, custom prompts, and images.
+- [Exporting](./export.md) -- Turn chapters into an EPUB, HTML, PDF or Markdown file.
 - [Debugging](./debugging.md) -- Inspecting AI logs and prompts, local telemetry, and fixing common image issues.
 
 ### Quick Links
