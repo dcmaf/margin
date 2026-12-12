@@ -12,8 +12,11 @@ if (-not (Test-Path ".venv")) {
 }
 
 & ".venv\Scripts\Activate.ps1"
-pip install -q --upgrade pip
-pip install -q -r requirements.txt
+# Run pip/uvicorn as modules: Windows Application Control can block the venv's
+# pip.exe/uvicorn.exe launcher stubs while still allowing python.exe.
+$Python = Join-Path $RootDir ".venv\Scripts\python.exe"
+& $Python -m pip install -q --upgrade pip
+& $Python -m pip install -q -r requirements.txt
 
 # ── Node environment ────────────────────────────────────────────────────────
 if (-not (Test-Path "ui\node_modules")) {
@@ -30,8 +33,8 @@ Write-Host "  API  -> http://localhost:8000"
 Write-Host "  UI   -> http://localhost:5173"
 Write-Host ""
 
-$api = Start-Process -NoNewWindow -PassThru -FilePath "uvicorn" `
-    -ArgumentList "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"
+$api = Start-Process -NoNewWindow -PassThru -FilePath $Python `
+    -ArgumentList "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"
 
 $ui = Start-Process -NoNewWindow -PassThru -FilePath "npm.cmd" `
     -ArgumentList "run", "dev" -WorkingDirectory "ui"
