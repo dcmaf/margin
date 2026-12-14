@@ -246,6 +246,21 @@ describe('ReviewPopover Refine button and input bar', () => {
     })
     expect(fetchSpy.mock.calls[0][0]).toContain('/api/assist/review/regenerate')
     expect(useReviewIssueStore.getState().issues[0].suggested_replacement).toBe('disheveled and exhausted')
+    // It is the first suggestion: there is no earlier one to go back to
+    expect(document.body.querySelector('[data-testid="suggestion-history-nav"]')).toBeNull()
+
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ suggested_replacement: 'worn out' }),
+    } as Response)
+    await act(async () => {
+      ;(document.body.querySelector('[data-testid="review-regenerate-button"]') as HTMLButtonElement).click()
+    })
+    expect(document.body.querySelector('[data-testid="suggestion-history-position"]')?.textContent).toBe('2 / 2')
+    await act(async () => {
+      ;(document.body.querySelector('[data-testid="suggestion-history-prev"]') as HTMLButtonElement).click()
+    })
+    expect(useReviewIssueStore.getState().issues[0].suggested_replacement).toBe('disheveled and exhausted')
   })
 
   it('closes refine input bar when cancel button is clicked', async () => {

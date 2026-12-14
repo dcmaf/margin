@@ -132,6 +132,7 @@ export function ReviewPanel({ latestReviewLog, onOpenTelemetry, onOpenRunTelemet
   const openThread = useThreadStore(s => s.openThread)
   const changesets = useThreadStore(s => s.changesets)
   const openChangesetId = useThreadStore(s => s.openChangesetId)
+  const openChangesetHunk = useThreadStore(s => s.openChangesetHunk)
   const setOpenChangesetId = useThreadStore(s => s.setOpenChangesetId)
   const pendingChangesetCount = countPendingChangesets(changesets)
   const firstPendingChangeset = Object.values(changesets).find(c => c.status === 'pending' || c.status === 'partial')
@@ -684,6 +685,7 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
           {openChangesetId && (
             <ChangesetDiffModal
               changesetId={openChangesetId}
+              initialHunk={openChangesetHunk}
               runId={activeRunId}
               onClose={() => setOpenChangesetId(null)}
             />

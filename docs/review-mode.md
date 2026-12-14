@@ -201,7 +201,7 @@ The popover's telemetry button shows the exact calls behind the issue: its lates
 | Status | Meaning |
 |---|---|
 | Pending | Not dealt with yet |
-| Applied | A suggestion was accepted, or the issue's own thread rewrote its passage. The queue offers to mark it resolved |
+| Applied | A suggestion was accepted, or a change proposed in the issue's own thread was. The queue offers to mark it resolved |
 | Resolved | Done, with an optional note saying how |
 | Dismissed | Set aside |
 | **Affected** | Another thread changed the text this issue points at. A **Changed by thread** link opens that thread |
@@ -260,7 +260,7 @@ Under a reply that proposes wording, an **Apply this** button sends "Apply the v
 
 Other actions on a thread:
 
-- **Resolved:** mark the issue resolved, with an optional note (*"Moorings fixed to twelve in chapter 2"*).
+- **Mark resolved:** mark the issue resolved straight away. **Resolve with note…** asks how it was resolved first (*"Moorings fixed to twelve in chapter 2"*).
 - **Dismiss:** set the issue aside.
 - **Jump to anchor:** show the issue's passage in the editor.
 - **Split from here:** turn a message into a new child issue with its own thread. Use it when a side point deserves its own work, for example *"Tom's dialogue tic, 'honestly', shows up in every chapter."*
@@ -295,6 +295,16 @@ Every Propose or Apply turn records the files it changed, with before and after 
 
 The queue header counts the ones you haven't reviewed (*"2 changes awaiting review"*). The commit dialog warns before you commit a file that still has a pending changeset.
 
+### Seeing a proposed change in the document
+
+While a change is undecided, Review mode marks it in the document itself, in every file the changeset touched:
+
+- New words are highlighted in green, and the words they replace are struck through beside them.
+- When most of a paragraph was rewritten, the old paragraph is shown struck through above the new one instead.
+- **Review** at the end of the change opens the changeset viewer at that change.
+
+Click a file name on the changeset card to open that file and scroll to its first change. The marks go away once you accept or reject the change, or rewrite its passage yourself. They are only drawn on screen and are never saved in your files. While the Git diff view is on, its own marks are shown instead.
+
 ### Reviewing a changeset
 
 **Review changes** (or **Diff**, once the changeset is settled) opens the changeset viewer: a side-by-side, paragraph-aligned diff with a tab per file. Its title names the issue and the turn, for example *Changes for #3 Lena's eyes · turn 2*.
@@ -327,7 +337,7 @@ When everything left has been rejected, the button is greyed out.
 
 After you accept a changeset, Margin re-checks every open issue in the files it touched:
 
-- The issue's own thread rewrote its passage → **Applied**, with an offer to mark it resolved.
+- The change came from the issue's own thread → **Applied**, with an offer to mark it resolved. This waits until every change in the changeset is decided, and an earlier proposal you left alone doesn't hold it back. Reverting the change puts the issue back in discussion.
 - Another thread rewrote it → **Affected**, linked to that thread.
 - Its text is still there → no change.
 
@@ -362,6 +372,7 @@ The harness reads the chapter and whatever reference files it needs, records fin
 Every harness review and thread gets Margin's MCP bridge, so the harness can use these tools:
 
 - **`margin_search`:** keyword search over every scene in the workspace. For continuity it can be limited to chapters before the one under review. The harness uses it to find the earlier passage that establishes a fact (where Ada left the lamp, how many moorings the harbour has) without reading whole chapters.
+  - **Continuity audits must use it.** Chapter summaries leave out most details, so an agent that relies on them can miss a contradiction. Margin counts the searches. If a *Continuity audit* ran fewer than four different ones, Margin asks the same session once to check more details before it shows the results. If searches are still missing, the run notes say so. The first chapter has nothing earlier to search, so it is exempt.
 - **`margin_get_manifests`:** every folder manifest in one call.
 - **Recording tools:** in reviews, findings are recorded as they are found, so a stopped run keeps them and the issue cap is enforced. In threads, issues can be added, updated or resolved.
 
@@ -449,6 +460,7 @@ context:
   reference: relevant       # other folders (lore/, world/…), chosen by relevance
   neighbors: { before: 1 }  # summary of the previous chapter
   earlier_scenes: 3         # endpoint runs: up to 3 earlier scenes from Margin's scene search (0-8, default 0)
+  scene_searches: 2         # harness runs: at least 2 different scene searches, or Margin asks for more (0-10, default 0)
 sections:
   - { key: tags, label: Dialogue tags, to: issues, kind: span, weight: 2 }
   - { key: voice, label: Voice, to: issues, kind: passage, weight: 3 }

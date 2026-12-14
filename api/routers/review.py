@@ -128,8 +128,8 @@ from api.services.review_service import (
     build_issue,
     _TRIAGE_LINE,
 )
-from api.services.review_templates import reading_order, render_template
-from api.services import audits, review_search
+from api.services.review_templates import file_blocked, reading_order, render_template
+from api.services import audits, review_search, review_search_check
 from api.services.review_watchdog import CONTINUE_WALL_CLOCK_S, HarnessWatchdog, watchdog_limits
 
 router = APIRouter(prefix="/api/assist", tags=["review"])
@@ -251,7 +251,8 @@ NATIVE_BRIDGE_ACQUISITION = (
     "     * `margin_get_manifests(folder=\"\")`: every `<subdir>/<SUBDIR_UPPER>.md` manifest, plus any unindexed folders, in one call.\n"
     "     * `margin_search(query=\"...\", up_to_chapter=\"chapters/...\", folder=\"\", limit=8)`: keyword search across every scene in the workspace. "
     "Returns ranked snippets with each scene's `path` and `lines`. Manifests summarize chapters in one line each; use this tool to find the specific "
-    "detail a summary omits (an object, an injury, a promise, a place, a minor character) instead of reading whole chapters.\n"
+    "detail a summary omits (an object, an injury, a promise, a place, a minor character) instead of reading whole chapters. "
+    "A summary that doesn't mention a detail is not evidence that the detail is consistent.\n"
     "       - Query with the distinctive words the detail would be written with (names, objects, places), not with descriptions of meaning: "
     "matching is by keyword with stemming, so \"argue\" finds \"argued\" but \"fight\" does not find \"quarrel\". Try a second phrasing when the first finds nothing.\n"
     "       - For continuity checks, pass the target chapter as `up_to_chapter` so later chapters (events the story has not reached yet) are excluded. "
@@ -1383,6 +1384,10 @@ class _HarnessRun:
         self.queue: List[Dict[str, Any]] = []
         self.held: List[Dict[str, Any]] = []
         self.letter_md = ""
+        self.turns = 0
+        self.required_searches = 0
+        self.turn_output_start = 0                             # where the current turn's text starts in `output`
+        self.earlier_stdout_issues: List[Dict[str, Any]] = []  # from the answer text of earlier turns
 
     @property
     def marker(self) -> Path:
@@ -1430,6 +1435,7 @@ def _harness_prompt(st: _HarnessRun) -> str:
         system_prompt = _suppress_nsfw_endpoint_directions(system_prompt, native_bridge=native)
     workspace = str(st.workspace.resolve())
     ws_index = _workspace_index_line()
+    searches = review_search_check.requirement(ctx.target, st.required_searches) if st.required_searches else ""
     letter = (f"LETTER: record it once, at most {SUMMARY_WORD_LIMIT:,} words; Margin fills word counts, "
               "repetition tallies and the top revisions.\n") if ctx.is_letter else ""
     header = (
@@ -1439,6 +1445,7 @@ def _harness_prompt(st: _HarnessRun) -> str:
         + (f"{ws_index}\n\n" if ws_index else "\n")
         + harness_directive(_directive_context(ctx, st.settings, st.workspace))
         + letter
+        + searches
         + f"\nUSER REVIEW REQUEST:\n{ctx.request_text}\n\n"
         f"MAXIMUM ISSUES TO RETURN: {ctx.found_cap}\n"
         "-----------------------------------------\n\n"
@@ -1459,6 +1466,17 @@ def _setup_bridge(st: _HarnessRun) -> None:
         print(f"[Review] Could not attach the MCP bridge: {type(e).__name__}")
         st.mcp_cfg_path = None
     st.watchdog.bridge = st.mcp_cfg_path is not None
+    st.required_searches = _required_searches(st)
+
+
+def _required_searches(st: _HarnessRun) -> int:
+    """Scene searches this review must run: none without the bridge or without an earlier chapter."""
+    minimum = st.ctx.tpl.scene_searches
+    if minimum <= 0 or st.mcp_cfg_path is None:
+        return 0
+    blocked = _ignored_refs()
+    earlier = review_search_check.has_earlier_chapters(st.workspace, st.ctx.target, lambda rel: file_blocked(rel, blocked))
+    return minimum if earlier else 0
 
 
 def _write_markers(st: _HarnessRun, keep_issues: bool) -> None:
@@ -1473,6 +1491,8 @@ def _write_markers(st: _HarnessRun, keep_issues: bool) -> None:
     try:
         init_review_session(st.workspace, run_id, cap=st.ctx.found_cap, show=st.ctx.show,
                             summary_words=SUMMARY_WORD_LIMIT, keep_issues=keep_issues)
+        if not keep_issues:
+            review_search_check.clear_searches(st.workspace, run_id)
     except OSError as e:
         print(f"[Review] Could not prepare the review session file: {e}")
 
@@ -1600,8 +1620,9 @@ async def _stream_harness(st: _HarnessRun, argv):
 def _raise_on_exit_code(st: _HarnessRun) -> None:
     if st.returncode == 0 or st.stop_event.is_set():
         return
-    if st.output.strip():
-        tail = "\n".join(st.output.strip().splitlines()[-5:]).strip()
+    printed_text = st.output[st.turn_output_start:].strip()
+    if printed_text:
+        tail = "\n".join(printed_text.splitlines()[-5:]).strip()
     else:
         # A CLI that fails at startup says why on its first lines
         printed = _strip_ansi(st.raw).strip().splitlines()
@@ -1618,7 +1639,7 @@ def _recorded_findings(st: _HarnessRun) -> List[Dict[str, Any]]:
     except OSError as e:
         print(f"[Review] Failed reading local session issues file: {e}")
         recorded = []
-    stdout_issues = parse_review_issues(st.output, ctx.found_cap)
+    stdout_issues = st.earlier_stdout_issues + parse_review_issues(st.output[st.turn_output_start:], ctx.found_cap)
     return harness_issues(recorded + stdout_issues, ctx.target, resolve_file_with_path, ctx.tpl,
                           ctx.focus_sections, limit=ctx.found_cap)
 
@@ -1875,7 +1896,7 @@ def _record_harness_stage(st: _HarnessRun) -> None:
     if st.watchdog_reason:
         trips.append({"reason": st.watchdog_reason, "retried": False, "salvaged": st.watchdog.recorded > 0})
     st.recorder.stages["harness"] = {
-        "stage": "harness", "calls": 1, "prompt_tokens": st.usage["prompt_tokens"],
+        "stage": "harness", "calls": max(1, st.turns), "prompt_tokens": st.usage["prompt_tokens"],
         "completion_tokens": st.usage["completion_tokens"], "duration_s": round(time.time() - st.started, 3),
         "guard_trips": trips,
     }
@@ -1891,6 +1912,7 @@ def _watchdog_note(st: _HarnessRun) -> None:
 async def _run_harness_turn(st: _HarnessRun, prompt: str, resume_id: Optional[str], keep_issues: bool):
     """Markers, argv and the watched event stream of one harness turn."""
     st.prompt = prompt
+    st.turns += 1
     _write_markers(st, keep_issues)
     argv = _resolve_harness_argv(harness_id=st.harness_id, prompt=prompt, cwd=str(st.workspace.resolve()),
                                  mode="review", resume_id=resume_id,
@@ -1900,6 +1922,38 @@ async def _run_harness_turn(st: _HarnessRun, prompt: str, resume_id: Optional[st
         yield event
     _raise_on_exit_code(st)
     _watchdog_note(st)
+
+
+async def _scene_search_check(st: _HarnessRun):
+    """Continuity reviews: ask the session once more when it skipped the scene searches it needs.
+    What the first turn found is kept whatever happens here."""
+    needed = st.required_searches
+    done = review_search_check.searches_run(st.workspace, st.ctx.run_id)
+    if len(done) >= needed:
+        return
+    room = session_issue_count(st.workspace, st.ctx.run_id) < st.ctx.found_cap
+    if st.session_id and room and not st.stop_event.is_set():
+        yield _sse({"status": "progress", "message": "Checking details against earlier chapters..."})
+        async for event in _search_follow_up(st, review_search_check.follow_up_prompt(st.ctx.target, done, needed)):
+            yield event
+        done = review_search_check.searches_run(st.workspace, st.ctx.run_id)
+    if len(done) < needed:
+        st.notes.append(review_search_check.shortfall_note(len(done), needed))
+
+
+async def _search_follow_up(st: _HarnessRun, prompt: str):
+    first_prompt = st.prompt
+    st.earlier_stdout_issues = parse_review_issues(st.output, st.ctx.found_cap)
+    st.turn_output_start = len(st.output)
+    st.raw = ""
+    st.watchdog = HarnessWatchdog(watchdog_limits(st.settings, st.harness_id))
+    try:
+        async for event in _run_harness_turn(st, prompt, st.session_id, keep_issues=True):
+            yield event
+    except (RuntimeError, OSError, ValueError) as e:
+        st.notes.append(f"The extra check against earlier chapters failed ({safe_error(e)}); the review's findings were kept.")
+    finally:
+        st.prompt = f"{first_prompt}\n\n--- FOLLOW-UP TURN: SCENE SEARCH ---\n{prompt}"
 
 
 def _has_recorded_findings(st: _HarnessRun) -> bool:
@@ -1963,6 +2017,8 @@ async def _harness_review(ctx: RunContext, harness_id: str, settings: Dict[str, 
         _setup_bridge(st)
         mechanical = _mechanical(ctx, recorder)
         async for event in _run_harness_turn(st, _harness_prompt(st), None, keep_issues=False):
+            yield event
+        async for event in _scene_search_check(st):
             yield event
         async for event in _harness_results(st, mechanical):
             yield event

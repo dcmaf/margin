@@ -1916,6 +1916,32 @@ body {
   color: var(--dr-del);
   font-weight: 600;
 }
+/* Proposed review changes: removed words struck through in place, and the button to the diff. */
+.proposed-del {
+  margin-right: 0.25em;
+  color: var(--dr-del-ink);
+  background: color-mix(in srgb, var(--dr-del) 12%, transparent);
+  border-radius: 3px;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--dr-del-ink) 55%, transparent);
+  white-space: pre-wrap;
+  user-select: none;
+}
+.proposed-review {
+  margin-left: 8px;
+  padding: 1px 6px;
+  vertical-align: middle;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font: 500 11px/1.4 var(--font-ui);
+  text-indent: 0;
+  cursor: pointer;
+  user-select: none;
+}
+.proposed-review:hover { background: var(--bg-hover); color: var(--text-heading); }
+.proposed-review:focus-visible { outline: 2px solid var(--assist-focus-ring); outline-offset: 1px; }
 .dv-btn:focus-visible { outline: 2px solid var(--assist-focus-ring); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .dv-btn, .dv-actions { transition: none; }

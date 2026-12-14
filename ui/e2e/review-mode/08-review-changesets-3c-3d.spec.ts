@@ -257,6 +257,60 @@ test.describe('Review Mode - Phase 3c changesets and 3d upkeep (real backend)', 
     )
   })
 
+  test('tc-review-3c-12: proposed changes are marked in each document until they are decided', async ({
+    page,
+    testWorkspace,
+  }) => {
+    const ws = testWorkspace.path
+    seedChapters(ws)
+    seedRun(ws, 'rev_e2e_marks', CH1, [ISSUE_A])
+    harness = installFakeHarness()
+    await useFakeHarness(harness.executable)
+    const ch1After = CH1_TEXT
+      .replace('lights flickered', 'lights guttered')
+      .replace('\n\nTomas waited by the nets, saying nothing.', '')
+    const loreAfter = LORE_TEXT.replace('twelve moorings', 'fourteen moorings').replace('The market opens at dawn.', 'Nobody trades here before first light.')
+    scriptFakeHarness(ws, [{ reply: 'Three changes.', writes: { [CH1]: ch1After, [LORE]: loreAfter } }])
+
+    await openSeededRun(page, 'chapter-1.md', 'rev_e2e_marks')
+    await openThreadFromCard(page, 'iss-a')
+    await sendThreadMessage(page, 'propose', 'Tighten it.')
+    await expect(changesetCard(page)).toHaveCount(1, { timeout: 20000 })
+
+    // Chapter 1: a replaced word in place, and a deleted paragraph shown where it was
+    const doc = page.locator('.ProseMirror').first()
+    await expect(doc.locator('.proposed-del')).toHaveText(['flickered'])
+    await expect(doc.locator('.proposed-add')).toHaveText(['guttered'])
+    await expect(doc.locator('.review-ghost')).toHaveText(['Tomas waited by the nets, saying nothing.'])
+    await expect(doc.locator('.proposed-review')).toHaveCount(2)
+    if (process.env.MARKS_SHOT) await page.screenshot({ path: `${process.env.MARKS_SHOT}-1.png` })
+
+    // The marks are only drawn: neither the document nor the file holds the removed words
+    expect(await editorText(page)).not.toContain('flickered')
+    expect(readWorkspaceFile(ws, CH1)).toBe(ch1After)
+
+    // Review opens the diff at that change; rejecting it there clears its marks in the document
+    await doc.getByTestId('proposed-review-h2').click()
+    const modal = page.getByTestId('changeset-diff-modal')
+    await expect(modal.getByTestId('changeset-hunk-h2')).toBeInViewport()
+    await modal.getByTestId('hunk-reject-h2').click()
+    await expect(doc.locator('.review-ghost')).toHaveCount(0)
+    await expect(doc.locator('.proposed-review')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+
+    // The other file, from the card: a word in place, and a rewritten paragraph with the old one above
+    await page.getByTestId(`changeset-show-${LORE}`).click()
+    await expect(doc.locator('.proposed-del')).toHaveText(['twelve'])
+    await expect(doc.locator('.review-ghost')).toHaveText(['The market opens at dawn.'])
+    await expect(doc.locator('.proposed-add')).toHaveText(['fourteen', 'Nobody trades here before first light.'])
+    if (process.env.MARKS_SHOT) await page.screenshot({ path: `${process.env.MARKS_SHOT}-2.png` })
+
+    // Accepting the rest leaves clean text
+    await changesetCard(page).first().locator('[data-testid^="changeset-card-accept-"]').click()
+    await expect(doc.locator('.proposed-add, .proposed-del, .review-ghost, .proposed-review')).toHaveCount(0)
+    expect(readWorkspaceFile(ws, LORE)).toBe(loreAfter)
+  })
+
   test('tc-review-3c-11: a change a later turn rewrote is superseded: no Accept or Reject, and the later text stays', async ({
     page,
     testWorkspace,

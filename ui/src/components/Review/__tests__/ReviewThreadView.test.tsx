@@ -131,10 +131,19 @@ describe('ReviewThreadView', () => {
     expect(container.querySelector('[data-testid="thread-live-turn"]')?.textContent).toContain('Becau')
   })
 
-  it('resolves with an optional note', async () => {
+  it('resolves in one click', async () => {
     await render()
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="thread-resolve"]')?.click()
+    })
+    expect(useReviewIssueStore.getState().issues[0].status).toBe('resolved')
+    expect(container.querySelector('[data-testid="thread-issue-status"]')?.textContent).toBe('resolved')
+  })
+
+  it('resolves with a note', async () => {
+    await render()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="thread-resolve-with-note"]')?.click()
     })
     const note = container.querySelector<HTMLInputElement>('[data-testid="thread-resolve-note"]')!
     await act(async () => setInput(note, 'Moved to Thursday'))

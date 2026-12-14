@@ -29,6 +29,7 @@ WORKSPACE_REVIEWS_REL = "prompts/reviews"
 DEFAULT_KNOWN_TICS_FILE = "prompts/reviews/known-tics.md"
 SETTINGS_FILE = "settings.yaml"
 MAX_EARLIER_SCENES = 8
+MAX_SCENE_SEARCHES = 10
 NON_TEMPLATE_FILES = {"known-tics.md"}
 
 DEFAULT_SHOW = 12
@@ -399,6 +400,15 @@ class ReviewTemplate:
         adds to an endpoint review's context (0, the default, adds none)."""
         try:
             return max(0, min(int(str(self.context.get("earlier_scenes") or 0).strip()), MAX_EARLIER_SCENES))
+        except ValueError:
+            return 0
+
+    @property
+    def scene_searches(self) -> int:
+        """`context.scene_searches`: how many different scene searches a harness review must run
+        before it counts as finished (0, the default, requires none)."""
+        try:
+            return max(0, min(int(str(self.context.get("scene_searches") or 0).strip()), MAX_SCENE_SEARCHES))
         except ValueError:
             return 0
 

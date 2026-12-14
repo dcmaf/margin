@@ -33,7 +33,7 @@ DATA ACQUISITION VIA MCP SERVER:
      * `margin_get_manifests(folder="")`:
        Discovers and returns all `<subdir>/<SUBDIR_UPPER>.md` manifest files and lists any unindexed subdirectories in a single call.
      * `margin_search(query="...", up_to_chapter="chapters/...", folder="", limit=8)`:
-       Keyword search across every scene in the workspace. Returns ranked, sanitized snippets with each scene's `path` and `lines`. Manifests summarize chapters in one line each; use this tool to find the specific detail a summary omits (an object, a scar, a promise, a place, a minor character) before reading or extracting whole chapters.
+       Keyword search across every scene in the workspace. Returns ranked, sanitized snippets with each scene's `path` and `lines`. Manifests summarize chapters in one line each; use this tool to find the specific detail a summary omits (an object, a scar, a promise, a place, a minor character) before reading or extracting whole chapters. A summary that doesn't mention a detail is not evidence that the detail is consistent.
        - Query with the distinctive words the detail would be written with (names, objects, places), not with descriptions of meaning: matching is by keyword with stemming, so "argue" finds "argued" but "fight" does not find "quarrel". Try a second phrasing when the first finds nothing.
        - For continuity checks, pass the target chapter as `up_to_chapter` so later chapters (events the story has not reached yet) are excluded. Omit it when checking whether a setup is paid off later.
        - Then inspect the scenes it points to with `margin_get_sanitized_document`, `margin_extract_*`, or `margin_ask_about_document`, and cite those chapters in your findings. A snippet alone is not enough evidence for an issue.
@@ -54,7 +54,7 @@ DATA ACQUISITION VIA MCP SERVER:
    - **STRICT ROLE BOUNDARY & ANTI-DEBUGGING GUARDRAIL (CRITICAL MANDATORY RULE)**:
      * NEVER read or search application source code (`*.py`, `margin_mcp_server.py`, `*.ts`), internal cache files (`outputs/cache/`), or telemetry logs (`outputs/ai_logs/`).
      * NEVER execute shell commands, process inspections, or terminal scripts (`run_command`, `python`, `Get-Process`, `dir`).
-     * Never read raw story chapter files in `chapters/` using native `read_file` / `view_file` when the MCP bridge is active; always use the MCP tools above.
+     * Never read raw story chapter files in `chapters/` using native `read_file` / `view_file`, or search them with `grep` / `grep_search`, when the MCP bridge is active; always use the MCP tools above.
 
 DATA COMPARISON & TRIANGULATION:
 3. Comparing Structured Data Across Dimensions:

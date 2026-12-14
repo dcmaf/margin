@@ -5,7 +5,7 @@ import { hasSeveralLocations } from '../lib/reviewIssueDecorations'
 import { normalizeWorkspaceKey } from '../lib/sessionRestoration'
 import {
   anchorRange,
-  currentVersion,
+  priorVersions,
   issueAnchors,
   issuesFromApi,
   migrateStoredIssues,
@@ -1039,7 +1039,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     set(state => ({
       issues: state.issues.map(iss => {
         if (iss.id !== id) return iss
-        let history = [...(iss.history ?? [currentVersion(iss)]), version]
+        let history = [...priorVersions(iss), version]
         if (history.length > MAX_SUGGESTION_HISTORY) {
           history = [history[0], ...history.slice(history.length - MAX_SUGGESTION_HISTORY + 1)]
         }
