@@ -74,11 +74,30 @@ Keep outlines for upcoming chapters, the story arc and open questions in **plans
 2. For a chapter plan, name the chapter's file if you know it, such as `chapter-12.md`. It doesn't need to exist yet.
 3. Margin creates the plan from a short template, lists it in `plans/PLANS.md` and opens it.
 
-Then talk it through with an agent harness and ask it to update the plan when you decide something. It is told to rewrite the section that changed, so the plan states only what is current, and to note the reason under *Decisions*.
+You can edit a plan yourself, or talk it through in a planning conversation (below).
 
 - **Status** is a line you edit: Exploring, Agreed, Drafted, Done or Dropped.
 - **Chapters** links a plan to its chapters. When one of them is open, harnesses are pointed to that plan, unless its status is Dropped.
 - **Length:** aim for about 600 words, or 1,500 for the story arc. Harnesses are told when a plan is longer.
+
+### Planning conversations
+
+In Chat mode, open the **Plans** tab. It lists your plans with their status, and your conversations about them. Click a plan to continue its latest conversation, or to start one. Planning conversations need an agent harness; endpoints are not supported yet.
+
+- **Keep the plan updated** (on by default): what you settle is written into the plan straight away. The AI is told to rewrite the section that changed, so the plan states only what is current, and to note the reason under *Decisions*.
+- Turn it off to talk without changing anything. Click **Update plan** when you want the result written down.
+- Every update appears as a change card, and is marked in the document when the plan is open. Choose **Review changes**, **Accept all** or **Reject all**. Rejecting puts your earlier text back.
+- **+** beside the plan's name adds another plan to the conversation, such as the story arc.
+- Select text in the document, then **Add selected text** to send it with your message.
+- **Turn into a plan**, under an ordinary chat, makes a plan and carries the chat over.
+
+Deleting a conversation never deletes a plan. Conversations are stored in `outputs/plans/`, which Margin's own Git setup ignores, so put anything worth keeping in the plan.
+
+::: warning Check the warnings on change cards
+Harnesses can technically write anywhere in your workspace. Margin warns you when an update changed files outside `plans/`, and you can reject it.
+
+If the content filter is on, the AI reads filtered text with placeholders in it. Margin warns you when an update has replaced your wording with a placeholder; reject that update to get your wording back. It can't recognise a placeholder that the AI has reworded, so look over changes near filtered passages.
+:::
 
 ### What the AI does with plans
 
@@ -86,6 +105,7 @@ Plans are intentions, not story, so the AI never gets them as established fact:
 
 | Where | Are plans used? |
 |---|---|
+| Planning conversations | The conversation's own plans and the story arc, labelled as intentions |
 | Chat and Edit with a harness | Listed separately as *not yet written*. The harness opens the ones it needs. |
 | Chat and Edit with an endpoint | Only plans you tag with `@`, the plan you have open in Chat, or pinned plans in Edit |
 | Reviews | Left out. Harnesses are told not to use them unless you ask. |
@@ -95,7 +115,7 @@ Plans are intentions, not story, so the AI never gets them as established fact:
 To keep plans out of harness prompts as well, block the `plans/` folder under [Reference Files](./configuration/context.md#reference-files).
 
 ::: tip Updating plans from OpenCode
-OpenCode's agent is read-only in Chat mode. Switch to Edit mode when you want it to update a plan.
+OpenCode's agent is read-only in ordinary chat. Use a planning conversation, or Edit mode, when you want it to update a plan.
 :::
 
 ## Context Window

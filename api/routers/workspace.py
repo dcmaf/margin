@@ -1078,6 +1078,8 @@ def rename_input_file(path: str, req: RenameFileRequest):
         if new_path and new_path != decoded_path:
             from api.services.review_changesets import record_rename_in_changesets
             record_rename_in_changesets(decoded_path, new_path)
+            from api.services.plan_threads import record_rename
+            record_rename(decoded_path, new_path)
         return res
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))

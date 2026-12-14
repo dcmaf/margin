@@ -158,3 +158,18 @@ def test_discuss_turn_does_not_report_the_authors_save(env):
     assert of(events, "thread_done")[0]["turn"]["status"] == "ok"
     assert not of(events, "changeset") and not of(events, "write_warning")
     assert "kept typing" in target.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode,agent", [("discuss", "plan"), ("propose", "build"), ("apply", "build")])
+def test_opencode_writing_turns_use_its_editing_agent(env, mode, agent):
+    """OpenCode's `plan` agent is read-only, so a Propose turn run with it could never edit a file."""
+    env.make_run()
+    argvs = []
+
+    async def fake(argv, cwd, stop_event, queue, extra_env=None):
+        argvs.append(list(argv))
+        await queue.put(("done", 0))
+
+    res, _ = post_thread(env, fake, harness="opencode", mode=mode)
+    assert res.status_code == 200
+    assert argvs[0][argvs[0].index("--agent") + 1] == agent

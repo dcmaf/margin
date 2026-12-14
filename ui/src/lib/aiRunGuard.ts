@@ -29,7 +29,7 @@ export function isOnRunFile(handle: AiRunHandle): boolean {
   return useEditorStore.getState().currentFilePath === handle.path
 }
 
-// A review-thread Propose/Apply turn writes workspace files on the backend and captures
+// A thread's writing turn (Propose, Apply or Update plan) writes workspace files on the backend and captures
 // everything that changed on disk as its changeset. An autosave landing in that window
 // would be captured as the thread's edit (and undone by Reject), or overwrite the turn's
 // write. While such a turn runs, background saves wait; the editor keeps the typing and
@@ -47,7 +47,7 @@ export function beginWritingTurn(): () => void {
   }
 }
 
-/** True while a review-thread writing turn (Propose/Apply) is in flight. */
+/** True while a thread's writing turn (Propose, Apply or Update plan) is in flight. */
 export function isWritingTurnActive(): boolean {
   return writingTurns > 0
 }
@@ -81,7 +81,7 @@ export function refuseWhileAiBusy(): boolean {
     return true
   }
   if (isWritingTurnActive() && isActiveFileDirty()) {
-    toast.info('A review thread is editing files. Your unsaved edits are kept and saved when it finishes; switch files then.')
+    toast.info('A conversation is changing files. Your unsaved edits are kept and saved when it finishes; switch files then.')
     return true
   }
   return false

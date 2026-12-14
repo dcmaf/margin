@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from api.main import app
 from api.routers import review_threads as router_mod
+from api.services import agent_turn
 from api.services import review_runs as rr
 from api.services import review_threads as threads
 from api.services.endpoint_queue import EndpointQueue
@@ -96,21 +97,22 @@ class Env:
 def env(tmp_path):
     e = Env(tmp_path, endpoint_settings())
     patches = [patch(f"{mod}.storage", e.st) for mod in (
-        "api.routers.review_threads", "api.services.review_threads", "api.services.review_runs",
+        "api.routers.review_threads", "api.services.agent_turn", "api.services.review_threads",
+        "api.services.review_runs",
         "api.services.review_changesets",
         "api.routers.assist", "api.services.review_capabilities", "api.services.review_service",
     )]
     patches += [
         patch("api.routers.assist._log_simple_assist", side_effect=e.fake_log),
-        patch("api.routers.review_threads.write_shared_session_marker"),
-        patch("api.routers.review_threads.clear_shared_session_marker"),
+        patch("api.services.agent_turn.write_shared_session_marker"),
+        patch("api.services.agent_turn.clear_shared_session_marker"),
     ]
     for p in patches:
         p.start()
     yield e
     for p in patches:
         p.stop()
-    router_mod._active.clear()
+    agent_turn.active_turns.clear()
 
 
 def sse(body: str):
@@ -209,7 +211,7 @@ def post_thread(env, fake, *, bridge=False, argv_log=None, **payload):
     body = {"run_id": "rev_t", "issue_id": "iss_a", "message": "That doesn't fit; it is only Wednesday.",
             "harness": "claude-code", **payload}
     with patch("api.services.harness_env.which_harness", return_value="/bin/claude"), \
-         patch("api.routers.review_threads.is_endpoint_configured", return_value=bridge), \
+         patch("api.services.agent_turn.is_endpoint_configured", return_value=bridge), \
          patch("api.routers.assist.run_harness", side_effect=fake), \
          patch("api.routers.review_threads.assist._resolve_harness_argv", side_effect=spy):
         res = env.client.post("/api/assist/review/thread", json=body)
@@ -293,9 +295,9 @@ def test_thread_watchdog_stops_a_looping_turn_and_keeps_the_reply(env):
 
 
 def test_thread_wall_clock_defaults_to_five_minutes_and_can_be_set(env):
-    assert router_mod._thread_limits({}, "claude-code").wall_clock_s == 300
+    assert agent_turn.thread_limits({}, "claude-code").wall_clock_s == 300
     custom = {"review_watchdogs": {"wall_clock_s": 900, "claude-code": {"thread_wall_clock_s": 120}}}
-    assert router_mod._thread_limits(custom, "claude-code").wall_clock_s == 120
+    assert agent_turn.thread_limits(custom, "claude-code").wall_clock_s == 120
 
 
 def test_a_failed_turn_keeps_the_message_and_reports_the_exit(env):
@@ -310,7 +312,7 @@ def test_a_failed_turn_keeps_the_message_and_reports_the_exit(env):
     assert "exited with code 2" in err["detail"]
     turns = threads.load_turns("rev_t", "iss_a")
     assert turns[-1]["status"] == "failed" and turns[-1]["message"].startswith("That doesn't fit")
-    assert "rev_t" not in "".join(router_mod._active)          # released
+    assert "rev_t" not in "".join(agent_turn.active_turns)          # released
 
 
 def test_route_rejections(env):
@@ -321,9 +323,9 @@ def test_route_rejections(env):
     assert post(issue_id="nope").status_code == 404
     assert post(run_id="rev_missing").status_code == 404
     assert post(harness="not-a-harness").status_code == 400
-    router_mod._active["thr_rev_t__iss_a"] = None
+    agent_turn.active_turns["thr_rev_t__iss_a"] = None
     assert post().status_code == 409
-    router_mod._active.clear()
+    agent_turn.active_turns.clear()
     stop = env.client.post("/api/assist/review/thread/thr_rev_t__iss_a/stop")
     assert stop.json() == {"status": "ok", "running": False}
 

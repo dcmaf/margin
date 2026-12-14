@@ -3,7 +3,9 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { DecorationSet } from '@tiptap/pm/view'
 import { buildProposedChangeDecorations } from '../../lib/proposedChangeDecorations'
 import type { ProposedHunk } from '../../lib/proposedChanges'
-import { useThreadStore } from '../../stores/threadStore'
+import { changeSourceFor } from '../../stores/activeChangeSource'
+import { useEditorStore } from '../../stores/editorStore'
+import { usePlanThreadStore } from '../../stores/planThreadStore'
 
 interface ProposedChangesState {
   hunks: ProposedHunk[]
@@ -15,7 +17,8 @@ export const proposedChangesPluginKey = new PluginKey<ProposedChangesState>('pro
 const EMPTY: ProposedChangesState = { hunks: [], decorations: DecorationSet.empty }
 
 function openInDiff(hunk: ProposedHunk) {
-  useThreadStore.getState().setOpenChangesetId(hunk.changesetId, { path: hunk.path, hunkId: hunk.hunkId })
+  const source = changeSourceFor(useEditorStore.getState().mode, usePlanThreadStore.getState().plansOpen)
+  source?.getState().setOpenChangesetId(hunk.changesetId, { path: hunk.path, hunkId: hunk.hunkId })
 }
 
 /**
