@@ -10,12 +10,14 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from api.services.folder_rules import PLANS_FOLDER
+
 PROMPT_FILE = "image-prompt.md"
 
 #: Folders that never feed image context: chapters arrive as the excerpt,
 #: writing styles are prose guidance (the visual style is the Look), and
-#: prompts are agent instructions.
-EXCLUDED_FOLDERS = {"chapters", "styles", "prompts"}
+#: prompts are agent instructions, and plans are not written yet.
+EXCLUDED_FOLDERS = {"chapters", "styles", "prompts", PLANS_FOLDER}
 
 #: How many paragraphs right before the insertion point are "the moment".
 IMMEDIATE_PARAGRAPHS = 3
@@ -331,7 +333,7 @@ SUMMARY_CHARS = 220
 
 def candidate_files(files: Iterable[Dict[str, Any]], blocked: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """Every workspace file that could describe something visible: all
-    folders except chapters/styles/prompts (characters, lore, places, items
+    folders except chapters/styles/prompts/plans (characters, lore, places, items
     — standard or not, with or without a manifest), minus manifests and
     blocked files."""
     blocked = set(blocked)

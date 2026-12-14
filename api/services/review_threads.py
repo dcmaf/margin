@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from api.services import review_runs
 from api.services.file_storage import storage
+from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS
 
 GENERAL = "general"
 TURN_STATUSES = ("ok", "stopped", "cut_short", "watchdog", "failed")
@@ -36,8 +37,6 @@ QUOTE_PREVIEW_CHARS = 160
 CHANGED_FILES_LIMIT = 10
 PART_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
 _SAFE_KEY = re.compile(r"[^A-Za-z0-9_\-.]")
-# Folders never read as story material (design 4.4)
-_EXCLUDED_TOP = {"outputs", "assets", "prompts"}
 
 _lock = threading.RLock()
 
@@ -405,7 +404,7 @@ def _story_files(root: Path) -> Iterable[Path]:
     for path in root.rglob("*.md"):
         rel = path.relative_to(root)
         parts = rel.parts
-        if any(p.startswith(".") for p in parts) or (parts and parts[0] in _EXCLUDED_TOP):
+        if any(p.startswith(".") for p in parts) or (parts and parts[0].lower() in NOT_ESTABLISHED_FOLDERS):
             continue
         yield path
 

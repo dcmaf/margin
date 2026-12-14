@@ -1,5 +1,6 @@
 from pathlib import Path
 from api.services.file_storage import storage
+from api.services.folder_rules import is_plan_path, plan_header
 
 def inject_as_context_block(filepath: str, actual_path: str, system_parts: list) -> None:
     try:
@@ -15,7 +16,9 @@ def inject_as_context_block(filepath: str, actual_path: str, system_parts: list)
             
         label = file_name.replace("_", " ").replace(".md", "").upper()
         
-        if folder_str:
+        if is_plan_path(actual_path):
+            header = plan_header(actual_path)
+        elif folder_str:
             header = f"--- {folder_str} CONTEXT: {label} ---"
         else:
             header = f"--- CONTEXT: {label} ---"

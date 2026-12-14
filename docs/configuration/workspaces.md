@@ -19,6 +19,7 @@ Profiles are stored in your platform config (`workspace_profiles` in `settings.j
 
 - The **file sidebar header** has a workspace switcher dropdown (active name + path) so you can jump between projects without opening Settings.
 - The sidebar file tree supports **folder operations**: new file/folder inline, rename, delete, with branch guides and folder icons. Layout (comfortable/compact) and sort are in the sidebar header dropdown.
+- **New plan**, in the sidebar's **+** menu, creates an outline in `plans/` for story you haven't written yet — see [Planning Ahead](../ai-assist.md#planning-ahead).
 - Images you paste, drop, or generate are filed into the active workspace's `assets/` (`assets/generated/` for Imagine) and travel with it — see [Images](./images.md).
 
 ## Git versioning (optional)

@@ -23,12 +23,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from api.services.folder_rules import NON_STORY_FOLDERS, is_plan_path
+
 INDEX_SCHEMA_VERSION = 1
 MAX_CHUNK_CHARS = 3000
 MAX_RESULTS = 25
 _SQLITE_TIMEOUT_S = 10.0
-
-EXCLUDED_TOP_DIRS = {"outputs", "assets", "prompts"}
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 # A line that is only a scene-break marker: ***, * * *, ---, ___, ~~~, #, ⁂, §
@@ -172,7 +172,7 @@ def collect_documents(
     docs: Dict[str, Path] = {}
     for f in workspace.rglob("*.md"):
         rel_parts = f.relative_to(workspace).parts
-        if len(rel_parts) < 2 or rel_parts[0].lower() in EXCLUDED_TOP_DIRS:
+        if len(rel_parts) < 2 or rel_parts[0].lower() in NON_STORY_FOLDERS:
             continue
         if any(part.startswith(".") for part in rel_parts):
             continue
@@ -301,6 +301,7 @@ class SceneIndex:
         document (e.g. "chapters/ch12.md"): scenes from *later* documents in
         the same folder are dropped, so continuity lookups don't surface
         events the story hasn't reached yet. Other folders are unaffected.
+        Plans describe story not yet written, so they need `folders=["plans"]`.
         """
         match = build_match_query(query)
         if not match:
@@ -332,6 +333,8 @@ def _filter_hits(
     for hit in hits:
         top = hit.path.split("/", 1)[0]
         if folder_set and top not in folder_set:
+            continue
+        if not folder_set and is_plan_path(hit.path):
             continue
         if cutoff_folder is not None and top == cutoff_folder and natural_key(hit.path) > cutoff_key:
             continue

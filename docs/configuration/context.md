@@ -26,6 +26,8 @@ The **Reference Files** panel lets you control which files in your workspace the
 
 Click a file's icon to cycle through the states.
 
+Files in `plans/` are the exception to **Available**: they describe story that isn't written yet, so the Planner is not offered them. Tag or pin a plan to use it — see [Planning Ahead](../ai-assist.md#planning-ahead).
+
 You can also block an entire folder -- all files within it become inaccessible to the AI. Blocked folders are shown with a red strikethrough in the panel.
 
 ## Include Document Structure
