@@ -336,13 +336,6 @@ def read_input_file(path: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
-
-
-@router.post("/stage-file")
-def stage_file_alias(req: StageFileRequest):
-    return stage_file(req)
-
-
 @router.get("/commit-candidates")
 def commit_candidates():
     """What the commit dialog offers beyond staged files: image assets and the
