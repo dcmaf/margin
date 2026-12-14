@@ -16,6 +16,8 @@ import { computeSlash } from './slashQuery'
 import type { SlashMenuHandle } from './SlashMenu'
 import { AiDiffHighlightExtension } from './AiDiffHighlightExtension'
 import { ReviewHighlightExtension, reviewHighlightPluginKey } from './ReviewHighlightExtension'
+import { ProposedChangesExtension } from './ProposedChangesExtension'
+import { useProposedChanges } from './useProposedChanges'
 import { useReviewStore } from '../../stores/reviewStore'
 import { ActiveSelectionExtension } from './ActiveSelectionExtension'
 import { ReviewExtension } from './ReviewExtension'
@@ -220,6 +222,7 @@ export function NovelEditor({
       Markdown.configure({ html: false, tightLists: true }),
       AiDiffHighlightExtension,
       ReviewHighlightExtension,
+      ProposedChangesExtension,
       ActiveSelectionExtension,
       ReviewExtension,
       ParagraphNumbersExtension,
@@ -443,6 +446,8 @@ export function NovelEditor({
       }
     }
   }, [content, currentFilePath, editor])
+
+  useProposedChanges(editor)
 
   // Floating-UI positioning for the slash menu: flips above the cursor near
   // the viewport bottom, shifts inside horizontal edges, constrains height

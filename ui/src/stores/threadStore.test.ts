@@ -264,6 +264,96 @@ describe('useThreadStore', () => {
   })
 })
 
+describe("an issue's status after its own thread's proposals are decided", () => {
+  type Status = 'pending' | 'accepted' | 'rejected' | 'superseded' | 'partial'
+  // The fix keeps the issue's quote ('q') and changes the text around it
+  const change = (id: string, turn: number, status: Status, hunks: Status[] = [status]) => ({
+    id, run_id: 'r1', issue_id: 'iss_1', turn, mode: 'propose', status,
+    files: [{
+      path: 'ch1.md', status, kind: 'modified',
+      hunks: hunks.map((s, i) => ({ id: `h${i}`, op: 'replace', status: s, before_text: 'a', after_text: 'b' })),
+    }],
+  })
+  type Change = ReturnType<typeof change>
+
+  let server: Change[]
+  let resolved: Change
+  const statusOf = () => useReviewIssueStore.getState().issues[0].status
+
+  const start = async (initial: Change[], status: ReviewIssue['status'] = 'in_discussion') => {
+    server = initial
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.includes('/resolve')) {
+        server = server.map(c => (c.id === resolved.id ? resolved : c))
+        return Promise.resolve(jsonResponse({ run_id: 'r1', manifest: resolved, updated_files: [] }))
+      }
+      if (url.includes('/runs/r1/changesets')) return Promise.resolve(jsonResponse({ changesets: server }))
+      if (url.includes('/changesets/')) {
+        return Promise.resolve(jsonResponse({ run_id: 'r1', manifest: resolved, files: [{ path: 'ch1.md', status: 'accepted', before: 'a q', after: 'b q', current: 'b q' }] }))
+      }
+      return Promise.resolve(jsonResponse({}))
+    }))
+    useReviewIssueStore.setState({ activeRunId: 'r1', issues: [{ ...issue('iss_1'), status }] })
+    await useThreadStore.getState().loadChangesets()
+  }
+  const decide = async (next: Change, accept: boolean) => {
+    resolved = next
+    await useThreadStore.getState().resolveChangeset(next.id, { accept })
+  }
+
+  it('is applied once the second proposal is accepted, with the first one superseded and the quote still in the text', async () => {
+    await start([change('cs_1', 1, 'superseded'), change('cs_2', 2, 'pending')])
+    await decide(change('cs_2', 2, 'accepted'), true)
+    expect(statusOf()).toBe('applied')
+  })
+
+  it('stays in discussion while part of the proposal is undecided', async () => {
+    await start([change('cs_1', 1, 'pending', ['pending', 'pending'])])
+    await decide(change('cs_1', 1, 'partial', ['accepted', 'pending']), true)
+    expect(statusOf()).toBe('in_discussion')
+    // The last one is rejected: the proposal is decided and something was accepted
+    await decide(change('cs_1', 1, 'partial', ['accepted', 'rejected']), false)
+    expect(statusOf()).toBe('applied')
+  })
+
+  it('stays in discussion when the proposal is rejected, and goes back to it when an accepted one is reverted', async () => {
+    await start([change('cs_1', 1, 'pending')])
+    await decide(change('cs_1', 1, 'rejected'), false)
+    expect(statusOf()).toBe('in_discussion')
+    await decide(change('cs_1', 1, 'accepted'), true)
+    expect(statusOf()).toBe('applied')
+    await decide(change('cs_1', 1, 'rejected'), false)
+    expect(statusOf()).toBe('in_discussion')
+  })
+
+  it('keeps an issue the author already resolved', async () => {
+    await start([change('cs_1', 1, 'pending')], 'resolved')
+    await decide(change('cs_1', 1, 'accepted'), true)
+    expect(statusOf()).toBe('resolved')
+  })
+
+  it('is applied after an auto-accepted Apply turn, though the turn reports the issue as in discussion', async () => {
+    const accepted = change('cs_1', 1, 'accepted')
+    const serverIssue = { id: 'iss_1', chapter: 'ch1.md', exact_quote: 'q', status: 'in_discussion' }
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/thread')) {
+        return Promise.resolve(sseResponse([
+          { status: 'changeset', changeset: accepted },
+          { status: 'thread_done', issue_id: 'iss_1', turn: { turn: 1, reply: 'ok', status: 'ok' }, issue: serverIssue },
+        ]))
+      }
+      if (url.includes('/runs/r1/changesets')) return Promise.resolve(jsonResponse({ changesets: [accepted] }))
+      if (url.includes('/changesets/')) {
+        return Promise.resolve(jsonResponse({ run_id: 'r1', manifest: accepted, files: [{ path: 'ch1.md', status: 'accepted', before: 'a q', after: 'b q', current: 'b q' }] }))
+      }
+      return Promise.resolve(jsonResponse({ turns: [] }))
+    }))
+    useReviewIssueStore.setState({ activeRunId: 'r1', issues: [issue('iss_1')] })
+    await useThreadStore.getState().sendTurn('iss_1', 'Fix it', 'apply')
+    expect(statusOf()).toBe('applied')
+  })
+})
+
 describe('reviewStore thread actions', () => {
   beforeEach(() => {
     localStorage.clear()

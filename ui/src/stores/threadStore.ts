@@ -22,10 +22,13 @@ import {
 import { applyChangesetToOpenFile } from '../lib/applyHarnessResult'
 import { beginWritingTurn } from '../lib/aiRunGuard'
 import { saveCurrentFile } from '../lib/saveFile'
-import { reanchorIssuesAfterChangeset } from '../lib/reviewReanchor'
+import { openWorkspaceFile } from '../lib/openFile'
+import { pathsMatch } from '../lib/reviewIssueMigration'
+import { ownIssueTransition, reanchorIssuesAfterChangeset } from '../lib/reviewReanchor'
 import { useReviewIssueStore } from './reviewIssueStore'
 import { useEditorStore } from './editorStore'
 import { useSettingsStore } from './settingsStore'
+import { toast } from './toastStore'
 
 /**
  * Issue threads (design 6.1, Phase 3b): which thread tabs are open, and each thread's turns and
@@ -68,6 +71,11 @@ export interface ThreadState {
   unseen: number
 }
 
+export interface ChangesetHunkRef {
+  path: string
+  hunkId: string
+}
+
 interface ThreadStoreState {
   runId: string | null
   workspaceKey: string | null
@@ -83,6 +91,10 @@ interface ThreadStoreState {
   changesets: Record<string, ChangesetManifest>
   /** Changeset currently open in ChangesetDiffModal, if any. */
   openChangesetId: string | null
+  /** The change ChangesetDiffModal opens at, when it was opened from the document. */
+  openChangesetHunk: ChangesetHunkRef | null
+  /** A file whose proposed change the editor scrolls to once its marks are drawn. */
+  revealProposedIn: string | null
 
   bindRun: (runId: string | null, workspaceKey: string | null) => void
   openThread: (issueId: string, opts?: { selectedText?: string | null }) => void
@@ -94,7 +106,10 @@ interface ThreadStoreState {
   loadThread: (issueId: string, opts?: { refresh?: boolean }) => Promise<void>
   loadChangesets: () => Promise<void>
   recordChangeset: (manifest: ChangesetManifest) => void
-  setOpenChangesetId: (csId: string | null) => void
+  setOpenChangesetId: (csId: string | null, hunk?: ChangesetHunkRef) => void
+  /** Opens a changed file and scrolls to its first proposed change. */
+  showProposedChange: (path: string) => Promise<void>
+  clearReveal: () => void
   resolveChangeset: (csId: string, req: ResolveChangesetRequest) => Promise<ChangesetManifest | null>
   /** Replaces one hunk's proposed text with the author's wording; the open file follows. */
   editChangesetHunk: (csId: string, req: EditHunkRequest) => Promise<ChangesetManifest | null>
@@ -248,6 +263,17 @@ function currentHarness(): string | undefined {
   return useSettingsStore.getState().settings?.default_harness || undefined
 }
 
+/** Moves the issue whose thread proposed `after` to the status that deciding it implies. */
+function settleOwnIssue(
+  before: ChangesetManifest | undefined,
+  after: ChangesetManifest,
+  changesets: Record<string, ChangesetManifest>,
+) {
+  const review = useReviewIssueStore.getState()
+  const transition = ownIssueTransition(review.issues, before, after, Object.values(changesets))
+  if (transition) review.applyReanchorTransitions([transition])
+}
+
 export const useThreadStore = create<ThreadStoreState>((set, get) => {
   const patchThread = (issueId: string, fn: (t: ThreadState) => ThreadState) => {
     set(state => ({ threads: { ...state.threads, [issueId]: fn(state.threads[issueId] ?? emptyThread()) } }))
@@ -265,6 +291,8 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
     drafts: {},
     changesets: {},
     openChangesetId: null,
+    openChangesetHunk: null,
+    revealProposedIn: null,
 
     bindRun: (runId, workspaceKey) => {
       const state = get()
@@ -276,7 +304,7 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
       turnControllers.clear()
       const stored = runId ? readStoredTabs(workspaceKey, runId) : { openTabs: [], activeView: QUEUE_VIEW }
       const drafts = runId ? readStoredDrafts(workspaceKey, runId) : {}
-      set({ runId, workspaceKey, threads: {}, selections: {}, drafts, changesets: {}, openChangesetId: null, ...stored })
+      set({ runId, workspaceKey, threads: {}, selections: {}, drafts, changesets: {}, openChangesetId: null, openChangesetHunk: null, revealProposedIn: null, ...stored })
       if (runId) {
         if (stored.activeView !== QUEUE_VIEW) void get().loadThread(stored.activeView)
         void get().loadChangesets()
@@ -375,8 +403,21 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
       void get().loadChangesets()
     },
 
-    setOpenChangesetId: csId => {
-      set({ openChangesetId: csId })
+    showProposedChange: async path => {
+      const { openedFiles } = useEditorStore.getState()
+      const file = openedFiles.find(f => f.path === path) ?? openedFiles.find(f => pathsMatch(f.path, path))
+      if (!file) {
+        toast.error(`Could not find "${path}" in this workspace.`)
+        return
+      }
+      set({ revealProposedIn: file.path })
+      if (!(await openWorkspaceFile(file.path))) set({ revealProposedIn: null })
+    },
+
+    clearReveal: () => set({ revealProposedIn: null }),
+
+    setOpenChangesetId: (csId, hunk) => {
+      set({ openChangesetId: csId, openChangesetHunk: csId ? hunk ?? null : null })
       // The author may have rewritten a proposed passage since; the list shows it as superseded
       if (csId) void get().loadChangesets()
     },
@@ -395,7 +436,9 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
       const runId = get().runId
       const res = await resolveChangesetApi(csId, req, runId)
       if (get().runId !== runId) return res.manifest
+      const before = get().changesets[csId]
       set(state => ({ changesets: { ...state.changesets, [res.manifest.id]: res.manifest } }))
+      settleOwnIssue(before, res.manifest, get().changesets)
       if (res.updatedFiles.length > 0) {
         applyChangesetToOpenFile(res.updatedFiles)
       }
@@ -471,6 +514,7 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
       // Propose/Apply write files on the backend: hold autosaves until the changeset is merged
       const releaseSaves = mode === 'discuss' ? null : beginWritingTurn()
       const merges: Promise<void>[] = []
+      const autoAccepted: ChangesetManifest[] = []
       try {
         await sendThreadTurn(
           {
@@ -487,6 +531,7 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
             if (get().runId !== runId) return
             if (event.kind === 'changeset') {
               get().recordChangeset(event.changeset)
+              if (event.changeset.status === 'accepted') autoAccepted.push(event.changeset)
               merges.push(getChangeset(event.changeset.id, runId)
                 .then(detail => {
                   if (get().runId !== runId) return
@@ -532,6 +577,8 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
         }
         if (turnControllers.get(issueId) === controller) turnControllers.delete(issueId)
         if (get().runId === runId) {
+          // Only now: the turn's last event still reports the issue as it was before the change
+          for (const cs of autoAccepted) settleOwnIssue(undefined, cs, get().changesets)
           patchThread(issueId, t => ({ ...t, running: false, status: null, pending: null, streamText: '', streamThinking: '', tools: [] }))
           // The stored turn (including a stopped or failed one) is the source of truth
           void get().loadThread(issueId, { refresh: true })

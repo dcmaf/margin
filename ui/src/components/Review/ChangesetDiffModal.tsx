@@ -13,7 +13,7 @@ import {
   type ChangesetStatus,
 } from '../../lib/reviewChangesetApi'
 import { hunkContext, wordDiff, type DiffSegment, type HunkContext } from '../../lib/changesetDiff'
-import { useThreadStore } from '../../stores/threadStore'
+import { useThreadStore, type ChangesetHunkRef } from '../../stores/threadStore'
 import { useReviewIssueStore } from '../../stores/reviewIssueStore'
 import { threadTabLabel } from '../../lib/threadRouting'
 import { toast } from '../../stores/toastStore'
@@ -21,6 +21,8 @@ import { toast } from '../../stores/toastStore'
 interface ChangesetDiffModalProps {
   changesetId: string
   runId?: string | null
+  /** The change to open at; the first file's top otherwise */
+  initialHunk?: ChangesetHunkRef | null
   onClose: () => void
 }
 
@@ -234,11 +236,11 @@ function HunkRow({
   )
 }
 
-export const ChangesetDiffModal: React.FC<ChangesetDiffModalProps> = ({ changesetId, runId, onClose }) => {
+export const ChangesetDiffModal: React.FC<ChangesetDiffModalProps> = ({ changesetId, runId, initialHunk, onClose }) => {
   const [detail, setDetail] = useState<ChangesetDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const [selectedPath, setSelectedPath] = useState<string | null>(initialHunk?.path ?? null)
   const [busy, setBusy] = useState(false)
   const resolveChangesetAction = useThreadStore(s => s.resolveChangeset)
   const editHunkAction = useThreadStore(s => s.editChangesetHunk)
@@ -272,6 +274,13 @@ export const ChangesetDiffModal: React.FC<ChangesetDiffModalProps> = ({ changese
       })
     return () => controller.abort()
   }, [changesetId, runId, showDetail, showLoadError])
+
+  const loaded = detail !== null
+  const initialHunkId = initialHunk?.hunkId
+  useEffect(() => {
+    if (!loaded || !initialHunkId) return
+    document.querySelector(`[data-testid="changeset-hunk-${CSS.escape(initialHunkId)}"]`)?.scrollIntoView({ block: 'center' })
+  }, [loaded, initialHunkId])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

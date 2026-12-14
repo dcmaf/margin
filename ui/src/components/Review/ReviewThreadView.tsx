@@ -88,6 +88,7 @@ function ChangesetCard({
 }) {
   const [busy, setBusy] = useState(false)
   const resolveChangeset = useThreadStore(s => s.resolveChangeset)
+  const showProposedChange = useThreadStore(s => s.showProposedChange)
   const isPending = changeset.status === 'pending' || changeset.status === 'partial'
   const decisions = changesetDecisions(changeset.files)
   const acceptCopy = acceptAllCopy(decisions)
@@ -132,7 +133,15 @@ function ChangesetCard({
       <div className="flex flex-col gap-0.5 pl-1">
         {changeset.files.map(f => (
           <div key={f.path} className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-secondary)]">
-            <span className="truncate font-mono text-[10px]">{f.path}</span>
+            <button
+              type="button"
+              data-testid={`changeset-show-${f.path}`}
+              onClick={() => void showProposedChange(f.path)}
+              title={isPending ? 'Show the proposed change in the document' : 'Open this file'}
+              className="truncate font-mono text-[10px] hover:text-[var(--text-heading)] hover:underline cursor-pointer"
+            >
+              {f.path}
+            </button>
             <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{f.summary}</span>
           </div>
         ))}
@@ -335,16 +344,27 @@ function ResolveControl({ issue }: { issue: ReviewIssue }) {
   const resolveIssueWithNote = useReviewIssueStore(s => s.resolveIssueWithNote)
   if (!open) {
     return (
-      <button
-        type="button"
-        data-testid="thread-resolve"
-        onClick={() => setOpen(true)}
-        className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
-        title="Mark this issue resolved, with an optional note"
-      >
-        <Check className="w-3 h-3" />
-        <span>Resolved</span>
-      </button>
+      <>
+        <button
+          type="button"
+          data-testid="thread-resolve"
+          onClick={() => resolveIssueWithNote(issue.id, '')}
+          className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          title="Mark this issue resolved"
+        >
+          <Check className="w-3 h-3" />
+          <span>Mark resolved</span>
+        </button>
+        <button
+          type="button"
+          data-testid="thread-resolve-with-note"
+          onClick={() => setOpen(true)}
+          className="px-1.5 py-0.5 rounded text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          title="Write how it was resolved, then mark it resolved"
+        >
+          Resolve with note…
+        </button>
+      </>
     )
   }
   const confirm = () => {
@@ -363,7 +383,7 @@ function ResolveControl({ issue }: { issue: ReviewIssue }) {
           if (e.key === 'Enter') confirm()
           if (e.key === 'Escape') setOpen(false)
         }}
-        placeholder="How was it resolved? (optional)"
+        placeholder="How was it resolved?"
         maxLength={500}
         className="flex-1 min-w-0 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg)] text-[11px] text-[var(--text-heading)]"
       />

@@ -245,6 +245,29 @@ export function currentVersion(issue: ReviewIssue): SuggestionVersion {
   }
 }
 
+/** The versions a new suggestion is added to: none yet when the issue had no suggestion. */
+export function priorVersions(issue: ReviewIssue): SuggestionVersion[] {
+  return issue.history ?? (hasSuggestedReplacement(issue) ? [currentVersion(issue)] : [])
+}
+
+/**
+ * Earlier builds saved an empty "original" version when the first suggestion was written. It was
+ * never a suggestion, so it is dropped; if it was the one showing, the first written one shows.
+ */
+function withoutEmptyOriginal(issue: ReviewIssue): ReviewIssue {
+  const [first, ...rest] = issue.history ?? []
+  if (!first || rest.length === 0 || first.source !== 'original' || hasSuggestedReplacement(first)) return issue
+  const index = issue.historyIndex ?? rest.length
+  if (index > 0) return { ...issue, history: rest, historyIndex: index - 1 }
+  return {
+    ...withPrimarySpan(issue, rest[0]),
+    suggested_replacement: rest[0].suggested_replacement,
+    range: null,
+    history: rest,
+    historyIndex: 0,
+  }
+}
+
 function versionFromUnknown(value: unknown, defaultSource: SuggestionVersion['source']): SuggestionVersion | null {
   if (!isRecord(value)) return null
   const replacement = value.suggested_replacement
@@ -407,7 +430,7 @@ export function normalizeIssue(value: unknown, options: NormalizeIssueOptions = 
     ...readPhase3Fields(raw),
     ...readLocalFields(raw),
   }
-  return issue.history ? issue : withReviewAlternatives(issue, raw.alternatives)
+  return issue.history ? withoutEmptyOriginal(issue) : withReviewAlternatives(issue, raw.alternatives)
 }
 
 /** API issue JSON → `ReviewIssue`. */

@@ -149,6 +149,34 @@ describe('issueFromApi: Phase 3 JSON', () => {
     expect(issue.historyIndex).toBe(0)
   })
 
+  describe('an empty first version saved before the first suggestion was written', () => {
+    const version = (text: string, source: string, quote = 'nine') => ({ suggested_replacement: text, exact_quote: quote, prefix: '', suffix: '', source })
+    const load = (history: unknown[], index: number, text: string) =>
+      issueFromApi({ ...apiIssue, suggested_replacement: text, history, history_index: index })!
+
+    it('is dropped, and the suggestion shown stays the same', () => {
+      const issue = load([version('', 'original'), version('at ten', 'regenerate'), version('by ten', 'refine')], 2, 'by ten')
+      expect(issue.history?.map(v => v.suggested_replacement)).toEqual(['at ten', 'by ten'])
+      expect(issue.historyIndex).toBe(1)
+      expect(issue.suggested_replacement).toBe('by ten')
+    })
+
+    it('gives way to the written suggestion when the author had stepped back to it', () => {
+      const issue = load([version('', 'original'), version('at ten', 'regenerate', 'wider nine')], 0, '')
+      expect(issue.history).toHaveLength(1)
+      expect(issue.historyIndex).toBe(0)
+      expect(issue.suggested_replacement).toBe('at ten')
+      expect(issue.exact_quote).toBe('wider nine')
+      expect(issue.anchors?.[0].exactQuote).toBe('wider nine')
+    })
+
+    it('leaves a real original, and a later suggestion cleared by hand, alone', () => {
+      const issue = load([version('at nine', 'original'), version('', 'regenerate')], 1, '')
+      expect(issue.history).toHaveLength(2)
+      expect(issue.historyIndex).toBe(1)
+    })
+  })
+
   it('round-trips anchors back to snake_case without the resolved range', () => {
     const issue = issueFromApi(apiIssue)!
     const out = anchorToApi({ ...issue.anchors![1], range: { from: 1, to: 2 } })

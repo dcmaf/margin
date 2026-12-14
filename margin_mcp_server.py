@@ -4702,6 +4702,7 @@ def margin_search(
     repo_root = str(Path(__file__).resolve().parent)
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
+    from api.services.review_search_check import log_search
     from api.services.scene_search import SceneIndex, collect_documents
 
     if not (query or "").strip():
@@ -4719,6 +4720,7 @@ def margin_search(
         hits = index.search(query, limit=limit, folders=folders, up_to=up_to)
     except (RuntimeError, sqlite3.Error) as e:
         return f"Error: scene search unavailable ({e})"
+    log_search(workspace, get_current_session_id(), query)
     results = []
     for hit in hits:
         row = hit.to_dict()

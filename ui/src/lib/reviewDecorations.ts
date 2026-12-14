@@ -36,7 +36,7 @@ export function findHunkIdByGroupKey(review: ReviewState, groupKey: string): str
   )?.id
 }
 
-interface CurrentBlock {
+export interface CurrentBlock {
   pos: number
   endPos: number
   text: string
@@ -50,7 +50,7 @@ interface BaselinePara {
   kind: BlockKind
 }
 
-function collectBlock(node: PMNode, pos: number): CurrentBlock {
+export function collectBlock(node: PMNode, pos: number): CurrentBlock {
   const out = { text: '', charPos: [] as number[] }
   const walk = (n: PMNode, p: number) => {
     if (n.isText) {
@@ -107,7 +107,7 @@ function appendSpannedText(parent: HTMLElement, text: string, ranges: CharRange[
   if (cursor < text.length) parent.appendChild(document.createTextNode(text.slice(cursor)))
 }
 
-function ghostElement(para: BaselinePara, removedRanges: CharRange[]): HTMLElement {
+export function ghostElement(para: BaselinePara, removedRanges: CharRange[]): HTMLElement {
   const root = document.createElement('div')
   root.className = 'review-ghost'
   root.setAttribute('contenteditable', 'false')

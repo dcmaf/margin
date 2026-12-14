@@ -15,6 +15,7 @@ context:
   reference: relevant
   neighbors: { before: 1 }
   earlier_scenes: 5
+  scene_searches: 4
 sections:
   - { key: timeline, label: Timeline, to: issues, kind: passage, weight: 3 }
   - { key: physical, label: Physical continuity, to: issues, kind: span, weight: 2 }

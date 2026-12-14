@@ -3,12 +3,14 @@
  *
  * After an accepted changeset (or external edit):
  *   1. Anchor still resolves -> unchanged.
- *   2. Rewritten by this issue's own thread -> `applied` (prompts "Mark resolved?").
+ *   2. Rewritten by this issue's own thread -> `applied` (prompts "Mark resolved?"). Accepting the
+ *      thread's change does this even when the quote survives: see `ownIssueTransition`.
  *   3. Rewritten by another thread -> `affected` (links to that thread).
  *   4. Gone without an explaining thread -> `stale`, falling back to `scene.heading` lookup.
  */
 import type { ReviewIssue } from '../stores/reviewIssueStore'
 import { pathsMatch } from './reviewIssueMigration'
+import type { ChangesetFile, ChangesetManifest } from './reviewChangesetApi'
 
 export interface ReanchorTransition {
   issueId: string
@@ -70,4 +72,37 @@ export function reanchorIssuesAfterChangeset(
   }
 
   return transitions
+}
+
+const OPEN = new Set<ReviewIssue['status']>(['pending', 'in_discussion', 'affected', 'stale'])
+
+/** Every change's status: each hunk's, or the file's own when it has no hunks. */
+function changeStatuses(files: ReadonlyArray<ChangesetFile>): string[] {
+  return files.flatMap(f => (f.hunks.length > 0 ? f.hunks.map(h => h.status) : [f.status]))
+}
+
+const hasAccepted = (cs: ChangesetManifest) => changeStatuses(cs.files).includes('accepted')
+
+/**
+ * What deciding a changeset does to the issue whose thread proposed it. Once nothing in it is
+ * undecided and something was accepted, the issue is `applied`, whether or not its quote survived
+ * (a fix often changes the words around it). Reverting the only accepted changeset reopens it.
+ *
+ * `before` is the changeset as it was; `all` is the run's changesets, `after` included or not.
+ */
+export function ownIssueTransition(
+  issues: ReadonlyArray<ReviewIssue>,
+  before: ChangesetManifest | undefined,
+  after: ChangesetManifest,
+  all: ReadonlyArray<ChangesetManifest>
+): ReanchorTransition | null {
+  const issue = issues.find(i => i.id === after.issueId)
+  if (!issue) return null
+  if (hasAccepted(after)) {
+    const undecided = changeStatuses(after.files).includes('pending')
+    return !undecided && OPEN.has(issue.status) ? { issueId: issue.id, status: 'applied' } : null
+  }
+  if (issue.status !== 'applied' || !before || !hasAccepted(before)) return null
+  const stillApplied = all.some(cs => cs.id !== after.id && cs.issueId === issue.id && hasAccepted(cs))
+  return stillApplied ? null : { issueId: issue.id, status: 'in_discussion' }
 }
