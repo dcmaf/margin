@@ -4,9 +4,7 @@ import {
   getThread,
   sendThreadTurn,
   stopThread,
-  type ThreadEvent,
   type ThreadMode,
-  type ThreadTurn,
 } from '../lib/reviewThreadApi'
 import { isAbortError } from '../lib/reviewApi'
 import { normalizeWorkspaceKey } from '../lib/sessionRestoration'
@@ -20,15 +18,19 @@ import {
   type ResolveChangesetRequest,
 } from '../lib/reviewChangesetApi'
 import { applyChangesetToOpenFile } from '../lib/applyHarnessResult'
-import { beginWritingTurn } from '../lib/aiRunGuard'
-import { saveCurrentFile } from '../lib/saveFile'
-import { openWorkspaceFile } from '../lib/openFile'
-import { pathsMatch } from '../lib/reviewIssueMigration'
+import { openChangedFile, streamThreadTurn } from '../lib/threadTurn'
+import {
+  applyThreadEvent,
+  emptyThread,
+  MAX_DRAFT_CHARS,
+  type ChangeSource,
+  type ChangesetHunkRef,
+  type ThreadState,
+} from '../lib/threadState'
 import { ownIssueTransition, reanchorIssuesAfterChangeset } from '../lib/reviewReanchor'
 import { useReviewIssueStore } from './reviewIssueStore'
 import { useEditorStore } from './editorStore'
 import { useSettingsStore } from './settingsStore'
-import { toast } from './toastStore'
 
 /**
  * Issue threads (design 6.1, Phase 3b): which thread tabs are open, and each thread's turns and
@@ -36,47 +38,13 @@ import { toast } from './toastStore'
  * localStorage (design 12), per workspace and run.
  */
 
+export { applyThreadEvent, emptyThread }
+export type { ChangesetHunkRef, PendingTurn, ThreadState, ThreadTool } from '../lib/threadState'
+
 export const QUEUE_VIEW = 'queue'
 export const MAX_OPEN_TABS = 5
 
-export interface ThreadTool {
-  name: string
-  detail: string
-  state: string
-}
-
-export interface PendingTurn {
-  message: string
-  selectedText: string | null
-}
-
-export interface ThreadState {
-  turns: ThreadTurn[]
-  loaded: boolean
-  loading: boolean
-  running: boolean
-  /** Backend session id (`thr_<run>__<issue>`), needed to stop a turn. */
-  threadId: string | null
-  /** The author's message while its reply streams in. */
-  pending: PendingTurn | null
-  streamText: string
-  streamThinking: string
-  tools: ThreadTool[]
-  /** Queue position / progress line while the turn runs. */
-  status: string | null
-  /** A harness wrote files or a watchdog stopped the turn. */
-  warning: string | null
-  error: string | null
-  /** Replies that arrived while the tab was not in view. */
-  unseen: number
-}
-
-export interface ChangesetHunkRef {
-  path: string
-  hunkId: string
-}
-
-interface ThreadStoreState {
+interface ThreadStoreState extends ChangeSource {
   runId: string | null
   workspaceKey: string | null
   openTabs: string[]
@@ -118,24 +86,6 @@ interface ThreadStoreState {
   stopTurn: (issueId: string) => Promise<void>
 }
 
-export function emptyThread(): ThreadState {
-  return {
-    turns: [],
-    loaded: false,
-    loading: false,
-    running: false,
-    threadId: null,
-    pending: null,
-    streamText: '',
-    streamThinking: '',
-    tools: [],
-    status: null,
-    warning: null,
-    error: null,
-    unseen: 0,
-  }
-}
-
 // AbortControllers are not state: one per running turn, plus one per thread load
 const turnControllers = new Map<string, AbortController>()
 const loadControllers = new Map<string, AbortController>()
@@ -171,9 +121,6 @@ export function readStoredTabs(workspaceKey: string | null, runId: string): Stor
 function draftsStorageKey(workspaceKey: string | null, runId: string): string {
   return `margin-review-thread-drafts::${normalizeWorkspaceKey(workspaceKey)}::${runId}`
 }
-
-/** A draft this long is kept whole; anything past it is dropped rather than filling localStorage. */
-const MAX_DRAFT_CHARS = 20000
 
 /** Unsent messages per thread for one run; anything that isn't non-empty text is dropped. */
 export function readStoredDrafts(workspaceKey: string | null, runId: string): Record<string, string> {
@@ -223,40 +170,6 @@ export function withTab(tabs: string[], issueId: string, isRunning: (id: string)
     next.splice(drop, 1)
   }
   return next
-}
-
-/** Folds one SSE event into a thread's live state. Pure, so it is unit-tested directly. */
-export function applyThreadEvent(thread: ThreadState, event: ThreadEvent): ThreadState {
-  switch (event.kind) {
-    case 'start':
-      return { ...thread, threadId: event.threadId || thread.threadId, status: null }
-    case 'chunk':
-      return { ...thread, streamText: thread.streamText + event.text, status: null }
-    case 'thinking':
-      return { ...thread, streamThinking: thread.streamThinking + event.text }
-    case 'tool':
-      return { ...thread, tools: [...thread.tools.filter(t => !(t.name === event.name && t.state === 'running')), { name: event.name, detail: event.detail, state: event.state }] }
-    case 'progress':
-      return { ...thread, status: event.message || thread.status }
-    case 'queued':
-      return { ...thread, status: event.message || `Waiting for the endpoint (${event.position} ahead)…` }
-    case 'waiting_lease':
-      return { ...thread, status: event.message || `Waiting for ${event.holder} to finish…` }
-    case 'changeset':
-    case 'issues_added':
-    case 'issues_resolved':
-      return thread
-    case 'watchdog':
-      return { ...thread, warning: `Stopped by a watchdog: ${event.reason}` }
-    case 'write_warning':
-      return { ...thread, warning: event.message || `The harness wrote ${event.paths.join(', ')} during a Discuss turn.` }
-    case 'done': {
-      const turns = event.turn ? [...thread.turns.filter(t => t.turn !== event.turn?.turn), event.turn] : thread.turns
-      return { ...thread, turns, pending: null, streamText: '', streamThinking: '', tools: [], status: null }
-    }
-    case 'error':
-      return { ...thread, error: event.detail, status: null }
-  }
 }
 
 function currentHarness(): string | undefined {
@@ -403,16 +316,7 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
       void get().loadChangesets()
     },
 
-    showProposedChange: async path => {
-      const { openedFiles } = useEditorStore.getState()
-      const file = openedFiles.find(f => f.path === path) ?? openedFiles.find(f => pathsMatch(f.path, path))
-      if (!file) {
-        toast.error(`Could not find "${path}" in this workspace.`)
-        return
-      }
-      set({ revealProposedIn: file.path })
-      if (!(await openWorkspaceFile(file.path))) set({ revealProposedIn: null })
-    },
+    showProposedChange: path => openChangedFile(path, revealProposedIn => set({ revealProposedIn })),
 
     clearReveal: () => set({ revealProposedIn: null }),
 
@@ -511,12 +415,13 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
       set(state => ({ selections: { ...state.selections, [issueId]: null } }))
       const editor = useEditorStore.getState()
       let ok = false
-      // Propose/Apply write files on the backend: hold autosaves until the changeset is merged
-      const releaseSaves = mode === 'discuss' ? null : beginWritingTurn()
-      const merges: Promise<void>[] = []
       const autoAccepted: ChangesetManifest[] = []
-      try {
-        await sendThreadTurn(
+      const error = await streamThreadTurn({
+        ownerId: runId,
+        writes: mode !== 'discuss',
+        signal: controller.signal,
+        isCurrent: () => get().runId === runId,
+        send: (onEvent, signal) => sendThreadTurn(
           {
             runId,
             issueId,
@@ -527,63 +432,43 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
             content: editor.currentFilePath ? editor.content : undefined,
             activeFile: editor.currentFilePath,
           },
-          event => {
-            if (get().runId !== runId) return
-            if (event.kind === 'changeset') {
-              get().recordChangeset(event.changeset)
-              if (event.changeset.status === 'accepted') autoAccepted.push(event.changeset)
-              merges.push(getChangeset(event.changeset.id, runId)
-                .then(detail => {
-                  if (get().runId !== runId) return
-                  applyChangesetToOpenFile(detail.files.map(f => ({ path: f.path, before: f.before, after: f.after })))
-                  if (event.changeset.status === 'accepted') {
-                    const fileTexts: Record<string, string> = {}
-                    for (const f of detail.files) fileTexts[f.path] = f.current || f.after
-                    const review = useReviewIssueStore.getState()
-                    review.applyReanchorTransitions(
-                      reanchorIssuesAfterChangeset(
-                        review.issues,
-                        detail.files.map(f => f.path),
-                        event.changeset.issueId || null,
-                        fileTexts
-                      )
-                    )
-                  }
-                })
-                .catch((err: unknown) => console.warn('[threads] could not sync the open file with the changeset', err)))
-            }
-            if (event.kind === 'issues_added' || event.kind === 'issues_resolved') {
-              void useReviewIssueStore.getState().loadRun(runId)
-            }
-            if (event.kind === 'done') {
-              ok = event.turn?.status !== 'failed'
-              if (event.issue) useReviewIssueStore.getState().applyServerIssue(event.issue)
-              if (get().activeView !== issueId) patchThread(issueId, t => ({ ...t, unseen: t.unseen + 1 }))
-            }
-            patchThread(issueId, t => applyThreadEvent(t, event))
-          },
-          controller.signal,
-        )
-      } catch (err) {
-        if (get().runId !== runId) return false
-        const stopped = isAbortError(err) && controller.signal.aborted
-        const message = stopped ? null : err instanceof Error ? err.message : 'The thread turn failed.'
-        patchThread(issueId, t => ({ ...t, error: message ?? t.error }))
-      } finally {
-        if (releaseSaves) {
-          await Promise.allSettled(merges)
-          releaseSaves()
-          void saveCurrentFile()
-        }
-        if (turnControllers.get(issueId) === controller) turnControllers.delete(issueId)
-        if (get().runId === runId) {
-          // Only now: the turn's last event still reports the issue as it was before the change
-          for (const cs of autoAccepted) settleOwnIssue(undefined, cs, get().changesets)
-          patchThread(issueId, t => ({ ...t, running: false, status: null, pending: null, streamText: '', streamThinking: '', tools: [] }))
-          // The stored turn (including a stopped or failed one) is the source of truth
-          void get().loadThread(issueId, { refresh: true })
-        }
-      }
+          onEvent,
+          signal,
+        ),
+        onEvent: event => {
+          if (event.kind === 'changeset') {
+            get().recordChangeset(event.changeset)
+            if (event.changeset.status === 'accepted') autoAccepted.push(event.changeset)
+          }
+          if (event.kind === 'issues_added' || event.kind === 'issues_resolved') {
+            void useReviewIssueStore.getState().loadRun(runId)
+          }
+          if (event.kind === 'done') {
+            ok = event.turn?.status !== 'failed'
+            if (event.issue) useReviewIssueStore.getState().applyServerIssue(event.issue)
+            if (get().activeView !== issueId) patchThread(issueId, t => ({ ...t, unseen: t.unseen + 1 }))
+          }
+          patchThread(issueId, t => applyThreadEvent(t, event))
+        },
+        onChangesetMerged: (changeset, detail) => {
+          if (changeset.status !== 'accepted') return
+          const fileTexts: Record<string, string> = {}
+          for (const f of detail.files) fileTexts[f.path] = f.current || f.after
+          const review = useReviewIssueStore.getState()
+          review.applyReanchorTransitions(
+            reanchorIssuesAfterChangeset(review.issues, detail.files.map(f => f.path), changeset.issueId || null, fileTexts)
+          )
+        },
+      })
+      if (turnControllers.get(issueId) === controller) turnControllers.delete(issueId)
+      if (get().runId !== runId) return error === null && ok
+      // Only now: the turn's last event still reports the issue as it was before the change
+      for (const cs of autoAccepted) settleOwnIssue(undefined, cs, get().changesets)
+      patchThread(issueId, t => ({
+        ...t, running: false, status: null, pending: null, streamText: '', streamThinking: '', tools: [], error: error ?? t.error,
+      }))
+      // The stored turn (including a stopped or failed one) is the source of truth
+      void get().loadThread(issueId, { refresh: true })
       return ok
     },
 

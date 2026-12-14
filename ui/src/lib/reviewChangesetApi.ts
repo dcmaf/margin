@@ -121,7 +121,7 @@ function kindFrom(raw: unknown): ChangesetFileKind {
 }
 
 function modeFrom(raw: unknown): ThreadMode {
-  return raw === 'propose' || raw === 'apply' ? raw : 'discuss'
+  return raw === 'propose' || raw === 'apply' || raw === 'update' ? raw : 'discuss'
 }
 
 export function hunkFromApi(raw: unknown): ChangesetHunk {

@@ -18,10 +18,11 @@ export const GENERAL_THREAD = 'general'
 /** A Discuss turn may queue behind other calls and think for a while; the backend watchdog is 5 min. */
 export const THREAD_TURN_TIMEOUT_MS = 8 * 60 * 1000
 
-export type ThreadMode = 'discuss' | 'propose' | 'apply'
+/** `update` is a planning thread's writing turn; the others belong to review threads. */
+export type ThreadMode = 'discuss' | 'propose' | 'apply' | 'update'
 export type ThreadTurnStatus = 'ok' | 'stopped' | 'cut_short' | 'watchdog' | 'failed'
 const TURN_STATUSES: readonly ThreadTurnStatus[] = ['ok', 'stopped', 'cut_short', 'watchdog', 'failed']
-const MODES: readonly ThreadMode[] = ['discuss', 'propose', 'apply']
+const MODES: readonly ThreadMode[] = ['discuss', 'propose', 'apply', 'update']
 
 export interface ThreadTurn {
   turn: number
@@ -34,6 +35,8 @@ export interface ThreadTurn {
   reply: string
   status: ThreadTurnStatus
   note: string | null
+  /** Something about the turn's changes the author should check (planning threads) */
+  warning?: string
   tier: string | null
   logId: string | null
   writtenPaths: string[]
@@ -121,6 +124,7 @@ export function turnFromApi(value: unknown): ThreadTurn | null {
     tier: readOptionalString(value.tier) ?? null,
     logId: readOptionalString(value.log_id) ?? null,
     writtenPaths: readStringArray(value.written_paths),
+    ...(readString(value.warning) ? { warning: readString(value.warning) } : {}),
     ...(readStringArray(value.changeset_ids).length > 0 ? { changesetIds: readStringArray(value.changeset_ids) } : {}),
     ...(readStringArray(value.split_steps).length > 0 ? { splitSteps: readStringArray(value.split_steps) } : {}),
   }
@@ -189,7 +193,7 @@ export function threadEventFromSSE(status: string, data: Record<string, unknown>
 
 // ── Transport ────────────────────────────────────────────────────
 
-function timeoutSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+export function timeoutSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs)
   if (!signal) return timeout
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal

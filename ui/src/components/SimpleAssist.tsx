@@ -34,6 +34,10 @@ import { saveCurrentFile } from '../lib/saveFile'
 import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
 import { AssistTelemetryModal, type AssistLogEntry } from './AssistTelemetryModal'
 import { ReviewPanel } from './Review/ReviewPanel'
+import { PlansPanel } from './Plans/PlansPanel'
+import { ChatPlansTabs } from './Plans/ChatPlansTabs'
+import { TurnIntoPlanButton } from './Plans/TurnIntoPlanButton'
+import { usePlanThreadStore } from '../stores/planThreadStore'
 import { StartReviewConfirmModal } from './Review/StartReviewConfirmModal'
 import { ReviewSetupBar } from './Review/ReviewSetupBar'
 import { ReviewRunSummary } from './Review/ReviewRunSummary'
@@ -53,7 +57,7 @@ const ASSIST_INPUT_HEIGHT_KEY = 'margin-assist-input-height'
 interface SimpleLogEntry {
   id: string
   timestamp: string
-  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review' | 'review_harness' | 'review_computed' | 'review_thread'
+  mode: 'chat' | 'edit_plan' | 'edit_write' | 'review' | 'review_harness' | 'review_computed' | 'review_thread' | 'plan_thread'
   session_id?: string
   system_prompt: string
   user_prompt: string
@@ -805,8 +809,8 @@ export function SimpleAssist() {
     for (const log of historyLogs) {
       const sid = log.session_id || ''
       if (!sid) continue
-      // Computed-metrics and issue-thread entries belong to a review run: they must not name or count a session
-      if (log.mode === 'review_computed' || log.mode === 'review_thread') continue
+      // Computed-metrics and thread entries belong to a review run or a plan: they must not name or count a session
+      if (log.mode === 'review_computed' || log.mode === 'review_thread' || log.mode === 'plan_thread') continue
       if (!sessionLogs.has(sid)) sessionLogs.set(sid, [])
       sessionLogs.get(sid)!.push(log)
     }
@@ -830,7 +834,7 @@ export function SimpleAssist() {
   const displayLogs = useMemo(() =>
     filteredLogs.filter(l => {
       if (l.mode === 'edit_plan') return false
-      if (l.mode === 'review' || l.mode === 'review_harness' || l.mode === 'review_thread') return false
+      if (l.mode === 'review' || l.mode === 'review_harness' || l.mode === 'review_thread' || l.mode === 'plan_thread') return false
       if (mode === 'chat') {
         return l.mode === 'chat'
       }
@@ -2062,6 +2066,9 @@ export function SimpleAssist() {
     }
   }, [pendingEditSelection, handleInput, setPendingEditSelection])
 
+  const plansOpen = usePlanThreadStore(s => s.plansOpen)
+  const setPlansOpen = usePlanThreadStore(s => s.setPlansOpen)
+  const showPlans = mode === 'chat' && plansOpen
   const hasHistory = filteredLogs.length > 0 || isWorking || !!errorText || !!noticeText
 
   const renderInputCard = () => (
@@ -2440,6 +2447,7 @@ export function SimpleAssist() {
       <div className="flex items-center justify-between gap-1.5 pb-1.5 select-none shrink-0 w-full animate-fade-in">
         {/* Header Title */}
         <div className="text-[12px] font-medium text-[var(--text-heading)] font-serif pl-1">
+          {mode === 'chat' && <ChatPlansTabs />}
         </div>
         {/* Action Buttons Group */}
         <div className="flex items-center gap-1.5">
@@ -2447,6 +2455,7 @@ export function SimpleAssist() {
             onClick={() => {
               const newId = crypto.randomUUID()
               setActiveSessionId(newId)
+              setPlansOpen(false)
             }}
             className="flex items-center justify-center w-7 h-7 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--border-sidebar)]/60 rounded-[6px] transition-all cursor-pointer active:scale-[0.95]"
             title="New Chat"
@@ -2497,7 +2506,7 @@ export function SimpleAssist() {
                       {sessions.slice(0, sessionLoadCount).map(session => (
                         <div key={session.id} className="group flex items-center gap-1 px-2 py-1 rounded-[4px] mx-1 hover:bg-[var(--bg-hover)] transition-colors">
                           <button
-                            onClick={() => { setActiveSessionId(session.id); setShowHistoryDropdown(false) }}
+                            onClick={() => { setActiveSessionId(session.id); setShowHistoryDropdown(false); setPlansOpen(false) }}
                             className={`flex-1 min-w-0 text-left text-[11px] cursor-pointer ${activeSessionId === session.id ? 'text-[var(--text-heading)]' : 'text-[var(--text-secondary)]'}`}
                           >
                             <span className="truncate block pr-1">{session.name}</span>
@@ -2774,6 +2783,8 @@ export function SimpleAssist() {
             suggestionProgress={suggestionProgress}
           />
         </div>
+      ) : showPlans ? (
+        <PlansPanel onOpenTelemetry={setSelectedTelemetryLog} />
       ) : (
         <>
           {/* History area (scrollable). Hunk decisions live in the editor's diff
@@ -3018,6 +3029,10 @@ export function SimpleAssist() {
                 <span>{noticeText}</span>
               </div>
             )}
+
+            {mode === 'chat' && !isWorking && displayLogs.length > 0 && (
+              <TurnIntoPlanButton chatText={() => displayLogs.map(l => `AUTHOR: ${cleanUserPrompt(l)}\n\nASSISTANT: ${l.output}`).join('\n\n')} />
+            )}
           </div>
         </>
       )}
@@ -3056,7 +3071,7 @@ export function SimpleAssist() {
       )}
 
       {/* Input Card always anchored cleanly at the bottom */}
-      <div className="shrink-0 mt-auto pt-2" data-testid="assist-composer">
+      <div className={showPlans ? 'hidden' : 'shrink-0 mt-auto pt-2'} data-testid="assist-composer">
         <ComposerToggle
           collapsed={composerCollapsed}
           onToggle={() => setComposerCollapsed(!composerCollapsed)}

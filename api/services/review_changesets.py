@@ -1,6 +1,7 @@
 """Review thread changesets and workspace write lease (design 6.4, 7.1, 7.2, 12).
 
-Storage layout per changeset (inside the run's git-ignored folder):
+Storage layout per changeset (inside the git-ignored folder of its review run or planning thread,
+see `thread_homes`; `run_id` below is that home's id):
     outputs/reviews/<run_id>/changesets/<changeset_id>/
         manifest.json
         before/<rel_path>
@@ -30,8 +31,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from api.services import review_runs, save_journal
+from api.services import save_journal
 from api.services.file_storage import storage
+from api.services.thread_homes import all_home_dirs, home_dir
 
 CHANGESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
 MAX_SNAPSHOT_BYTES = 1_500_000  # 1.5 MB per text file for in-memory pre-image caching
@@ -96,7 +98,7 @@ def _rel_safe(rel_path: str) -> str:
 
 
 def _changesets_root(run_id: str) -> Path:
-    return review_runs.run_dir(run_id) / "changesets"
+    return home_dir(run_id) / "changesets"
 
 
 def _changeset_dir(run_id: str, cs_id: str) -> Path:
@@ -116,14 +118,10 @@ def find_changeset_dir(cs_id: str, run_id: Optional[str] = None) -> Tuple[str, P
         if (folder / "manifest.json").is_file():
             return run_id, folder
         raise ChangesetNotFound(cs_id)
-    reviews_root = review_runs.reviews_root()
-    if reviews_root.is_dir():
-        for run_folder in sorted(reviews_root.iterdir(), reverse=True):
-            if not run_folder.is_dir():
-                continue
-            cand = run_folder / "changesets" / cs_id
-            if (cand / "manifest.json").is_file():
-                return run_folder.name, cand
+    for home in reversed(all_home_dirs()):
+        cand = home / "changesets" / cs_id
+        if (cand / "manifest.json").is_file():
+            return home.name, cand
     raise ChangesetNotFound(cs_id)
 
 
@@ -713,12 +711,9 @@ def list_changesets(run_id: str) -> List[Dict[str, Any]]:
 
 
 def list_pending_changeset_files() -> List[Dict[str, Any]]:
-    """Return pending changeset file paths across all runs in the current workspace (for CommitDialog)."""
-    reviews_root = review_runs.reviews_root()
-    if not reviews_root.is_dir():
-        return []
+    """Pending changeset file paths across all review runs and planning threads (for CommitDialog)."""
     pending: List[Dict[str, Any]] = []
-    for run_folder in sorted(reviews_root.iterdir()):
+    for run_folder in all_home_dirs():
         cs_root = run_folder / "changesets"
         if not cs_root.is_dir():
             continue
@@ -1044,11 +1039,8 @@ def record_rename_in_changesets(old_path: str, new_path: str) -> None:
     """Update pending/partial changesets (and their before/after image paths) on document rename (design 7.2)."""
     old_rel = _rel_safe(old_path)
     new_rel = _rel_safe(new_path)
-    reviews_root = review_runs.reviews_root()
-    if not reviews_root.is_dir():
-        return
     with _lock:
-        for run_folder in reviews_root.iterdir():
+        for run_folder in all_home_dirs():
             cs_root = run_folder / "changesets"
             if not cs_root.is_dir():
                 continue

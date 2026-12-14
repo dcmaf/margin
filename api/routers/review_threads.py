@@ -12,10 +12,8 @@ its context every turn (review_thread_context) and waits its turn on the endpoin
 """
 from __future__ import annotations
 
-import json
 import threading
 import time
-from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence
 
 from fastapi import APIRouter, HTTPException, Request
@@ -33,20 +31,26 @@ from api.services import (
     review_thread_ops as thread_ops,
     review_threads as threads,
 )
+from api.services.agent_turn import (
+    PREFLUSH_SKIPPED_MESSAGE,
+    AgentTurn,
+    PromptContext,
+    TurnBusy,
+    claim_turn,
+    disk_text as _disk_text,
+    preflush as _preflush,
+    release_turn as _release,
+    run_agent_turn,
+    running_turns,
+    sse as _sse,
+    stop_turn,
+    turn_record as _turn_record,
+)
 from api.services.assist_helpers import load_simple_prompt
 from api.services.endpoint_queue import endpoint_key, endpoint_queue, queued_message, wait_for_turn
 from api.services.error_text import safe_error
 from api.services.file_storage import storage
-from api.services.harness_mcp import (
-    cleanup_ephemeral_mcp_config,
-    clear_shared_session_marker,
-    create_ephemeral_mcp_config,
-    harness_mcp_env,
-    is_endpoint_configured,
-    write_shared_session_marker,
-)
 from api.services.harness_registry import HARNESS_DESCRIPTORS
-from api.services.harness_turn import HarnessTurnResult, command_for_log, exit_error, finish_running_tools, stream_harness_turn
 from api.services.review_capabilities import lower_tier, review_capabilities
 from api.services.review_service import (
     CHARS_PER_TOKEN,
@@ -66,19 +70,12 @@ from api.services.review_thread_context import (
     summary_user_prompt,
     thread_budget,
 )
-from api.services.review_watchdog import HarnessWatchdog, watchdog_limits
 
 router = APIRouter(prefix="/api/assist/review", tags=["review-threads"])
 
-THREAD_WALL_CLOCK_S = 5 * 60.0       # one thread turn (design 10.3)
 ENDPOINT_TURN_TIMEOUT_S = 300.0
 SUMMARY_TIMEOUT_S = 120.0
 CONTEXT_RETRY_FACTOR = 0.6           # shrink window on context-length retry (matches review.py)
-
-# Running turns by thread session id: one turn per thread at a time, and the stop endpoint's handle
-_active: Dict[str, threading.Event] = {}
-_active_lock = threading.Lock()
-
 
 class ReviewThreadRequest(BaseModel):
     run_id: str
@@ -98,10 +95,6 @@ class AdhocIssueRequest(BaseModel):
     suffix: str = ""
     note: str = Field("", max_length=2000)
     title: str = Field("", max_length=200)
-
-
-def _sse(payload: Dict[str, Any]) -> Dict[str, str]:
-    return {"event": "message", "data": json.dumps(payload)}
 
 
 def _harness_id(harness: Optional[str]) -> Optional[str]:
@@ -129,63 +122,10 @@ def _issue_or_404(run: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
 
 
 def _claim(sid: str) -> threading.Event:
-    with _active_lock:
-        if sid in _active:
-            raise HTTPException(status_code=409, detail="This thread is already answering; wait for it or stop it.")
-        event = threading.Event()
-        _active[sid] = event
-        return event
-
-
-def _release(sid: str) -> None:
-    with _active_lock:
-        _active.pop(sid, None)
-
-
-def _disk_text(active_file: Optional[str]) -> Optional[str]:
-    """The open file as it is on disk now (None when it can't be read), LF-normalized."""
-    if not active_file or not active_file.lower().endswith(".md"):
-        return None
     try:
-        return storage.read_input_file(active_file).replace("\r\n", "\n")
-    except (OSError, ValueError):
-        return None
-
-
-PREFLUSH_SKIPPED_MESSAGE = (
-    "Your open file changed on disk while this turn waited, so your unsaved text was not written "
-    "over it; the turn reads the file as it is now."
-)
-
-
-def _preflush(active_file: Optional[str], content: Optional[str], seen_on_disk: Optional[str] = None) -> str:
-    """Write the editor's unsaved text first, so the turn reads what the author sees.
-
-    `content` is the editor text from when the author pressed Send, and `seen_on_disk` is the file
-    as it was on disk then. A writing turn can wait minutes for the write lease; if another turn
-    (or the author) changed the file meanwhile, writing the old buffer would silently undo that
-    change, so the flush is skipped. Returns "written", "unchanged", "skipped" or "none".
-    """
-    if not active_file or content is None or not active_file.lower().endswith(".md"):
-        return "none"
-    text = content.replace("\r\n", "\n")
-    try:
-        current = storage.read_input_file(active_file).replace("\r\n", "\n")
-    except FileNotFoundError:
-        current = None
-    except (OSError, ValueError) as e:
-        print(f"[Review thread] pre-flush skipped: {type(e).__name__}")
-        return "none"
-    if current == text:
-        return "unchanged"
-    if seen_on_disk is not None and current != seen_on_disk:
-        return "skipped"
-    try:
-        storage.update_input_file(active_file, text)
-    except (OSError, ValueError) as e:
-        print(f"[Review thread] pre-flush skipped: {type(e).__name__}")
-        return "none"
-    return "written"
+        return claim_turn(sid)
+    except TurnBusy as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 def _read_failure(rel: str, exc: BaseException) -> HTTPException:
@@ -195,18 +135,6 @@ def _read_failure(rel: str, exc: BaseException) -> HTTPException:
     if isinstance(exc, PermissionError) or "Access denied" in str(exc):
         return HTTPException(status_code=403, detail=f"Access denied: {rel}")
     return HTTPException(status_code=400, detail=f"Could not read {rel}: {safe_error(exc)}")
-
-
-def _turn_record(req: ReviewThreadRequest, **fields: Any) -> Dict[str, Any]:
-    record = {
-        "mode": req.mode,
-        "message": req.message.strip(),
-        "selected_text": (req.selected_text or "").strip() or None,
-    }
-    record.update(fields)
-    if isinstance(record.get("reply"), str):
-        record["reply"] = record["reply"][: threads.MAX_REPLY_CHARS]
-    return record
 
 
 def _finish(run_id: str, key: str, record: Dict[str, Any]) -> Dict[str, Any]:
@@ -256,23 +184,6 @@ def _bridge_directive(mode: str, endpoint: bool) -> str:
     return DISCUSS_BRIDGE_DIRECTIVE if mode == "discuss" else WRITE_BRIDGE_DIRECTIVE
 
 
-def _thread_limits(settings: Dict[str, Any], harness_id: str):
-    limits = watchdog_limits(settings, harness_id, wall_clock_s=THREAD_WALL_CLOCK_S)
-    # Run-level wall_clock_s (default 15m) must not override the 5m thread default;
-    # only an explicit thread_wall_clock_s setting overrides it.
-    limits.wall_clock_s = THREAD_WALL_CLOCK_S
-    raw = settings.get("review_watchdogs") if isinstance(settings.get("review_watchdogs"), dict) else {}
-    layers = [raw, raw.get(harness_id) if isinstance(raw.get(harness_id), dict) else {}]
-    for layer in layers:
-        try:
-            value = float(layer.get("thread_wall_clock_s") or 0)
-        except (TypeError, ValueError):
-            value = 0
-        if value > 0:
-            limits.wall_clock_s = value
-    return limits
-
-
 def _harness_prompt(run_id: str, run: Dict[str, Any], key: str, req: ReviewThreadRequest,
                     resume_id: Optional[str], turns: List[Dict[str, Any]], bridge: bool, endpoint: bool = True):
     briefing = "" if resume_id else threads.harness_briefing(run_id, run, key)
@@ -293,173 +204,25 @@ def _lease_label(run: Dict[str, Any], key: str) -> str:
     return "General" if key == "general" else key
 
 
-def _log_changeset_capture(req: ReviewThreadRequest, key: str, sid: str, manifest: Dict[str, Any], tier: str) -> None:
-    """Zero-token computed telemetry entry for a captured changeset (design 11.1)."""
-    files = [f["path"] for f in (manifest.get("files") or [])]
-    assist._log_simple_assist(
-        mode="review_thread",
-        session_id=sid,
-        system_prompt="",
-        user_prompt="",
-        response=f"Captured changeset {manifest['id']} ({len(files)} file(s): {', '.join(files)})",
-        instruction=req.message,
-        success=True,
-        model_used="computed",
-        run_id=req.run_id,
-        issue_id=key,
-        thread_id=sid,
-        stage="changeset",
-        tier=tier,
-        changeset_ids=[manifest["id"]],
-        computed=True,
-    )
-
-
-def _discuss_capture_args(req: ReviewThreadRequest, result: HarnessTurnResult) -> Dict[str, Any]:
-    """Capture options for Discuss turns, which hold no lease: ignore the author's own saves."""
-    if req.mode != "discuss":
-        return {}
-    return {"exclude_own_saves": True, "written_paths": list(result.written_paths or [])}
-
-
-async def _harness_turn(req: ReviewThreadRequest, run: Dict[str, Any], key: str, harness_id: str,
-                        stop: threading.Event, request: Request) -> AsyncIterator[Dict[str, str]]:
+def _harness_turn(req: ReviewThreadRequest, run: Dict[str, Any], key: str, harness_id: str,
+                  stop: threading.Event, request: Request) -> AsyncIterator[Dict[str, str]]:
     run_id = req.run_id
-    seen_on_disk = _disk_text(req.active_file)  # before any lease wait (see _preflush)
-    sid = threads.thread_session_id(run_id, key)
-    settings = storage.get_settings()
-    workspace = str(storage.workspace_dir.resolve())
-    mcp_cfg = None
-    started = time.perf_counter()
-    turns = threads.load_turns(run_id, key)
-    turn_num = len(turns) + 1
-    yield _sse({"status": "thread_start", "issue_id": key, "thread_id": sid, "turn": turn_num})
-    needs_lease = req.mode in ("propose", "apply")
-    lease_ticket = cs.workspace_write_lease.take(sid, _lease_label(run, key)) if needs_lease else None
-    try:
-        if lease_ticket is not None:
-            async for ev in cs.wait_for_write_lease(lease_ticket, stop, request.is_disconnected):
-                yield _sse(ev)
-            if stop.is_set():
-                yield _sse(_finish(run_id, key, _turn_record(req, reply="", status="stopped", harness=harness_id, tier="agent")))
-                return
-        # Pre-flush runs AFTER acquiring the write lease (design 6.4)
-        if _preflush(req.active_file, req.content, seen_on_disk) == "skipped":
-            yield _sse({"status": "progress", "message": PREFLUSH_SKIPPED_MESSAGE})
-        capture = cs.ChangesetCapture(storage.workspace_dir.resolve())
-        capture.snapshot_before()
-        # The bridge is always attached: without an endpoint it offers search and the issue tools only
-        endpoint = is_endpoint_configured()
-        try:
-            mcp_cfg = create_ephemeral_mcp_config(sid, harness_id=harness_id, native=not endpoint)
-        except OSError as e:
-            print(f"[Review thread] Could not attach the MCP bridge: {type(e).__name__}")
-        bridge = mcp_cfg is not None
-        resume_id = storage.get_harness_session(sid, harness_id)
-        # Fork optimization (design 6.2): on first turn, fork the review run's session if harness supports fork_flag
-        run_session_id = (run.get("run") or {}).get("harness_session_id")
-        fork_supported = bool(HARNESS_DESCRIPTORS.get(harness_id, {}).get("fork_flag"))
-        use_fork = (not resume_id) and bool(run_session_id) and fork_supported
-        effective_resume = run_session_id if use_fork else resume_id
-        # Always pass `resume_id` (NOT `effective_resume`) to `_harness_prompt` so a forked
-        # first turn still receives the issue JSON, decisions, and scope rules (C1).
-        prompt, logged, parts = _harness_prompt(run_id, run, key, req, resume_id, turns, bridge, endpoint)
-        argv = assist._resolve_harness_argv(harness_id, prompt, workspace, mode="chat", resume_id=effective_resume,
-                                            mcp_config_path=str(mcp_cfg) if mcp_cfg else None, fork=use_fork)
-        watchdog = HarnessWatchdog(_thread_limits(settings, harness_id))
-        watchdog.bridge = False  # a discussion records no findings, so text volume says nothing
-        result = HarnessTurnResult()
-        env = {"MARGIN_WORKSPACE_DIR": workspace, "MARGIN_SESSION_ID": sid,
-               **harness_mcp_env(harness_id, str(mcp_cfg) if mcp_cfg else None)}
-        write_shared_session_marker(sid, storage.workspace_dir)
-        try:
-            async for event in stream_harness_turn(harness_id, argv, workspace, stop, result, extra_env=env,
-                                                   runner=assist.run_harness, watchdog=watchdog,
-                                                   is_disconnected=request.is_disconnected):
-                if event.get("status") == "tool" and event.get("path"):
-                    capture.on_write_tool(event.get("path"))
-                yield _sse(event)
-        except Exception:
-            if use_fork:
-                review_runs.update_run(run_id, {"harness_session_id": None})
-            elif resume_id:
-                storage.clear_harness_session(sid, harness_id)
-            raise
-        interrupted = result.stopped or bool(result.watchdog_reason)
-        auto_accept = bool(settings.get("review_auto_accept", False))
-        if result.returncode != 0 and not interrupted:
-            # Capture any partial edits written before failure so nothing is orphaned on disk
-            partial_manifest = capture.capture_after(run_id, key, turn_num, req.mode, auto_accept=False,
-                                                    **_discuss_capture_args(req, result))
-            if partial_manifest:
-                _log_changeset_capture(req, key, sid, partial_manifest, "agent")
-                yield _sse({"status": "changeset", "changeset": partial_manifest})
-            if use_fork:
-                review_runs.update_run(run_id, {"harness_session_id": None})
-            elif resume_id:
-                storage.clear_harness_session(sid, harness_id)
-            raise exit_error(harness_id, result)
-        if result.session_id:
-            storage.set_harness_session(sid, harness_id, result.session_id)
-        manifest = capture.capture_after(
-            run_id, key, turn_num, req.mode,
-            auto_accept=auto_accept and req.mode == "apply",
-            **_discuss_capture_args(req, result),
-        )
-        changeset_ids: List[str] = []
-        if manifest:
-            changeset_ids.append(manifest["id"])
-            _log_changeset_capture(req, key, sid, manifest, "agent")
-            yield _sse({"status": "changeset", "changeset": manifest})
-        if req.mode == "discuss" and (result.did_write or manifest):
-            written = sorted(set(result.written_paths or []) | ({f["path"] for f in manifest["files"]} if manifest else set()))
-            yield _sse({"status": "write_warning", "paths": written,
-                        "message": "The agent wrote to files during a Discuss turn. Kept as a pending changeset for review."})
-        status = "watchdog" if result.watchdog_reason else ("stopped" if result.stopped else "ok")
-        finish_running_tools(result.tool_calls, datetime.now(timezone.utc).replace(tzinfo=None).isoformat())
-        log = _log_harness_turn(req, key, sid, harness_id, argv, logged, parts, result, watchdog, started, status,
-                                changeset_ids=changeset_ids or None)
-        record = _turn_record(req, reply=result.output.strip(), status=status, harness=harness_id, tier="agent",
-                              log_id=log.get("id"), tools=len(result.tool_calls),
-                              note=result.watchdog_reason, written_paths=result.written_paths or None,
-                              changeset_ids=changeset_ids or None)
-        yield _sse(_finish(run_id, key, record))
-    finally:
-        if lease_ticket is not None:
-            cs.workspace_write_lease.release(lease_ticket)
-        clear_shared_session_marker(sid)
-        if mcp_cfg:
-            cleanup_ephemeral_mcp_config(mcp_cfg)
 
+    def prompt(ctx: PromptContext):
+        return _harness_prompt(run_id, run, key, req, ctx.resume_id, ctx.turns, ctx.bridge, ctx.endpoint)
 
-def _log_harness_turn(req, key, sid, harness_id, argv, logged, parts, result: HarnessTurnResult,
-                      watchdog: HarnessWatchdog, started: float, status: str,
-                      changeset_ids: Optional[List[str]] = None) -> Dict[str, Any]:
-    model = ((storage.get_settings().get("harnesses") or {}).get(harness_id) or {}).get("model")
-    prompt_tokens = result.prompt_tokens or max(1, len(logged) // 4)
-    completion_tokens = result.completion_tokens or (max(1, len(result.output) // 4) if result.output else 0)
-    return assist._log_simple_assist(
-        mode="review_thread",
-        session_id=sid,
-        system_prompt=command_for_log(argv),
-        user_prompt=logged,
-        response=result.output,
-        instruction=req.message,
-        selected_text=req.selected_text,
-        success=status == "ok" and not result.saw_error_text,
-        model_used=f"{harness_id}:{model or 'default'}",
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        total_tokens=prompt_tokens + completion_tokens,
-        thinking_output=result.thinking or None,
-        tool_calls=result.tool_calls or None,
-        duration_s=round(time.perf_counter() - started, 2),
-        context_window=HARNESS_DESCRIPTORS.get(harness_id, {}).get("context_window"),
-        run_id=req.run_id, issue_id=key, thread_id=sid, stage="thread_turn", tier="agent",
-        guard=watchdog.guard_info() if watchdog.tripped else None,
-        changeset_ids=changeset_ids,
-        context_parts=parts,
+    turn = AgentTurn(
+        home_id=run_id, key=key, harness_id=harness_id, mode=req.mode, message=req.message,
+        selected_text=req.selected_text, content=req.content, active_file=req.active_file,
+        log_mode="review_thread", label=_lease_label(run, key), build_prompt=prompt,
+        finish=lambda record: _finish(run_id, key, record),
+        writes=req.mode in ("propose", "apply"),
+        auto_accept=req.mode == "apply" and bool(storage.get_settings().get("review_auto_accept", False)),
+        # A first turn forks the review run's own conversation when the harness can
+        fork_from=(run.get("run") or {}).get("harness_session_id"),
+        drop_fork=lambda: review_runs.update_run(run_id, {"harness_session_id": None}),
     )
+    return run_agent_turn(turn, stop, request)
 
 
 # ---------------------------------------------------------------------------
@@ -917,18 +680,13 @@ async def review_thread_turn(req: ReviewThreadRequest, request: Request):
 
 @router.post("/thread/{thread_id}/stop")
 def stop_review_thread(thread_id: str):
-    with _active_lock:
-        event = _active.get(thread_id)
-    if event:
-        event.set()
-    return {"status": "ok", "running": bool(event)}
+    return {"status": "ok", "running": stop_turn(thread_id)}
 
 
 @router.get("/runs/{run_id}/threads")
 def list_review_threads(run_id: str):
     _load_run(run_id)
-    with _active_lock:
-        running = set(_active)
+    running = running_turns()
     return [{**t, "running": t["session_id"] in running} for t in threads.list_threads(run_id)]
 
 
@@ -937,8 +695,7 @@ def get_review_thread(run_id: str, issue_id: str):
     run = _load_run(run_id)
     _issue_or_404(run, issue_id)
     thread = threads.get_thread(run_id, issue_id)
-    with _active_lock:
-        thread["running"] = thread["session_id"] in _active
+    thread["running"] = thread["session_id"] in running_turns()
     return thread
 
 

@@ -198,7 +198,7 @@ def env(tmp_path):
     patches = [patch(f"{mod}.storage", e.st) for mod in (
         "api.routers.review", "api.services.review_service", "api.services.review_runs", "api.routers.assist",
         "api.services.review_capabilities", "api.routers.review_runs", "api.services.harness_mcp",
-        "api.routers.review_threads",
+        "api.routers.review_threads", "api.services.agent_turn",
     )]
     patches.append(patch("api.routers.review._log_simple_assist", side_effect=e.fake_log))
     for p in patches:

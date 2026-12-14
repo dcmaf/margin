@@ -1,40 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, Check, Crosshair, FileDiff, FilePlus2, GitFork, Lightbulb, Loader2, RotateCcw, Search, Send, Sparkles, Square, Wrench, X } from 'lucide-react'
+import { Activity, AlertTriangle, Check, Crosshair, FilePlus2, GitFork, Lightbulb, Loader2, Search, Send, Sparkles, Square, X } from 'lucide-react'
 import { useReviewIssueStore, type ReviewIssue } from '../../stores/reviewIssueStore'
-import { GENERAL_THREAD, emptyThread, useThreadStore, type PendingTurn, type ThreadState } from '../../stores/threadStore'
-import { reassembleLoggedPrompts, splitThread, type ThreadMode, type ThreadTurn } from '../../lib/reviewThreadApi'
+import { GENERAL_THREAD, emptyThread, useThreadStore, type ThreadState } from '../../stores/threadStore'
+import { splitThread, type ThreadMode, type ThreadTurn } from '../../lib/reviewThreadApi'
 import {
-  acceptAllCopy,
   applyFollowup,
-  changesetDecisions,
   locateFollowup,
-  SUPERSEDED_NOTE,
   type ChangesetManifest,
   type FollowupCandidate,
 } from '../../lib/reviewChangesetApi'
 import { applyChangesetToOpenFile } from '../../lib/applyHarnessResult'
 import { beginWritingTurn } from '../../lib/aiRunGuard'
 import { saveCurrentFile } from '../../lib/saveFile'
-import { API_BASE } from '../../lib/api'
+import { TURN_STATUS_LABEL } from '../../lib/threadState'
+import { openTurnLog } from '../../lib/turnLog'
 import { toast } from '../../stores/toastStore'
 import type { AssistLogEntry } from '../AssistTelemetryModal'
 import { renderMarkdown } from '../markdownNodes'
 import { suggestFixPrompt } from '../../lib/threadSuggestPrompt'
 import { useEditorStore } from '../../stores/editorStore'
-import { ThinkingDropdown } from '../ThinkingDropdown'
 import { useInputHeight } from '../../hooks/useInputHeight'
 import { InputResizeHandle } from '../InputResizeHandle'
+import { ChangesetCard } from '../threads/ChangesetCard'
+import { AuthorBubble, LiveTurn, SelectionQuote, ThreadNotices } from '../threads/ThreadParts'
 import { ClampedText } from './ClampedText'
 
 const THREAD_INPUT_HEIGHT_KEY = 'margin-thread-input-height'
-
-const TURN_STATUS_LABEL: Record<ThreadTurn['status'], string | null> = {
-  ok: null,
-  stopped: 'Stopped',
-  cut_short: 'Cut short',
-  watchdog: 'Stopped by a watchdog',
-  failed: 'Failed',
-}
 
 export interface ReviewThreadViewProps {
   issueId: string
@@ -42,154 +33,6 @@ export interface ReviewThreadViewProps {
   onJump: (issue: ReviewIssue) => void
   /** Opens the telemetry inspector on a turn's log, with its stored prompt parts put back. */
   onOpenTelemetry?: (log: AssistLogEntry) => void
-}
-
-const LOG_FETCH_TIMEOUT_MS = 10000
-
-function isLogEntry(value: unknown): value is AssistLogEntry {
-  return typeof value === 'object' && value !== null && typeof (value as { id?: unknown }).id === 'string'
-}
-
-/** Reads a turn's log and reassembles the prompt parts stored once per thread (design 11.3). */
-async function loadTurnLog(logId: string): Promise<AssistLogEntry | null> {
-  const res = await fetch(`${API_BASE}/api/assist/simple/logs?include_computed=false`, { signal: AbortSignal.timeout(LOG_FETCH_TIMEOUT_MS) })
-  if (!res.ok) return null
-  const logs: unknown = await res.json()
-  const log = Array.isArray(logs) ? logs.find((l): l is AssistLogEntry => isLogEntry(l) && l.id === logId) : undefined
-  const runId = useThreadStore.getState().runId
-  if (!log || !runId) return log ?? null
-  const [system, user] = await reassembleLoggedPrompts(runId, [log.system_prompt || '', log.user_prompt || ''])
-  return { ...log, system_prompt: system, user_prompt: user }
-}
-
-function SelectionQuote({ text }: { text: string }) {
-  return (
-    <div className="border-l-2 border-[var(--accent-brown)] pl-1.5 text-[10.5px] italic text-[var(--text-secondary)] line-clamp-3 whitespace-pre-wrap">
-      {text}
-    </div>
-  )
-}
-
-function AuthorBubble({ message, selectedText }: PendingTurn) {
-  return (
-    <div className="self-end max-w-[90%] flex flex-col gap-1 px-2 py-1.5 rounded-[8px] bg-[var(--bg-bubble)] text-[11.5px] text-[var(--text-heading)]">
-      {selectedText && <SelectionQuote text={selectedText} />}
-      <div className="whitespace-pre-wrap select-text">{message}</div>
-    </div>
-  )
-}
-
-function ChangesetCard({
-  changeset,
-  onOpenDiff,
-}: {
-  changeset: ChangesetManifest
-  onOpenDiff: (id: string) => void
-}) {
-  const [busy, setBusy] = useState(false)
-  const resolveChangeset = useThreadStore(s => s.resolveChangeset)
-  const showProposedChange = useThreadStore(s => s.showProposedChange)
-  const isPending = changeset.status === 'pending' || changeset.status === 'partial'
-  const decisions = changesetDecisions(changeset.files)
-  const acceptCopy = acceptAllCopy(decisions)
-
-  const handleResolve = async (accept: boolean) => {
-    setBusy(true)
-    try {
-      // Accepting never re-accepts what the author rejected hunk by hunk in the diff
-      await resolveChangeset(changeset.id, { accept, keepRejected: accept })
-      toast.success(accept ? (decisions.rejected > 0 ? 'Remaining changes accepted.' : 'Changeset accepted.') : 'Changeset reverted.')
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not update changeset.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div
-      data-testid={`changeset-card-${changeset.id}`}
-      className="flex flex-col gap-1.5 p-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px]"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 font-medium text-[var(--text-heading)]">
-          <FileDiff className="w-3.5 h-3.5 text-[var(--accent-brown)] shrink-0" />
-          <span>
-            Changes{changeset.turn > 0 ? ` from turn ${changeset.turn}` : ''} · {changeset.files.length} {changeset.files.length === 1 ? 'file' : 'files'}
-          </span>
-        </span>
-        <span
-          className="px-1.5 py-0.2 rounded border border-[var(--border-subtle)] text-[9.5px] uppercase text-[var(--text-muted)]"
-          title={changeset.status === 'superseded' ? SUPERSEDED_NOTE : undefined}
-        >
-          {changeset.status}
-        </span>
-      </div>
-      {changeset.status === 'superseded' && (
-        <div data-testid={`changeset-superseded-${changeset.id}`} className="pl-1 text-[10.5px] text-[var(--text-muted)]">
-          A later turn or edit rewrote these passages, so there is nothing to accept or reject.
-        </div>
-      )}
-      <div className="flex flex-col gap-0.5 pl-1">
-        {changeset.files.map(f => (
-          <div key={f.path} className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-secondary)]">
-            <button
-              type="button"
-              data-testid={`changeset-show-${f.path}`}
-              onClick={() => void showProposedChange(f.path)}
-              title={isPending ? 'Show the proposed change in the document' : 'Open this file'}
-              className="truncate font-mono text-[10px] hover:text-[var(--text-heading)] hover:underline cursor-pointer"
-            >
-              {f.path}
-            </button>
-            <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{f.summary}</span>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center gap-1.5 pt-0.5">
-        {/* Reviewing comes first: accepting everything unseen is the exception, not the default */}
-        <button
-          type="button"
-          data-testid={`changeset-open-diff-${changeset.id}`}
-          onClick={() => onOpenDiff(changeset.id)}
-          title="See each change before and after, and accept or reject them one by one"
-          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] cursor-pointer ${
-            isPending
-              ? 'font-medium bg-[var(--text-accent)] text-[var(--text-inverse)] hover:opacity-90'
-              : 'bg-[var(--bg-hover)] text-[var(--text-heading)] hover:bg-[var(--border)]'
-          }`}
-        >
-          <FileDiff className="w-3 h-3" />
-          <span>{isPending ? 'Review changes' : 'Diff'}</span>
-        </button>
-        {isPending && (
-          <>
-            <button
-              type="button"
-              data-testid={`changeset-card-accept-${changeset.id}`}
-              disabled={busy || (decisions.rejected > 0 && decisions.pending === 0)}
-              onClick={() => void handleResolve(true)}
-              title={acceptCopy.title}
-              className="flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
-            >
-              <Check className="w-3 h-3" />
-              <span>{acceptCopy.label}</span>
-            </button>
-            <button
-              type="button"
-              data-testid={`changeset-card-reject-${changeset.id}`}
-              disabled={busy}
-              onClick={() => void handleResolve(false)}
-              className="flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-bg)] disabled:opacity-40 cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reject all</span>
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  )
 }
 
 function TurnView({
@@ -217,6 +60,8 @@ function TurnView({
 }) {
   const label = TURN_STATUS_LABEL[turn.status]
   const changesets = useThreadStore(s => s.changesets)
+  const resolveChangeset = useThreadStore(s => s.resolveChangeset)
+  const showProposedChange = useThreadStore(s => s.showProposedChange)
   const turnChangesets = (turn.changesetIds ?? [])
     .map(id => changesets[id])
     .filter((c): c is ChangesetManifest => Boolean(c))
@@ -278,7 +123,7 @@ function TurnView({
         </div>
       )}
       {turnChangesets.map(cs => (
-        <ChangesetCard key={cs.id} changeset={cs} onOpenDiff={onOpenDiff} />
+        <ChangesetCard key={cs.id} changeset={cs} onOpenDiff={onOpenDiff} onResolve={resolveChangeset} onShow={path => void showProposedChange(path)} />
       ))}
       {turn.splitSteps && turn.splitSteps.length > 0 && (
         <div className="flex items-center gap-1 flex-wrap">
@@ -303,35 +148,6 @@ function TurnView({
             {label && turn.note ? `: ${turn.note}` : ''}
             {turn.writtenPaths.length > 0 ? ` Wrote ${turn.writtenPaths.join(', ')}.` : ''}
           </span>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function LiveTurn({ thread }: { thread: ThreadState }) {
-  if (!thread.pending) return null
-  return (
-    <div data-testid="thread-live-turn" className="flex flex-col gap-1.5">
-      <AuthorBubble {...thread.pending} />
-      {thread.streamThinking && <ThinkingDropdown text={thread.streamThinking} title="Thinking" defaultOpen={false} isStreaming />}
-      {thread.tools.length > 0 && (
-        <div className="flex flex-col gap-0.5">
-          {thread.tools.slice(-4).map((tool, i) => (
-            <div key={`${tool.name}-${i}`} className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] truncate">
-              <Wrench className="w-2.5 h-2.5 shrink-0" />
-              <span className="truncate">{tool.name}{tool.detail ? ` · ${tool.detail}` : ''}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      {thread.streamText && (
-        <div className="text-[11.5px] leading-relaxed text-[var(--text-heading)] markdown-body">{renderMarkdown(thread.streamText)}</div>
-      )}
-      {thread.status && (
-        <div data-testid="thread-status" className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
-          <Loader2 className="w-3 h-3 animate-spin" />
-          <span>{thread.status}</span>
         </div>
       )}
     </div>
@@ -779,20 +595,8 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
   const scrollRef = useRef<HTMLDivElement>(null)
   const turnCount = thread.turns.length
 
-  const inspect = onOpenTelemetry
-    ? async (turn: ThreadTurn) => {
-        if (!turn.logId) return
-        try {
-          const log = await loadTurnLog(turn.logId)
-          if (log) onOpenTelemetry(log)
-          else toast.error("This turn's log is no longer stored.")
-        } catch (err) {
-          toast.error(err instanceof Error ? `Could not open telemetry: ${err.message}` : 'Could not open telemetry.')
-        }
-      }
-    : undefined
-
   const runId = useThreadStore(s => s.runId)
+  const inspect = onOpenTelemetry ? (turn: ThreadTurn) => openTurnLog(turn, runId, onOpenTelemetry) : undefined
   const changesets = useThreadStore(s => s.changesets)
   const sendTurn = useThreadStore(s => s.sendTurn)
   const openThread = useThreadStore(s => s.openThread)
@@ -850,17 +654,7 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
           )
         })}
         <LiveTurn thread={thread} />
-        {thread.warning && (
-          <div data-testid="thread-warning" className="flex items-start gap-1 px-2 py-1 rounded-[6px] bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)]">
-            <AlertTriangle className="w-3 h-3 shrink-0 mt-px text-[var(--accent-brown)]" />
-            <span>{thread.warning}</span>
-          </div>
-        )}
-        {thread.error && (
-          <div data-testid="thread-error" role="alert" className="px-2 py-1 rounded-[6px] bg-[var(--danger-bg)] text-[10.5px] text-[var(--danger)]">
-            {thread.error}
-          </div>
-        )}
+        <ThreadNotices warning={thread.warning} error={thread.error} />
       </div>
       <Composer issueId={issueId} thread={thread} />
     </div>

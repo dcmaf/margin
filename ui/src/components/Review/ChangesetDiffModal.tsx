@@ -11,6 +11,8 @@ import {
   type ChangesetFileDetail,
   type ChangesetHunk,
   type ChangesetStatus,
+  type EditHunkRequest,
+  type ResolveChangesetRequest,
 } from '../../lib/reviewChangesetApi'
 import { hunkContext, wordDiff, type DiffSegment, type HunkContext } from '../../lib/changesetDiff'
 import { useThreadStore, type ChangesetHunkRef } from '../../stores/threadStore'
@@ -18,11 +20,20 @@ import { useReviewIssueStore } from '../../stores/reviewIssueStore'
 import { threadTabLabel } from '../../lib/threadRouting'
 import { toast } from '../../stores/toastStore'
 
+export interface ChangesetActions {
+  resolveChangeset: (csId: string, req: ResolveChangesetRequest) => Promise<unknown>
+  editChangesetHunk: (csId: string, req: EditHunkRequest) => Promise<unknown>
+}
+
 interface ChangesetDiffModalProps {
   changesetId: string
   runId?: string | null
   /** The change to open at; the first file's top otherwise */
   initialHunk?: ChangesetHunkRef | null
+  /** Where the changes came from, when that is not a review issue */
+  sourceLabel?: string
+  /** Accepting, rejecting and editing; the open review run's by default */
+  actions?: ChangesetActions
   onClose: () => void
 }
 
@@ -236,14 +247,16 @@ function HunkRow({
   )
 }
 
-export const ChangesetDiffModal: React.FC<ChangesetDiffModalProps> = ({ changesetId, runId, initialHunk, onClose }) => {
+export const ChangesetDiffModal: React.FC<ChangesetDiffModalProps> = ({ changesetId, runId, initialHunk, sourceLabel, actions, onClose }) => {
   const [detail, setDetail] = useState<ChangesetDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selectedPath, setSelectedPath] = useState<string | null>(initialHunk?.path ?? null)
   const [busy, setBusy] = useState(false)
-  const resolveChangesetAction = useThreadStore(s => s.resolveChangeset)
-  const editHunkAction = useThreadStore(s => s.editChangesetHunk)
+  const reviewResolve = useThreadStore(s => s.resolveChangeset)
+  const reviewEdit = useThreadStore(s => s.editChangesetHunk)
+  const resolveChangesetAction = actions?.resolveChangeset ?? reviewResolve
+  const editHunkAction = actions?.editChangesetHunk ?? reviewEdit
 
   const showDetail = useCallback((data: ChangesetDetail) => {
     setDetail(data)
@@ -330,7 +343,7 @@ export const ChangesetDiffModal: React.FC<ChangesetDiffModalProps> = ({ changese
   const acceptCopy = acceptAllCopy(decisions)
   const issueId = detail?.manifest.issueId ?? ''
   const issue = useReviewIssueStore(s => (issueId ? s.issues.find(i => i.id === issueId) : undefined))
-  const issueLabel = issue ? threadTabLabel(issue.id, issue) : null
+  const issueLabel = sourceLabel ?? (issue ? threadTabLabel(issue.id, issue) : null)
   const activeFile: ChangesetFileDetail | undefined = detail?.files.find(f => f.path === selectedPath) ?? detail?.files[0]
 
   return createPortal(

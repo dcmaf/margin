@@ -12,7 +12,7 @@ import pytest
 
 import margin_mcp_server
 from api.routers import assist, review as review_router, review_threads as thread_router
-from api.services import endpoint_queue as eq, review_runs, review_thread_ops as ops, review_threads as threads
+from api.services import agent_turn, endpoint_queue as eq, review_runs, review_thread_ops as ops, review_threads as threads
 from api.services.file_storage import FileStorageService
 
 RUN_ID = "rev_regress"
@@ -24,7 +24,7 @@ def ws(tmp_path, monkeypatch):
     fs = FileStorageService(str(tmp_path))
     fs.workspace_dir = tmp_path
     fs.outputs_dir = tmp_path / "outputs"
-    for mod in (review_runs, threads, ops, assist, thread_router):
+    for mod in (review_runs, threads, ops, assist, agent_turn, thread_router):
         monkeypatch.setattr(mod, "storage", fs)
     (tmp_path / "chapters").mkdir(parents=True, exist_ok=True)
     (tmp_path / "chapters" / "01.md").write_text("She glanced at the door.\n\nHe nodded.\n", encoding="utf-8")

@@ -21,8 +21,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from api.services import review_runs
+from api.services.thread_homes import home_dir
 from api.services.file_storage import storage
-from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS
+from api.services.folder_rules import NON_STORY_FOLDERS, NOT_ESTABLISHED_FOLDERS
 
 GENERAL = "general"
 TURN_STATUSES = ("ok", "stopped", "cut_short", "watchdog", "failed")
@@ -71,7 +72,7 @@ def thread_session_id(run_id: str, key: str) -> str:
 
 
 def threads_dir(run_id: str) -> Path:
-    return review_runs.run_dir(run_id) / "threads"
+    return home_dir(run_id) / "threads"
 
 
 def _turns_path(run_id: str, key: str) -> Path:
@@ -83,7 +84,7 @@ def _summary_path(run_id: str, key: str) -> Path:
 
 
 def _parts_dir(run_id: str) -> Path:
-    return review_runs.run_dir(run_id) / "telemetry" / "parts"
+    return home_dir(run_id) / "telemetry" / "parts"
 
 
 def _now() -> str:
@@ -400,16 +401,18 @@ def turn_message(mode: str, message: str, selected_text: Optional[str], changed:
 # Files changed since a time (the "outside this thread" delta, 6.2)
 # ---------------------------------------------------------------------------
 
-def _story_files(root: Path) -> Iterable[Path]:
+def _story_files(root: Path, include_plans: bool = False) -> Iterable[Path]:
+    left_out = NON_STORY_FOLDERS if include_plans else NOT_ESTABLISHED_FOLDERS
     for path in root.rglob("*.md"):
         rel = path.relative_to(root)
         parts = rel.parts
-        if any(p.startswith(".") for p in parts) or (parts and parts[0].lower() in NOT_ESTABLISHED_FOLDERS):
+        if any(p.startswith(".") for p in parts) or (parts and parts[0].lower() in left_out):
             continue
         yield path
 
 
-def changed_since(iso_time: Optional[str], exclude: Iterable[str] = (), limit: int = CHANGED_FILES_LIMIT) -> List[str]:
+def changed_since(iso_time: Optional[str], exclude: Iterable[str] = (), limit: int = CHANGED_FILES_LIMIT,
+                  include_plans: bool = False) -> List[str]:
     """Workspace-relative markdown files modified after `iso_time` (POSIX paths, newest first)."""
     if not iso_time:
         return []
@@ -422,7 +425,7 @@ def changed_since(iso_time: Optional[str], exclude: Iterable[str] = (), limit: i
         return []
     skip = {e.replace("\\", "/") for e in exclude}
     found: List[Tuple[float, str]] = []
-    for path in _story_files(root):
+    for path in _story_files(root, include_plans):
         try:
             mtime = path.stat().st_mtime
         except OSError:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.routers import assist
-from api.routers.review_threads import THREAD_WALL_CLOCK_S, _thread_limits
+from api.services.agent_turn import THREAD_WALL_CLOCK_S, thread_limits
 from api.services import prompt_files
 from api.services.file_storage import FileStorageService
 from api.services.review_letter import LetterSection, mechanical_text
@@ -122,8 +122,8 @@ def test_m5_mechanical_text_separates_tics_from_repetition():
 
 def test_m7_thread_limits_ignores_run_level_wall_clock():
     """Run-level wall_clock_s (15m) must not overwrite the 5m thread default."""
-    limits = _thread_limits({"review_watchdogs": {"wall_clock_s": 900}}, "agy")
+    limits = thread_limits({"review_watchdogs": {"wall_clock_s": 900}}, "agy")
     assert limits.wall_clock_s == THREAD_WALL_CLOCK_S
 
-    explicit = _thread_limits({"review_watchdogs": {"wall_clock_s": 900, "thread_wall_clock_s": 180}}, "agy")
+    explicit = thread_limits({"review_watchdogs": {"wall_clock_s": 900, "thread_wall_clock_s": 180}}, "agy")
     assert explicit.wall_clock_s == 180.0

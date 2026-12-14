@@ -1,6 +1,6 @@
 # Planning threads: design proposal
 
-Status: phase 1 (plans folder) is built on `feat/planning-docs`, 2026-12-14. Phases 2 to 4 are still proposals.
+Status: phases 1 (plans folder) and 2 (planning threads for agent helpers) are built on `feat/planning-docs`, 2026-12-14. Phases 3 and 4 are still proposals.
 
 ## Summary
 
@@ -138,11 +138,19 @@ Endpoint models have no file tools, so Margin builds their prompt each turn, ask
 Each phase is useful on its own and can be its own pull request.
 
 1. **Plans folder** (built). Templates, index, folder rules and prompt labels. The author can plan in ordinary chat with visible files straight away.
-2. **Planning threads for agent helpers.** Shared thread code, the Plans tab, Discuss and Update plan, and change cards.
+2. **Planning threads for agent helpers** (built). Shared thread code, the Plans tab, Discuss and Update plan, and change cards.
 3. **Draft and reconcile.** Draft this chapter, Update plan from chapter, and Commit plan.
 4. **Wider use.** Endpoint support, held edits shown when their chapter is opened, and the review option.
 
 Phase 1 comes first because threads would otherwise fill a folder that search and reviews treat as fact.
+
+What phase 2 settled along the way:
+
+- A conversation can cover several plans, and a plan can have several conversations. Opening a plan continues its latest one.
+- Agents read the plans themselves instead of getting them in the prompt. The first message names the conversation's plans, the story arc and the chapter index. Later messages name the files that changed since the last turn, and the open chapter is never sent.
+- Switching to another agent helper hands it the recent conversation.
+- A plan that the agent creates is added to the conversation.
+- The thread summary prompt is not needed until endpoints are supported, because agent helpers keep their own history.
 
 ### Moving the existing notes
 
@@ -168,8 +176,8 @@ Style rules in the same memory, such as phrases to avoid, belong in `styles/` or
 | Plans grow as the memory file did | Replace-in-place rule, size prompts, and a separate file per chapter |
 | Plans drift from the written chapters | The reconcile step, offered when a draft is accepted |
 | Refactoring breaks review threads | Extract shared code with no behaviour change first, under the existing tests |
-| With the content filter on, an agent may read a sanitized copy of a plan and write that back | Edit by section, and test this path before phase 2 ships |
-| OpenCode runs chat turns with a read-only agent | Use its editing agent for Update plan and Draft turns |
+| With the content filter on, an agent may read a sanitized copy of a plan and write that back | Agents are told to make small edits and never write a placeholder. After each turn Margin counts new placeholders, warns on the change card, and Reject restores the original. Tested with a simulated agent. A placeholder the agent has reworded is not detected. |
+| OpenCode runs chat turns with a read-only agent | Its editing agent is used for Update plan, and for Propose and Apply in review threads, which had the same problem |
 
 ## Alternatives considered
 

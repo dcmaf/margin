@@ -50,6 +50,7 @@ if os.environ.get("MARGIN_CONFIG_DIR", "").strip():
 _REPO_ROOT = str(Path(__file__).resolve().parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+from api.services.filter_tags import REDACTION_TAG_RE as _REDACTION_TAG_RE  # noqa: E402
 from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, PLAN_LABEL, is_plan_path  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -198,11 +199,6 @@ _LEAKED_REASONING_RE = re.compile(
 
 _LEGACY_PLACEHOLDER_TAGS_RE = re.compile(
     r"\[(BODY COMPARISON|PRIVATE MOMENT|BODY INSECURITY|CONDESCENDING APPRAISAL):",
-    re.IGNORECASE,
-)
-
-_REDACTION_TAG_RE = re.compile(
-    r"\[(INTIMATE SCENE|MCP_REDACTED|REDACTED|PRIVATE MOMENT|BODY COMPARISON|BODY INSECURITY|CONDESCENDING APPRAISAL)[^\]]*\]",
     re.IGNORECASE,
 )
 
