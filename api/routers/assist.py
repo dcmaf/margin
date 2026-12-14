@@ -22,6 +22,8 @@ from api.services.assist_helpers import extract_anchor_context, load_simple_prom
 import llm
 import config
 from api.services import context_injector
+from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, PLANS_FOLDER, is_plan_path, plan_header
+from api.services.plan_docs import plans_prompt_block
 from api.services import harness_env
 from api.services import prompt_files
 from api.services.harness_registry import HARNESS_DESCRIPTORS
@@ -1015,16 +1017,16 @@ def _workspace_index_line() -> str:
 
     Pointers, not contents: harnesses read what they need themselves, and the
     manifests tell a fresh agent where characters/chapters/styles and arbitrary
-    user-defined subdirectories live.
+    user-defined subdirectories live. Plans are not story, so they are left
+    out here and described separately (`_plans_block`).
     """
     s = storage.get_settings()
     ignored = set(s.get("ignored_ref_files") or [])
     names = []
     unindexed = []
-    excluded_dirs = {"outputs", "assets", "prompts"}
     try:
         for d in sorted(storage.workspace_dir.iterdir(), key=lambda p: p.name.lower()):
-            if not d.is_dir() or d.name.startswith(".") or d.name.lower() in excluded_dirs:
+            if not d.is_dir() or d.name.startswith(".") or d.name.lower() in NOT_ESTABLISHED_FOLDERS:
                 continue
             expected_manifest_upper = f"{d.name.upper()}.MD"
             manifest_file = next(
@@ -1056,6 +1058,12 @@ def _workspace_index_line() -> str:
     return line
 
 
+def _plans_block(active_path: Optional[str] = None) -> str:
+    """Pointers to the author's future plans, for harness prompts ("" when there are none)."""
+    ignored = set(storage.get_settings().get("ignored_ref_files") or [])
+    return plans_prompt_block(storage.workspace_dir, lambda rel: is_blocked(rel, ignored), active_path)
+
+
 def _inject_pinned_ref_files(system_parts: list, already_seen: set) -> list:
     """Append pinned ref file contents to the system prompt parts list."""
     s = storage.get_settings()
@@ -1076,7 +1084,8 @@ def _inject_pinned_ref_files(system_parts: list, already_seen: set) -> list:
         except Exception:
             continue
         label = available[pp].replace("_", " ").replace(".md", "").upper()
-        system_parts.append(f"--- PINNED CONTEXT: {label} ---\n{content}")
+        header = plan_header(pp) if is_plan_path(pp) else f"--- PINNED CONTEXT: {label} ---"
+        system_parts.append(f"{header}\n{content}")
         already_seen.add(pp)
     return system_parts
 
@@ -1409,6 +1418,8 @@ def run_planner(
     try:
         for f in storage.workspace_dir.glob("*/*.md"):
             folder_name = f.parent.name
+            if folder_name.lower() == PLANS_FOLDER:
+                continue
             if f.name == f"{folder_name.upper()}.md":
                 if is_blocked(f"{folder_name}/{f.name}", ignored_manifests):
                     continue
@@ -1453,14 +1464,15 @@ def build_generator_prompts(
     system_parts = [load_simple_prompt("simple-writer.md")]
     
     available = available_files if available_files is not None else []
-    available_paths = [f['path'] for f in available]
+    # Plans are matched by exact path only: a loose name must not resolve to one.
+    available_paths = [f['path'] for f in available if not is_plan_path(f['path'])]
     
     s = storage.get_settings()
     ignored_paths = set(s.get("ignored_ref_files") or [])
     
     for filepath in context_needed:
         actual_path = filepath
-        if actual_path not in available_paths:
+        if actual_path not in available_paths and not is_plan_path(actual_path):
             matches = difflib.get_close_matches(filepath, available_paths, n=1, cutoff=0.5)
             if matches:
                 actual_path = matches[0]
@@ -1566,7 +1578,10 @@ def _compose_chat_prompts(payload: SimpleAssistRequest, message: str,
         full_system = "\n\n".join(parts)
 
     if content:
-        if payload.active_filename:
+        if payload.active_file_path and is_plan_path(payload.active_file_path):
+            full_system += (f"\n\nHere is the plan the user is currently viewing: {payload.active_file_path}\n"
+                            f"{plan_header(payload.active_file_path)}\n{content}")
+        elif payload.active_filename:
             full_system += f"\n\nHere is the file the user is currently viewing: {payload.active_filename}\n{content}"
         else:
             full_system += f"\n\nHere is the user's document for context:\n{content}"
@@ -1690,6 +1705,9 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                     index_line = _workspace_index_line()
                     if index_line:
                         user_parts.append(index_line)
+                    plans_block = _plans_block(active_path)
+                    if plans_block:
+                        user_parts.append(plans_block)
                     user_prompt = "\n\n".join(user_parts)
                     # Standing instructions (the deliverable — edit files, not
                     # reply — and taste) live in prompts/harness-edit.md,
@@ -1713,6 +1731,9 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                     index_line = _workspace_index_line()
                     if index_line:
                         parts.append(index_line)
+                    plans_block = _plans_block(active_path)
+                    if plans_block:
+                        parts.append(plans_block)
                     parts.append(f"--- USER MESSAGE ---\n{user_message}")
                     harness_prompt = "\n\n".join(parts)
                     if endpoint_active:
@@ -1828,10 +1849,14 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                     context_needed = []
                     query = payload.message
 
+                # Plans are intentions, not story: an edit uses one only when the author tags it.
+                tagged_paths = _tagged_paths(payload)
+                context_needed = [p for p in context_needed if not is_plan_path(p) or p in tagged_paths]
+
                 # Union explicit tags so the generator always sees them, even
                 # if the planner omitted them. Order: planner picks first,
                 # then any missing tagged paths appended.
-                for p in _tagged_paths(payload):
+                for p in tagged_paths:
                     if p not in context_needed:
                         context_needed.append(p)
 

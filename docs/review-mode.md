@@ -373,7 +373,7 @@ Every harness review and thread gets Margin's MCP bridge, so the harness can use
 
 - **`margin_search`:** keyword search over every scene in the workspace. For continuity it can be limited to chapters before the one under review. The harness uses it to find the earlier passage that establishes a fact (where Ada left the lamp, how many moorings the harbour has) without reading whole chapters.
   - **Continuity audits must use it.** Chapter summaries leave out most details, so an agent that relies on them can miss a contradiction. Margin counts the searches. If a *Continuity audit* ran fewer than four different ones, Margin asks the same session once to check more details before it shows the results. If searches are still missing, the run notes say so. The first chapter has nothing earlier to search, so it is exempt.
-- **`margin_get_manifests`:** every folder manifest in one call.
+- **`margin_get_manifests`:** every folder manifest in one call. Like `margin_search`, it leaves out `plans/` unless asked for that folder, so an unwritten event isn't mistaken for one that happened.
 - **Recording tools:** in reviews, findings are recorded as they are found, so a stopped run keeps them and the issue cap is enforced. In threads, issues can be added, updated or resolved.
 
 With an endpoint configured, the bridge also offers its model-backed tools: privacy-filtered reading, fact extraction and continuity audits. Without one, the harness reads files with its own tools and the bridge offers only the tools above, none of which call a model.

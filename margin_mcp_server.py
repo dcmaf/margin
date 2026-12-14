@@ -46,6 +46,12 @@ except ImportError:
 if os.environ.get("MARGIN_CONFIG_DIR", "").strip():
     _CONFIG_DIR = Path(os.environ["MARGIN_CONFIG_DIR"].strip())
 
+# This script runs standalone, so make the repo importable before using shared code.
+_REPO_ROOT = str(Path(__file__).resolve().parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, PLAN_LABEL, is_plan_path  # noqa: E402
+
 # ---------------------------------------------------------------------------
 # 1. In-Memory & Persistent Caching State
 # ---------------------------------------------------------------------------
@@ -1359,6 +1365,8 @@ def _safe_resolve(relative_path: str) -> Path:
             matches = [
                 m for m in workspace.glob(f"**/{fname}")
                 if "outputs" not in m.parts and not any(part.startswith(".") for part in m.parts)
+                # A loose name never resolves to a plan: it would pass for the chapter it plans.
+                and not is_plan_path(m.relative_to(workspace).as_posix())
             ]
             if matches:
                 target = matches[0].resolve()
@@ -1548,6 +1556,8 @@ def _build_reference_context_block(context_files: Optional[List[str]]) -> str:
         if not text:
             continue
         folder_label = resolved.parent.name.upper() if resolved.parent != workspace else "WORKSPACE"
+        if is_plan_path(rel_posix):
+            folder_label = PLAN_LABEL
         sections.append(f"--- REFERENCE ({folder_label}): {rel_posix} ---\n{text}")
 
     if not sections:
@@ -1747,6 +1757,8 @@ def _resolve_single_chapter(target: Optional[str]) -> Optional[Path]:
     target_name = Path(target_clean).name.lower()
     target_name_md = f"{target_name}.md" if not target_name.endswith(".md") else target_name
     for f in ws.rglob("*.md"):
+        if is_plan_path(f.relative_to(ws).as_posix()):
+            continue
         if f.is_file() and not any(part.startswith(".") for part in f.parts) and "outputs" not in f.parts:
             f_lower = f.name.lower()
             if f_lower == target_name or f_lower == target_name_md:
@@ -2080,11 +2092,13 @@ def margin_get_sanitized_document(relative_path: str) -> str:
 
 
 def margin_get_manifests(folder: str = "") -> str:
-    """Discover and return all <subdir>/<SUBDIR_UPPER>.md manifest files and unindexed subdirectories."""
+    """Discover and return all <subdir>/<SUBDIR_UPPER>.md manifest files and unindexed subdirectories.
+
+    Future plans are returned only for folder="plans", and labelled as not yet written.
+    """
     workspace = get_workspace_dir()
     settings = get_margin_settings()
     ignored = set(settings.get("ignored_ref_files") or [])
-    excluded_dirs = {"outputs", "assets", "prompts"}
 
     target_dirs: List[Path] = []
     if folder and folder.strip():
@@ -2100,7 +2114,7 @@ def margin_get_manifests(folder: str = "") -> str:
             return f"Error: Subdirectory '{folder}' not found in workspace."
     else:
         for d in sorted(workspace.iterdir(), key=lambda p: p.name.lower()):
-            if not d.is_dir() or d.name.startswith(".") or d.name.lower() in excluded_dirs:
+            if not d.is_dir() or d.name.startswith(".") or d.name.lower() in NOT_ESTABLISHED_FOLDERS:
                 continue
             target_dirs.append(d)
 
@@ -2118,7 +2132,8 @@ def margin_get_manifests(folder: str = "") -> str:
                 continue
             sanitized_manifest = margin_get_sanitized_document(rel_manifest)
             if sanitized_manifest.strip():
-                sections.append(f"=== MANIFEST: {rel_manifest} ===\n{sanitized_manifest.strip()}")
+                note = f" ({PLAN_LABEL})" if is_plan_path(rel_manifest) else ""
+                sections.append(f"=== MANIFEST: {rel_manifest}{note} ===\n{sanitized_manifest.strip()}")
         else:
             md_files = sorted(
                 f.relative_to(workspace).as_posix()
@@ -4699,9 +4714,6 @@ def margin_search(
     up_to_chapter: str = "",
 ) -> str:
     """Keyword (BM25) search over workspace scenes; returns ranked, sanitized snippets with line ranges."""
-    repo_root = str(Path(__file__).resolve().parent)
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
     from api.services.review_search_check import log_search
     from api.services.scene_search import SceneIndex, collect_documents
 
@@ -4771,7 +4783,7 @@ TOOL_SCHEMAS = {
             },
             "folder": {
                 "type": "string",
-                "description": "Optional top-level folder to search (e.g. 'chapters', 'characters', 'lore'). Omit to search all.",
+                "description": "Optional top-level folder to search (e.g. 'chapters', 'characters', 'lore'). Omit to search all story material; future plans are searched only with 'plans'.",
             },
             "up_to_chapter": {
                 "type": "string",
@@ -4785,7 +4797,7 @@ TOOL_SCHEMAS = {
         "properties": {
             "folder": {
                 "type": "string",
-                "description": "Optional subfolder within workspace to fetch manifest for (e.g. 'chapters', 'characters', 'styles', or a user-defined folder). Omit to fetch all workspace manifests and discover unindexed subdirectories in one call.",
+                "description": "Optional subfolder within workspace to fetch manifest for (e.g. 'chapters', 'characters', 'styles', or a user-defined folder). Omit to fetch all workspace manifests and discover unindexed subdirectories in one call. Future plans are returned only with 'plans'.",
             }
         },
     },

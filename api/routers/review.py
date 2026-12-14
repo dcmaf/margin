@@ -14,6 +14,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from api.services.file_storage import storage
 from api.services.assist_helpers import load_simple_prompt
+from api.services.folder_rules import reference_file_header
 from api.routers.assist import (
     resolve_simple_assist_client,
     _log_simple_assist,
@@ -665,7 +666,7 @@ def _load_planned_files(st: _EndpointRun, plan: Dict[str, Any]) -> None:
             st.reference_chapters.append(resolved)
     context_files = [r for r in (resolve_file_with_path(c) for c in plan.get("context_needed", [])) if r is not None]
     st.planned_context = [p for p, _ in context_files]
-    st.context_text = "\n\n".join(f"--- REFERENCE FILE: {p} ---\n{t}" for p, t in context_files)
+    st.context_text = "\n\n".join(f"{reference_file_header(p)}\n{t}" for p, t in context_files)
     st.reference_text = "\n\n".join(f'<chapter file="{p}">\n{t}\n</chapter>' for p, t in st.reference_chapters)
 
 
@@ -2502,7 +2503,7 @@ def review_regenerate_endpoint(payload: ReviewRegenerateRequest):
         resolved_ctx = resolve_file_with_path(ctx_path)
         if resolved_ctx is not None:
             context_files_list.append(resolved_ctx)
-    context_text = "\n\n".join(f"--- REFERENCE FILE: {p} ---\n{t}" for p, t in context_files_list)
+    context_text = "\n\n".join(f"{reference_file_header(p)}\n{t}" for p, t in context_files_list)
     reference_chapters = []
     for ch_path in payload.reference_chapters:
         resolved_ch = resolve_file_with_path(ch_path)

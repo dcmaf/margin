@@ -8,6 +8,7 @@ import {
   FileDiff,
   FilePlus,
   FolderPlus,
+  ListTree,
   MoreHorizontal,
   Pencil,
   Trash2,
@@ -35,10 +36,12 @@ import { refreshWorkspaceStatus, refreshDiffBase, normalizeMarkdownText, syncMan
 import { formatManifestTooltip } from '../lib/manifestValidator'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 import { CreateFileModal } from './CreateFileModal'
+import { CreatePlanModal } from './CreatePlanModal'
 import { useReviewIssueStore } from '../stores/reviewIssueStore'
 import { openReviewFor } from '../lib/applyHarnessResult'
 import { retryDelay } from '../lib/backendRetry'
 import { openWorkspaceFile } from '../lib/openFile'
+import { PLANS_FOLDER } from '../lib/plans'
 import {
   getStoredAiPendingEdit,
   getStoredCurrentFilePath,
@@ -531,6 +534,7 @@ export function FileSidebar({
   const [isNewFolderModalOpen, setIsNewFolderModalOpen] = useState(false)
   const [isCreatingFolder, setIsCreatingFolder] = useState(false)
   const [isCreatingFile, setIsCreatingFile] = useState(false)
+  const [isNewPlanModalOpen, setIsNewPlanModalOpen] = useState(false)
 
   const setCurrentFilePath = useEditorStore((s) => s.setCurrentFilePath)
   const removeFile = useEditorStore((s) => s.removeFile)
@@ -1445,13 +1449,13 @@ export function FileSidebar({
             <div className={`relative shrink-0 ${diffMode ? 'hidden' : ''}`} ref={createMenuRef}>
               <button
                 onClick={() => setShowCreateMenu((open) => !open)}
-                aria-label="New file or folder"
+                aria-label="New file, folder or plan"
                 aria-expanded={showCreateMenu}
                 className={`flex items-center justify-center w-7 h-7 shrink-0 rounded-[6px] transition-all cursor-pointer active:scale-[0.95] ${showCreateMenu
                   ? 'bg-[var(--border-sidebar)]/60 text-[var(--text-heading)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--border-sidebar)]/60'
                   }`}
-                data-tip="New file or folder"
+                data-tip="New file, folder or plan"
               >
                 <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
@@ -1478,6 +1482,17 @@ export function FileSidebar({
                   >
                     <FolderPlus className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.75} />
                     <span className="font-sans font-medium">New folder</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowCreateMenu(false)
+                      if (!refuseWhileAiBusy()) setIsNewPlanModalOpen(true)
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[11px] text-[var(--text)] hover:bg-[var(--border-sidebar)]/40 transition-colors cursor-pointer"
+                    title="Plan a chapter, the story arc or an open question"
+                  >
+                    <ListTree className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.75} />
+                    <span className="font-sans font-medium">New plan</span>
                   </button>
                 </div>
               )}
@@ -2081,6 +2096,18 @@ export function FileSidebar({
           folder={createTargetFolder}
           isFolder={false}
           isCreating={isCreatingFile}
+        />
+      )}
+
+      {/* New plan modal */}
+      {isNewPlanModalOpen && (
+        <CreatePlanModal
+          onClose={() => setIsNewPlanModalOpen(false)}
+          onCreated={() => {
+            setIsNewPlanModalOpen(false)
+            setExpandedFolders((prev) => new Set(prev).add(PLANS_FOLDER))
+            if (diffMode) onCloseDiffView?.()
+          }}
         />
       )}
 

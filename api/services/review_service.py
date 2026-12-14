@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from api.services.file_storage import storage
 from api.services.assist_helpers import load_simple_prompt
+from api.services.folder_rules import PLANS_FOLDER
 from api.routers.assist import resolve_simple_assist_client, _log_simple_assist, get_active_context_window
 import llm
 
@@ -388,12 +389,14 @@ class ThinkingGuard:
 
 
 def load_workspace_manifests() -> str:
-    """Read available workspace manifests (CHAPTERS, CHARACTERS, STYLES, LORE)."""
+    """Read available workspace manifests (CHAPTERS, CHARACTERS, STYLES, LORE), without future plans."""
     manifest_sections = []
     try:
         ws = storage.workspace_dir
         for f in sorted(ws.glob("*/*.md")):
             folder_name = f.parent.name
+            if folder_name.lower() == PLANS_FOLDER:
+                continue
             if f.name.lower() == f"{folder_name.lower()}.md":
                 raw = f.read_text(encoding="utf-8")
                 if raw.strip():

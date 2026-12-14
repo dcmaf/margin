@@ -18,6 +18,8 @@ Tick **Include other files as appendices** to also list your other folders (char
 
 Each appendix opens with a generated divider: a page of its own in PDF and EPUB, a heading block in HTML, and a `# Appendix A: Characters` heading in Markdown. The contents list shows each appendix with its files beneath it. In the order list, files move only within their own section (chapters, or one appendix).
 
+Files in `plans/` are listed here too, as **Plans**. They are never ticked for you, because they can give away what happens next.
+
 If you tick no chapters at all, the other files export as the main content with no dividers. That way you can export a character sheet on its own. Turning the option off removes any appendix files from the export.
 
 ## Which format?

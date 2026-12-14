@@ -20,10 +20,10 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from api.services import prompt_files
 from api.services.file_storage import MANIFEST_ENTRY_REGEX, storage
+from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, PLANS_FOLDER
 from api.services.scene_search import natural_key
 
 STANDARD_FOLDERS = ("chapters", "characters", "styles")
-EXCLUDED_FOLDERS = ("outputs", "assets", "prompts")
 REVIEWS_SUBDIR = "reviews"
 WORKSPACE_REVIEWS_REL = "prompts/reviews"
 DEFAULT_KNOWN_TICS_FILE = "prompts/reviews/known-tics.md"
@@ -757,7 +757,7 @@ def _has_markdown(folder_path: Path, folder: str, ignored: Set[str]) -> bool:
 def _folder_role(d: Path, workspace_dir: Path, ignored: Set[str]) -> Tuple[str, Optional[str]]:
     """(role, manifest rel path) for one top-level folder."""
     name = d.name
-    if name.startswith(".") or name.lower() in EXCLUDED_FOLDERS or not _inside(d, workspace_dir):
+    if name.startswith(".") or name.lower() in NOT_ESTABLISHED_FOLDERS or not _inside(d, workspace_dir):
         return "excluded", None
     if folder_blocked(name, ignored):
         return "blocked", None
@@ -822,6 +822,9 @@ def folder_roles_summary(roles: Dict[str, Any]) -> str:
     lines = ["Standard folders: " + ", ".join(describe(roles[f]) for f in STANDARD_FOLDERS)]
     if roles.get("reference"):
         lines.append("Reference folders (read what is relevant): " + ", ".join(describe(r) for r in roles["reference"]))
+    if any(name.lower() == PLANS_FOLDER for name in roles.get("excluded", ())):
+        lines.append(f"Not evidence: {PLANS_FOLDER}/ holds the author's plans for story not yet written. "
+                     "Do not use it unless the author asks.")
     return "\n".join(lines)
 
 

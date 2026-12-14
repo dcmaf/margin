@@ -66,6 +66,38 @@ Use Chat mode for brainstorming, asking questions, or discussing your content wi
 - Chat mode **does not modify your document** -- it only responds conversationally.
 - You can switch between Edit and Chat modes freely without losing session context.
 
+## Planning Ahead
+
+Keep outlines for upcoming chapters, the story arc and open questions in **plans**: ordinary Markdown files in your workspace's `plans/` folder. You can read, edit, diff and commit them like any other file, and every AI helper sees the same version.
+
+1. In the file sidebar, click **+ > New plan** and pick a type: **Chapter**, **Story arc** (one per workspace) or **Open topic**.
+2. For a chapter plan, name the chapter's file if you know it, such as `chapter-12.md`. It doesn't need to exist yet.
+3. Margin creates the plan from a short template, lists it in `plans/PLANS.md` and opens it.
+
+Then talk it through with an agent harness and ask it to update the plan when you decide something. It is told to rewrite the section that changed, so the plan states only what is current, and to note the reason under *Decisions*.
+
+- **Status** is a line you edit: Exploring, Agreed, Drafted, Done or Dropped.
+- **Chapters** links a plan to its chapters. When one of them is open, harnesses are pointed to that plan, unless its status is Dropped.
+- **Length:** aim for about 600 words, or 1,500 for the story arc. Harnesses are told when a plan is longer.
+
+### What the AI does with plans
+
+Plans are intentions, not story, so the AI never gets them as established fact:
+
+| Where | Are plans used? |
+|---|---|
+| Chat and Edit with a harness | Listed separately as *not yet written*. The harness opens the ones it needs. |
+| Chat and Edit with an endpoint | Only plans you tag with `@`, the plan you have open in Chat, or pinned plans in Edit |
+| Reviews | Left out. Harnesses are told not to use them unless you ask. |
+| Scene search (`margin_search`) | Left out unless the search names the `plans` folder |
+| Image prompts | Left out |
+
+To keep plans out of harness prompts as well, block the `plans/` folder under [Reference Files](./configuration/context.md#reference-files).
+
+::: tip Updating plans from OpenCode
+OpenCode's agent is read-only in Chat mode. Switch to Edit mode when you want it to update a plan.
+:::
+
 ## Context Window
 
 In Edit mode, the AI receives surrounding context to help it match tone and style:
