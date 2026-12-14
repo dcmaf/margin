@@ -15,8 +15,8 @@ test.describe('Group 2: File Operations - TC-2.1 Create File & Section Folder', 
     const createdRow = page.locator('.group').filter({ hasText: newFileName }).first()
     await expect(createdRow).toBeVisible()
 
-    // 3. Create new Section Folder via the header's New file or folder menu
-    await page.getByRole('button', { name: 'New file or folder', exact: true }).click()
+    // 3. Create new Section Folder via the header's New file, folder or plan menu
+    await page.getByRole('button', { name: 'New file, folder or plan', exact: true }).click()
     await page.getByRole('button', { name: 'New folder', exact: true }).click()
     const newFolderName = `locs${uniqueId}`
     await submitCreateDialog(page, 'folder', newFolderName)
