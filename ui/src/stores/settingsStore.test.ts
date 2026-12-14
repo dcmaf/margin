@@ -40,6 +40,23 @@ describe('settingsStore read/write ordering', () => {
     expect(useSettingsStore.getState().settings?.linked_workspace_dir).toBe('/ws2')
   })
 
+  it('shows a new folder only once the backend uses it', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((r) => { answer = r })))
+    const write = useSettingsStore.getState().updateSettings({ linked_workspace_dir: '/ws2', default_mode: 'chat' })
+    expect(useSettingsStore.getState().settings).toMatchObject({ linked_workspace_dir: '/ws1', default_mode: 'chat' })
+    answer(new Response('{}'))
+    await write
+    expect(useSettingsStore.getState().settings?.linked_workspace_dir).toBe('/ws2')
+  })
+
+  it('keeps the folder when the switch fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}', { status: 500 }))))
+    await useSettingsStore.getState().updateSettings({ linked_workspace_dir: '/ws2' })
+    expect(useSettingsStore.getState().settings?.linked_workspace_dir).toBe('/ws1')
+  })
+
   it('applies a read issued after the last write', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ linked_workspace_dir: '/ws3' })))))
     await useSettingsStore.getState().updateSettings({ linked_workspace_dir: '/ws2' })

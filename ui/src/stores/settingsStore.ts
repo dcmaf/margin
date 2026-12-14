@@ -143,14 +143,23 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   },
   updateSettings: async (updates) => {
     settingsWriteSeq += 1
+    const apply = (changes: Partial<AppSettings>) =>
+      set((state) => ({ settings: state.settings ? { ...state.settings, ...changes } : null }))
+    // A new folder shows only once the backend uses it: everything that follows the folder reads
+    // from the backend at once, and would otherwise get the previous folder's files and reviews.
+    const { linked_workspace_dir: folder, ...immediate } = updates
+    const switchesFolder = 'linked_workspace_dir' in updates
     try {
-      set((state) => ({ settings: state.settings ? { ...state.settings, ...updates } : null }))
-      await fetch(`${API_BASE}/api/settings/`, {
+      apply(immediate)
+      const res = await fetch(`${API_BASE}/api/settings/`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates }),
         signal: AbortSignal.timeout(10000),
       })
+      if (!switchesFolder) return
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      apply({ linked_workspace_dir: folder })
     } catch (e) {
       console.error('Failed to update settings', e)
       toast.error('Could not save that setting — it may revert on reload.')

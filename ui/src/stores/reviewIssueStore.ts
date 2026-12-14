@@ -3,6 +3,8 @@ import type { Editor } from '@tiptap/core'
 import { rangeHoldsQuote, resolveAnchorInContext, resolveIssueAnchor } from '../lib/anchorResolver'
 import { hasSeveralLocations } from '../lib/reviewIssueDecorations'
 import { normalizeWorkspaceKey } from '../lib/sessionRestoration'
+import { adoptLegacyState, adoptLegacyThreads, legacyRunId, takeLegacyPatches } from '../lib/legacyReviewState'
+import { useSettingsStore } from './settingsStore'
 import {
   anchorRange,
   priorVersions,
@@ -402,21 +404,23 @@ function saveUnsentPatches(entries: QueuedPatch[]) {
   }
 }
 
+function patchEntries(items: unknown[]): QueuedPatch[] {
+  const entries: QueuedPatch[] = []
+  for (const item of items) {
+    const rec = asRecord(item)
+    const runId = readOptionalString(rec.runId)
+    const issueId = readOptionalString(rec.issueId)
+    if (runId && issueId) entries.push({ runId, issueId, patch: asRecord(rec.patch) as IssuePatch })
+  }
+  return entries
+}
+
 function loadUnsentPatches(): QueuedPatch[] {
   const key = unsentPatchesKey(activeUnsentWorkspace)
   try {
     const raw = localStorage.getItem(key)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    const entries: QueuedPatch[] = []
-    for (const item of parsed) {
-      const rec = asRecord(item)
-      const runId = readOptionalString(rec.runId)
-      const issueId = readOptionalString(rec.issueId)
-      if (runId && issueId) entries.push({ runId, issueId, patch: asRecord(rec.patch) as IssuePatch })
-    }
-    return entries
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return Array.isArray(parsed) ? patchEntries(parsed) : []
   } catch (e) {
     console.warn('Failed to read unsent review changes:', e)
     return []
@@ -688,6 +692,31 @@ function applyContinueEvent(
     default:
       return
   }
+}
+
+/** The backend has just confirmed that the open folder holds this run, so its older state belongs here. */
+function adoptEarlierState(runId: string, workspaceKey: string | null) {
+  if (!workspaceKey) return
+  adoptLegacyThreads(runId, workspaceKey)
+  const patches = patchEntries(takeLegacyPatches(runId))
+  if (patches.length > 0) patchQueue.restore(patches)
+}
+
+/** After an update: if the state saved under the old shared label is about a run in this folder, restore it. */
+async function restoreLegacyState(workspaceKey: string) {
+  const runId = legacyRunId()
+  if (!runId) return
+  try {
+    await getRun(runId)
+  } catch (err) {
+    console.info('[review] the earlier review state is not from this folder, or could not be checked:', err)
+    return
+  }
+  const store = useReviewIssueStore.getState()
+  // The author may have switched folders or opened a run while this was being checked
+  if (store.activeWorkspaceKey !== workspaceKey || store.activeRunId || store.isReviewing) return
+  adoptEarlierState(runId, workspaceKey) // first: restoring opens the run, which reads its tabs and drafts
+  if (adoptLegacyState(runId, getStorageKey(workspaceKey))) store.restoreReviewState(workspaceKey)
 }
 
 export const useReviewIssueStore = create<ReviewState>((set, get) => ({
@@ -1205,6 +1234,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       const detail = await getRun(runId)
       if (token !== runLoadSeq || get().activeWorkspaceKey !== workspaceKey) return false
       savedRunIds.add(detail.run.runId || runId)
+      adoptEarlierState(runId, workspaceKey)
       set({ ...runDetailState(detail, runId), selectedCategory: 'all' })
       persistState(get())
       reanchorLiveEditor(get)
@@ -1387,6 +1417,9 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       activeUnsentWorkspace = norm
       get().restoreReviewState(norm)
       syncLiveDecorations()
+      // Changes an earlier session in this folder never managed to send are sent now
+      patchQueue.restore(loadUnsentPatches())
+      if (localStorage.getItem(getStorageKey(norm)) === null) void restoreLegacyState(norm)
     } else {
       activeUnsentWorkspace = norm
     }
@@ -1436,6 +1469,13 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     set({
       ...EMPTY_RUN,
       issues: [],
+      selectedIssueId: null,
+      selectedCategory: 'all',
+      promptInput: '',
+      maxIssues: 10,
+      selectedTemplateId: null,
+      scopePrefs: {},
+      panelCollapse: DEFAULT_COLLAPSE,
       activeWorkspaceKey: effectiveKey || null,
       reviewAuthorGoal: null,
       reviewContextFiles: [],
@@ -1487,8 +1527,13 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
   },
 }))
 
-// Changes a previous page load never managed to send are sent now (after the store exists,
-// because the queue reports its unsaved flag into it)
-if (typeof window !== 'undefined') {
-  patchQueue.restore(loadUnsentPatches())
+// Review state belongs to the linked folder. Nothing is bound until the settings say which one that is.
+function bindToLinkedFolder() {
+  const { settings } = useSettingsStore.getState()
+  if (!settings) return
+  const key = normalizeWorkspaceKey(settings.linked_workspace_dir)
+  const review = useReviewIssueStore.getState()
+  if (review.activeWorkspaceKey !== key) review.setActiveWorkspaceKey(key)
 }
+bindToLinkedFolder()
+useSettingsStore.subscribe(bindToLinkedFolder)
