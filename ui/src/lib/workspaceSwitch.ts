@@ -1,5 +1,6 @@
 import { useEditorStore } from '../stores/editorStore'
 import { toast } from '../stores/toastStore'
+import { useReviewIssueStore } from '../stores/reviewIssueStore'
 import { refuseWhileAiBusy } from './aiRunGuard'
 
 // The backend resolves file paths against the active workspace. Once it switches,
@@ -14,6 +15,8 @@ export async function prepareWorkspaceSwitch(): Promise<boolean> {
     toast.error('Could not save the open file, so the workspace was not switched.')
     return false
   }
+  // Review decisions still waiting to be sent belong to this folder's run; the next folder would refuse them
+  await useReviewIssueStore.getState().flushIssuePatches()
   return true
 }
 

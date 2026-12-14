@@ -1322,6 +1322,8 @@ export function FileSidebar({
     detachOpenFile()
     try {
       await updateSettings({ linked_workspace_dir: path })
+      // updateSettings has already reported a failure, and the folder is then unchanged
+      if ((useSettingsStore.getState().settings?.linked_workspace_dir ?? null) !== path) return
       toast.success(path ? 'Workspace switched.' : 'Reset to default fallback workspace.')
     } catch {
       toast.error('Could not switch workspace.')

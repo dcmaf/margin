@@ -32,7 +32,6 @@ import {
 import { isManifestPath } from '../lib/manifestValidator'
 import { saveCurrentFile, flushActiveFile } from '../lib/saveFile'
 import { setStoredScrollPosition, restoreScrollPosition, normalizeWorkspaceKey } from '../lib/sessionRestoration'
-import { useReviewIssueStore } from '../stores/reviewIssueStore'
 
 
 const PANEL_MIN_WIDTH = 220
@@ -149,12 +148,6 @@ export default function SimpleEditor() {
       currentFilePath.toLowerCase().endsWith('/manifest.md')
     )
   }, [currentFilePath])
-
-  const setActiveWorkspaceKey = useReviewIssueStore(s => s.setActiveWorkspaceKey)
-  useEffect(() => {
-    const ws = workspaceDir || settings?.linked_workspace_dir || 'default'
-    setActiveWorkspaceKey(ws)
-  }, [workspaceDir, settings?.linked_workspace_dir, setActiveWorkspaceKey])
 
   // Fetch manifest info whenever currentFilePath or workspaceDir changes (skipped for manifest files)
   useEffect(() => {
