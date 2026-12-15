@@ -31,8 +31,9 @@ Instead of treating AI as a chat window, Margin integrates it directly into the 
 * **Optimized for Smaller Models** — Works well with lightweight language models and supports Ollama, LM Studio, and OpenAI-compatible providers.
 * **Agent Harnesses** — Supports OpenCode, Claude Code, Codex, or Antigravity with your own subscription; see [Harnesses](./docs/configuration/harnesses.md).
 * **Editable Prompts** — Tune the Writer, Planner, Chat, and Harness Edit instructions from Settings > Prompts; see [Prompts](./docs/configuration/prompts.md).
-* **Automatic Context Management** — Organize characters, lore, outlines, and style guides into folders. Margin automatically includes the relevant context for each task.
+* **Automatic Context Management** — Organize characters, style guides, plans and your own reference notes into folders. Margin automatically includes the relevant context for each task.
 * **Customizable AI Workflows** — Configure prompts, agents, and writing pipelines to match your process instead of adapting to rigid presets.
+* **Plans** — Outline upcoming chapters and the story arc in a `plans/` folder, and talk them through with an agent harness that keeps them up to date. Margin keeps plans apart from your story, so the AI never mistakes a planned scene for a written one; see [Plans](./docs/plans.md).
 * **Interactive Diff Review** — Review AI-generated edits with clear inline diffs before accepting or rejecting changes.
 * **Imagine Images** — Describe maps, mood boards, character sketches, or scene references in words. Generate with OpenAI, Stability, FAL, Google Gemini, or local ComfyUI workflows, and have the prompt drafted from the scene you're writing. Replaced images are kept as variants you can step through; see [Images](./docs/configuration/images.md).
 * **Export** — Combine chapters into an EPUB, a web page, a printed or PDF copy, or one Markdown file, built entirely on your machine; see [Exporting](./docs/export.md).
@@ -66,6 +67,7 @@ See the [Getting Started guide](docs/getting-started.md) for setup instructions,
 ## Docs
 
 - [AI Assist](docs/ai-assist.md) — Edit and Chat modes, context window, reasoning
+- [Plans](docs/plans.md) — Chapter outlines, the story arc, and planning conversations with an agent
 - [Writing Guide](docs/writing-guide.md) — Dual-agent system, manifests, character profiles, workspace demo.
 - [Configuration](docs/configuration/workspaces.md) — Workspaces, appearance, editor, endpoints, context, harness, images settings
 - [Workspaces](docs/configuration/workspaces.md) — Profiles, sidebar switcher, folder ops, Git init

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { prepareWorkspaceSwitch, detachOpenFile } from '../workspaceSwitch'
-import { syncManifestFile } from '../workspaceStatus'
+import { syncManifestFile, syncFileFromDisk } from '../workspaceStatus'
 import { useEditorStore } from '../../stores/editorStore'
 import { getStoredCurrentFilePath, setStoredCurrentFilePath } from '../sessionRestoration'
 import { useSettingsStore, type AppSettings } from '../../stores/settingsStore'
@@ -103,5 +103,26 @@ describe('syncManifestFile', () => {
     })
     await syncManifestFile('chapters')
     expect(useEditorStore.getState().content).toBe('| updated on disk |')
+  })
+})
+
+describe('syncFileFromDisk', () => {
+  const PLAN = 'plans/chapter-2-plan.md'
+  const originalFetch = globalThis.fetch
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  it('reloads an open plan whose Chapters line a rename changed', async () => {
+    const fetchMock = vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ content: '- **Chapters:** chapter-2-the-letter' }) }))
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    useEditorStore.setState({
+      currentFilePath: PLAN,
+      content: '- **Chapters:** chapter-2',
+      openedFiles: [{ name: 'chapter-2-plan.md', path: PLAN, content: '- **Chapters:** chapter-2', originalContent: '- **Chapters:** chapter-2' }],
+    })
+    await syncFileFromDisk(PLAN)
+    expect(String(fetchMock.mock.calls[0]?.[0] ?? '')).toContain(encodeURIComponent(PLAN))
+    expect(useEditorStore.getState().content).toBe('- **Chapters:** chapter-2-the-letter')
   })
 })

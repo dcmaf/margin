@@ -1,0 +1,137 @@
+# Plans
+
+Plans are where you keep what *will* happen in your story: outlines for upcoming chapters, where the story arc is heading, and questions you haven't settled yet. They are ordinary Markdown files in your workspace's `plans/` folder, so you can read, edit, diff and commit them like any other file.
+
+Keeping them apart from your chapters and character profiles matters because an AI helper can't tell an intention from an event. If a chapter outline sits in `characters/` or a folder of notes, a review may treat a scene you haven't written as something that already happened. Margin knows that files in `plans/` are intentions, and labels them that way wherever the AI sees them.
+
+## Make a plan
+
+1. In the file sidebar, click **+** (*New file, folder or plan*), then **New plan**.
+2. Pick a type:
+   - **Chapter**: an outline for one chapter, or a few chapters told together.
+   - **Story arc**: where the whole story is going. A workspace has one.
+   - **Open topic**: a question you're still working out, such as how a secret comes out.
+3. Give it a title. For a chapter plan, also give the chapter's file name if you know it, such as `chapter-12.md`. The chapter doesn't need to exist yet.
+4. Margin creates the plan from a short template, lists it in `plans/PLANS.md` and opens it.
+
+Chapter plans are named after their chapter with `-plan` on the end, such as `plans/chapter-12-plan.md`, so a plan is never mistaken for the chapter itself.
+
+## What's in a plan
+
+A new chapter plan looks like this:
+
+```markdown
+# The river crossing
+
+- **Status:** Exploring
+- **Chapters:** chapter-12.md
+- **Affects:**
+
+## Purpose
+
+## Outline
+
+## Must stay true
+
+## Open questions
+
+## Decisions
+
+## Ruled out
+```
+
+Fill in the sections however suits you. Two of them do a particular job:
+
+- **Decisions**: one line per settled choice, with the date and the reason. When a choice changes, rewrite the outline so it says only what's current, and note the change here. Git, or Margin's own history, keeps the earlier wording.
+- **Ruled out**: ideas you've dropped, so nobody suggests them again.
+
+The story arc has *Where the story is going*, *The ending*, *Chapters ahead* and *Threads to pay off* in place of *Purpose* and *Outline*. An open topic has *Question* and *Options*.
+
+### The lines at the top
+
+Margin reads the three lines under the title, so keep them in this form: a list item with the name in bold, then a colon.
+
+| Line | What it does |
+|---|---|
+| **Status** | How settled the plan is: *Exploring*, *Agreed*, *Drafted*, *Done* or *Dropped*. It's shown beside the plan in the **Plans** tab. A *Dropped* plan is no longer offered to the AI as the plan for its chapter. |
+| **Chapters** | The chapter files this plan is for, separated by commas. When one of them is open, Margin points AI helpers to this plan. |
+| **Affects** | A note for you: finished chapters or profiles that would need to change if this plan goes ahead. Margin doesn't act on it. |
+
+::: tip Chapter names must match the file exactly
+A name without a folder is looked for in `chapters/`, and `.md` is added if you leave it off, so `chapter-12` means `chapters/chapter-12.md`. Anything else must be the full path from the top of the workspace, such as `book-two/chapter-3.md`.
+
+When you rename a chapter from the file sidebar, Margin updates the **Chapters** line of every plan that names it, keeping the form you wrote it in (`chapter-12` becomes `chapter-12-the-river`). The plan then shows as changed, so you can see the update. A plan with unsaved edits in the editor keeps your edits, and saving it replaces Margin's update, so fix the line yourself in that case.
+
+Margin doesn't guess otherwise. If you planned `chapter-12` but created the chapter as a new file called `chapter-12-the-river.md`, update the **Chapters** line yourself, or Margin won't connect the plan to that chapter. Renaming or moving a whole folder doesn't update plans either.
+:::
+
+### Keep plans short
+
+Aim for about 600 words in a chapter plan and 1,500 in the story arc. Plans are read alongside your chapters, and on a small model a long plan crowds out the story. Nothing stops you writing more; Margin tells AI helpers when a plan is over that length.
+
+## Plan with the AI
+
+In Chat mode, open the **Plans** tab. It lists your plans with their status, and your conversations about each one. Click a plan to continue its latest conversation, or to start one.
+
+Planning conversations need an [agent harness](./configuration/harnesses.md) (OpenCode, Claude Code, Codex or Antigravity). They aren't available with an endpoint yet.
+
+At the start of a conversation the AI reads the plan, then the story arc, then your chapter list, and opens individual chapters when the discussion needs them.
+
+- **Keep the plan updated** (on by default): what you settle is written into the plan straight away. The AI is asked to rewrite only the section that changed, so the plan states what's current, and to note the reason under *Decisions*. It records only what you decided, not its own suggestions.
+- Turn it off to talk without changing anything. When you're ready, click **Update plan** to have the result written down.
+- **+** beside the plan's name adds another plan to the conversation, such as the story arc or an open topic.
+- Select text in your document, then click **Add selected text** to send it with your message.
+- **Turn into a plan**, under an ordinary chat, makes a new plan and carries that chat over, so you don't have to repeat yourself.
+
+Deleting a conversation never deletes a plan. Conversations are kept in `outputs/plans/`, which Margin's own Git setup ignores, so anything worth keeping belongs in the plan itself.
+
+### Review what changed
+
+Every update appears in the conversation as a change card, and is marked in the document when the plan is open. Choose **Review changes** to go through it change by change, or **Accept all** or **Reject all**. Rejecting puts your earlier text back.
+
+::: warning Check the warnings on change cards
+In a planning conversation the AI is told to write only in `plans/`, but harnesses can technically write anywhere in your workspace. If an update changed a chapter or any other file outside `plans/`, the card warns you, and you can reject it.
+
+If the content filter is on, the AI reads filtered text with placeholders in it. The card warns you when an update put a placeholder in place of your wording; reject that update to get your wording back. Margin can't spot a placeholder the AI has reworded, so look over changes near filtered passages.
+:::
+
+## What the AI does with plans
+
+Plans are intentions, so the AI is never given them as established fact:
+
+| Where | Are plans used? |
+|---|---|
+| Planning conversations | The conversation's own plans and the story arc, labelled as intentions |
+| Chat and Edit with a harness | Listed separately as *not yet written*, with the plan for the open chapter pointed out. The harness opens the ones it needs. |
+| Chat and Edit with an endpoint | Only plans you tag with `@`, the plan you have open in Chat, or plans you pin in Edit |
+| Reviews | Left out. Harnesses are told not to use them unless you ask. |
+| Scene search (`margin_search`) | Left out, unless the search names the `plans` folder |
+| Image prompts | Left out |
+
+When a plan and a chapter disagree, the AI is told the chapter is what happened.
+
+To keep plans out of harness prompts entirely, block the `plans/` folder under [Reference Files](./configuration/context.md#reference-files).
+
+::: tip Updating plans from OpenCode
+OpenCode's agent is read-only in ordinary chat. Use a planning conversation, or Edit mode, when you want it to update a plan.
+:::
+
+## Bring in plans you already have
+
+If your plans live somewhere else, such as an outline in another folder, notes in another app, or an AI tool's own memory, moving them into `plans/` means every helper works from the same version and none of them mistakes them for story.
+
+1. Make a **Story arc** plan for the overall direction and ending.
+2. Make a **Chapter** plan for each chapter you haven't written yet, and an **Open topic** for anything still undecided.
+3. Copy in only what's still current. Leave out chapters you've already written, since the chapters themselves now say what happened, and where your notes changed their mind, keep only the latest version.
+4. Put anything your old notes ruled out under **Ruled out**, and unresolved contradictions under **Open questions**.
+5. Check each plan's **Chapters** line against the chapter's real file name.
+
+You can also do this in a planning conversation: paste or point to the old notes and ask the AI to sort them into plans, then review its change cards.
+
+Keep your originals until you're happy with the plans. After that, update the plans rather than the old notes, or the two will drift apart. If an AI tool keeps its own memory of your story, ask it to use the plan files instead.
+
+## Plans elsewhere in Margin
+
+- **Export**: plans are listed under **Plans** but never ticked for you, because they can give away what happens next. See [Exporting](./export.md).
+- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. See [Prompts](./configuration/prompts.md).
+- **Index**: `plans/PLANS.md` lists every plan, like the other folder manifests. Margin adds a line when it creates a plan; add your own line if you create a plan file by hand.

@@ -23,7 +23,7 @@ margin uses a **dual-agent architecture** to generate context-aware writing assi
     Your Document
 ```
 
-1. **The Planner Agent** looks at your workspace -- it reads manifest files (folder indexes), checks which characters, styles, and lore are relevant to your request, and assembles the right context.
+1. **The Planner Agent** looks at your workspace -- it reads manifest files (folder indexes), checks which characters, styles, and other reference files are relevant to your request, and assembles the right context.
 
 2. **The Writer Agent** receives only the instruction, your selected text (if any), and the context prepared by the Planner. It streams the result directly into the editor.
 
@@ -51,9 +51,13 @@ workspace/
 │   ├── STYLES.md      Manifest: lists all style files
 │   ├── cinematic.md
 │   └── general.md
-└── lore/              World-building notes (indexed automatically)
-    ├── world-map.md
-    └── factions.md
+├── plans/             Outlines for story not written yet
+│   ├── PLANS.md       Manifest: lists all plans
+│   ├── story-arc.md
+│   └── chapter-3-plan.md
+├── assets/            Images used in your chapters
+├── prompts/           Your own copies of Margin's prompts and review templates
+└── outputs/           Margin's working files, such as logs and saved conversations
 ```
 
 Any subfolder you add at the top level is automatically picked up. The name you give the folder becomes the category the Planner uses when deciding what context is relevant.
@@ -116,15 +120,15 @@ Add a `STYLES.md` manifest in the folder to describe each file:
 - cinematic -- Full cinematic scene -- narration sets the atmosphere, dialogue drives the conflict
 ```
 
-Style files are available to the Planner as reference material, just like characters or lore. Pin them in **Settings > Context** if you want them included by default.
+Style files are available to the Planner as reference material, just like character profiles. Pin them in **Settings > Context** if you want them included by default.
 
 ## Custom Folders
 
 Any folder you add at the top level of your workspace is automatically indexed by the Planner and included when relevant. The folder name becomes the category the Planner uses when deciding what context to reference.
 
-Examples: `lore/` (world-building notes, maps, timelines, magic systems), `settings/` (locations, factions), or any other category you create.
-
 Custom folders don't need manifests -- the Planner auto-indexes any folder contents.
+
+`plans/` works differently: it holds what you intend to write, so the Planner doesn't pick it up on its own and every AI helper is told its contents haven't happened yet. Keep outlines there rather than in a folder of your own -- see [Plans](./plans.md).
 
 ## Chapters
 
@@ -199,7 +203,7 @@ In the Imagine or Re-imagine dialog, click **Draft** and Margin writes the promp
 - the notes the scene mentions, others the model thinks describe what is visible, and your pinned reference files. Chapters, style files and blocked files are never used as notes,
 - the selected look, and the model's prompt limit.
 
-Use the **Draft from the scene** field to say what to focus on, such as "Ada's lantern, wide shot of the harbour". The notes it used are listed under the prompt. The draft replaces what is in the prompt box, so you can edit it or click **Redraft** before generating.
+Use the **Draft from the scene** field to say what to focus on, such as "Elara's sketchbook, wide shot of the studio". The notes it used are listed under the prompt. The draft replaces what is in the prompt box, so you can edit it or click **Redraft** before generating.
 
 Drafting runs on your active text endpoint, so that endpoint receives the chapter text and notes above, plus a one-line summary of your other unblocked notes to choose from. The image provider only receives the finished prompt. Agent harnesses can't draft image prompts, so you need an endpoint in [Settings → Endpoints](./configuration/endpoints.md). To change how drafts are written, edit the **Image Prompt** and **Image Context** instructions in **Settings → Context** (see [Prompts](./configuration/prompts.md)).
 
