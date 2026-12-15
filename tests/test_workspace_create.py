@@ -1,3 +1,4 @@
+import json
 import unittest
 import tempfile
 import shutil
@@ -22,6 +23,18 @@ class TestWorkspaceCreate(unittest.TestCase):
         if os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def test_opening_a_workspace_adds_a_plans_folder(self):
+        ws = Path(self.temp_dir) / "linked"
+        ws.mkdir()
+        settings = Path(self.temp_dir) / "settings.json"
+        settings.write_text('{"linked_workspace_dir": %s}' % json.dumps(str(ws)), encoding="utf-8")
+        st = FileStorageService.__new__(FileStorageService)
+        st.base_dir, st.settings_path = Path(self.temp_dir), settings
+        st.load_settings()
+        self.assertEqual(st.workspace_dir, ws)
+        self.assertTrue((ws / "plans").is_dir())
+        self.assertFalse((ws / "plans" / "PLANS.md").exists())
+
     def test_git_availability(self):
         res = is_git_available()
         self.assertIsInstance(res, dict)
@@ -45,9 +58,11 @@ class TestWorkspaceCreate(unittest.TestCase):
         self.assertTrue((target_path / "styles").is_dir())
         self.assertTrue((target_path / "prompts").is_dir())
         self.assertTrue((target_path / "outputs").is_dir())
+        self.assertTrue((target_path / "plans").is_dir())
 
         # Check essential files
         self.assertTrue((target_path / "chapters" / "CHAPTERS.md").is_file())
+        self.assertTrue((target_path / "plans" / "PLANS.md").is_file())
         self.assertTrue((target_path / "chapters" / "chapter-1.md").is_file())
         self.assertTrue((target_path / "characters" / "CHARACTERS.md").is_file())
         self.assertTrue((target_path / "characters" / "protagonist.md").is_file())

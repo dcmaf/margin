@@ -139,6 +139,48 @@ def parse_plan(rel_path: str, text: str) -> Plan:
     )
 
 
+def _renamed_entry(entry: str, old_rel: str, new_rel: str) -> str:
+    """One comma-separated Chapters entry, pointed at new_rel if it named old_rel.
+
+    The entry keeps its own form: a bare name stays bare (and keeps or omits
+    ".md" as before) while the chapter stays directly in chapters/.
+    """
+    lead = entry[: len(entry) - len(entry.lstrip())]
+    trail = entry[len(entry.rstrip()):]
+    core = entry.strip()
+    quote = "`" if core.startswith("`") and core.endswith("`") and len(core) > 1 else ""
+    name = _MARKDOWN_ESCAPE.sub(r"\1", core[1:-1] if quote else core)
+    if chapter_path(name) != old_rel:
+        return entry
+    new_name = new_rel
+    bare = "/" not in name.replace("\\", "/").strip("/")
+    if bare and new_rel.startswith("chapters/") and new_rel.count("/") == 1:
+        new_name = new_rel[len("chapters/"):]
+        if not name.lower().endswith(".md"):
+            new_name = new_name[:-3]
+    return f"{lead}{quote}{new_name}{quote}{trail}"
+
+
+def rename_chapter_in_plan(text: str, old_rel: str, new_rel: str) -> str:
+    """The plan text with its Chapters line following a chapter from old_rel to new_rel.
+
+    Only the field lines above the first section are read, as in parse_plan, so
+    a chapter mentioned in the outline or decisions is left as written.
+    """
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            break
+        match = _FIELD.match(line.rstrip("\r"))
+        if not match or match.group(1).lower() != "chapters" or not match.group(2):
+            continue
+        value = match.group(2)
+        renamed = ",".join(_renamed_entry(e, old_rel, new_rel) for e in value.split(","))
+        lines[i] = line[:match.start(2)] + renamed + line[match.end(2):]
+        break
+    return "\n".join(lines)
+
+
 def load_plans(workspace: Path, is_blocked: Callable[[str], bool]) -> List[Plan]:
     """Every readable, unblocked plan directly inside `plans/`, sorted by path."""
     plans: List[Plan] = []

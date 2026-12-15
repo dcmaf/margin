@@ -12,10 +12,7 @@ chapters/
 characters/
   CHARACTERS.md
   ada.md
-  tom.md
-lore/
-  LORE.md
-  harbour.md        ← "The harbour has twelve moorings. The market opens at dawn."
+  tom.md            ← "Tom, the harbourmaster, keeps all twelve moorings in repair."
 ```
 
 ## At a glance
@@ -150,7 +147,7 @@ Each finding is an **issue**. The queue groups issues by letter section and sort
 | **Span** | One phrase, with a ready replacement | "a breath she didn't know she was holding" → "Ada counted the seconds between flashes" |
 | **Passage** | A run of sentences, highlighted with a lighter wash | Paragraphs 3–4 explain Ada's fear after the scene has already shown it |
 | **Chapter** | One pattern with many occurrences, each underlined with dots | "suddenly" ×9; selecting the issue highlights all nine |
-| **Cross-file** | Text that disagrees with another file | Chapter 2 says the harbour has *fourteen* moorings; `lore/harbour.md` says *twelve* |
+| **Cross-file** | Text that disagrees with another file | Chapter 2 says the harbour has *fourteen* moorings; `characters/tom.md` says *twelve* |
 
 Click an issue in the queue, or its highlight in the editor, to open the popover.
 
@@ -247,7 +244,7 @@ The mode next to **Send** sets what a turn is allowed to do:
 
 A typical exchange on the moorings issue:
 
-> **You (Discuss):** The lore says twelve moorings but chapter 2 says fourteen. Which should win?
+> **You (Discuss):** Tom's profile says twelve moorings but chapter 2 says fourteen. Which should win?
 >
 > **Assistant:** Chapter 1 also mentions "the twelfth mooring, nearest the lighthouse", so twelve is established twice. I'd change chapter 2 to match.
 >
@@ -307,7 +304,7 @@ Click a file name on the changeset card to open that file and scroll to its firs
 
 ### Reviewing a changeset
 
-**Review changes** (or **Diff**, once the changeset is settled) opens the changeset viewer: a side-by-side, paragraph-aligned diff with a tab per file. Its title names the issue and the turn, for example *Changes for #3 Lena's eyes · turn 2*.
+**Review changes** (or **Diff**, once the changeset is settled) opens the changeset viewer: a side-by-side, paragraph-aligned diff with a tab per file. Its title names the issue and the turn, for example *Changes for #3 Ada's eyes · turn 2*.
 
 Each change shows the unchanged paragraph just above and just below it, dimmed, so you can read it in place. Long neighbours are shortened to the part next to the change. Within the change, only the words that differ are marked: struck through in red on the *Before* side, green on the *After* side.
 
@@ -329,7 +326,7 @@ A pending change whose text has since been rewritten, by a later turn or by you,
 
 When nothing has been rejected, the bulk button reads **Accept all**. Once you reject any change, it reads **Accept remaining** and accepts only what is still undecided. Your rejections stay rejected, and the tooltip says how many.
 
-> **Example:** a thread changed `lore/harbour.md` in two places and also edited both chapters. You reject the first lore change, which is why "twelve moorings" stays in the lore file. The button now reads **Accept remaining**, with the tooltip *"Accept the 3 undecided changes; 1 rejected change stays rejected"*. One click accepts the other lore change and both chapters, and the moorings stay at twelve.
+> **Example:** a thread changed `characters/tom.md` in two places and also edited both chapters. You reject the first profile change, which is why "twelve moorings" stays in the profile. The button now reads **Accept remaining**, with the tooltip *"Accept the 3 undecided changes; 1 rejected change stays rejected"*. One click accepts the other profile change and both chapters, and the moorings stay at twelve.
 
 When everything left has been rejected, the button is greyed out.
 
@@ -421,7 +418,7 @@ On an endpoint, threads work like this:
 
 - **Context:** each turn rebuilds its context from a briefing, the passage, a rolling summary of earlier turns (including what you already rejected) and the most recent turns.
 - **Propose and Apply:** the model rewrites only the paragraphs around the issue. Margin writes the result and records it as a normal changeset.
-- **Changes to other files:** these become follow-ups. Type some search words (`moorings`) and click **Locate**. Leave the file box blank to search every chapter and reference file, or name a file (`lore/harbour.md`) to search only that one. Pick a passage, then **Apply** an instruction to it. Each follow-up is its own changeset.
+- **Changes to other files:** these become follow-ups. Type some search words (`moorings`) and click **Locate**. Leave the file box blank to search every chapter and reference file, or name a file (`characters/tom.md`) to search only that one. Pick a passage, then **Apply** an instruction to it. Each follow-up is its own changeset.
 
 ### Feature summary
 
@@ -457,7 +454,7 @@ min_severity: minor
 context:
   characters: mentioned     # profiles of characters who appear in the chapter
   styles: active
-  reference: relevant       # other folders (lore/, world/…), chosen by relevance
+  reference: relevant       # any other folders you've added, chosen by relevance
   neighbors: { before: 1 }  # summary of the previous chapter
   earlier_scenes: 3         # endpoint runs: up to 3 earlier scenes from Margin's scene search (0-8, default 0)
   scene_searches: 2         # harness runs: at least 2 different scene searches, or Margin asks for more (0-10, default 0)
@@ -496,7 +493,7 @@ and lines that don't sound like the character's profile.
 
 :::
 
-Built-in templates must work in any workspace, so they refer only to `chapters/`, `characters/` and `styles/`; other folders are reached through `reference: relevant`. A workspace template may name its own folders (`lore/`), but it will then only work in workspaces that have them.
+Built-in templates must work in any workspace, so they refer only to `chapters/`, `characters/` and `styles/`; other folders are reached through `reference: relevant`. A workspace template may name folders you've added yourself, but it will then only work in workspaces that have them.
 
 **Workspace review settings** go in `<workspace>/prompts/reviews/settings.yaml`. Every value is optional:
 

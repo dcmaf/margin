@@ -51,6 +51,8 @@ def _migrate_image_endpoints(data: Dict[str, Any]) -> None:
 from api.services import git_service, save_journal
 from api.services.asset_references import find_asset_references
 from api.services.git_service import is_git_available, _init_git_repo
+from api.services.folder_rules import PLANS_FOLDER, PLANS_MANIFEST
+from api.services.plan_docs import rename_chapter_in_plan
 
 
 class BlankOverwriteRejected(ValueError):
@@ -788,6 +790,7 @@ class FileStorageService:
         (self.workspace_dir / "chapters").mkdir(parents=True, exist_ok=True)
         (self.workspace_dir / "characters").mkdir(parents=True, exist_ok=True)
         (self.workspace_dir / "styles").mkdir(parents=True, exist_ok=True)
+        (self.workspace_dir / PLANS_FOLDER).mkdir(parents=True, exist_ok=True)
         (self.workspace_dir / "assets").mkdir(parents=True, exist_ok=True)
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1528,7 +1531,36 @@ class FileStorageService:
             "name": new_path.name,
             "path": new_rel,
             "tracked": is_tracked,
+            "updated_plans": self._follow_rename_in_plans(old_rel, new_rel),
         }
+
+    def _follow_rename_in_plans(self, old_rel: str, new_rel: str) -> List[str]:
+        """Point plans' Chapters lines at a renamed chapter; returns the plans changed.
+
+        The change is left unstaged and out of the shadow baseline, so it shows
+        as an edit to the plan. A plan that can't be read or written keeps its
+        old line: the rename itself has already succeeded.
+        """
+        plans_dir = self.workspace_dir.resolve() / PLANS_FOLDER
+        if not plans_dir.is_dir():
+            return []
+        updated: List[str] = []
+        for plan in sorted(plans_dir.glob("*.md")):
+            rel = f"{PLANS_FOLDER}/{plan.name}"
+            if plan.name.startswith(".") or rel.lower() == PLANS_MANIFEST.lower():
+                continue
+            try:
+                with open(plan, "r", encoding="utf-8", newline="") as f:
+                    text = f.read()
+                renamed = rename_chapter_in_plan(text, old_rel, new_rel)
+                if renamed == text:
+                    continue
+                with open(plan, "w", encoding="utf-8", newline="") as f:
+                    f.write(renamed)
+                updated.append(rel)
+            except (OSError, UnicodeError) as e:
+                print(f"Could not update chapter links in {rel}: {type(e).__name__}")
+        return updated
 
     def rename_folder(self, path: str, new_name: str) -> Dict[str, str]:
         """Rename a workspace folder (contents move with it)."""
@@ -2343,6 +2375,7 @@ class FileStorageService:
         prompts_dir = path_obj / "prompts"
         outputs_dir = path_obj / "outputs"
         assets_dir = path_obj / "assets"
+        plans_dir = path_obj / PLANS_FOLDER
 
         chapters_dir.mkdir(parents=True, exist_ok=True)
         characters_dir.mkdir(parents=True, exist_ok=True)
@@ -2350,6 +2383,7 @@ class FileStorageService:
         prompts_dir.mkdir(parents=True, exist_ok=True)
         outputs_dir.mkdir(parents=True, exist_ok=True)
         assets_dir.mkdir(parents=True, exist_ok=True)
+        plans_dir.mkdir(parents=True, exist_ok=True)
 
         # 1. Chapters
         chapters_manifest = chapters_dir / "CHAPTERS.md"
@@ -2453,7 +2487,13 @@ class FileStorageService:
                 else:
                     style_file.write_text(style_content, encoding="utf-8")
 
-        # 4. Prompts
+        # 4. Plans: an empty index, so the folder is kept by Git and listed in the
+        # sidebar. "New plan" adds a line to it for each plan.
+        plans_manifest = path_obj / Path(PLANS_MANIFEST)
+        if not plans_manifest.exists():
+            plans_manifest.write_text("", encoding="utf-8")
+
+        # 5. Prompts
         sample_prompts_dir = self.base_dir / "prompts"
         if sample_prompts_dir.exists():
             for p_file in sample_prompts_dir.glob("*.md"):
@@ -2464,7 +2504,7 @@ class FileStorageService:
                     except Exception:
                         pass
 
-        # 5. Story State
+        # 6. Story State
         story_state_file = path_obj / "story_state.yaml"
         if not story_state_file.exists():
             story_state_file.write_text(
@@ -2476,7 +2516,7 @@ class FileStorageService:
                 encoding="utf-8"
             )
 
-        # 6. Git initialization (intent flag only — runs here at creation time)
+        # 7. Git initialization (intent flag only — runs here at creation time)
         if init_git:
             git_info = _init_git_repo(path_obj)
         else:

@@ -7,7 +7,7 @@ Export turns one or more workspace files into a single document you can read, sh
 
 The left-hand list shows your **chapters** (the files in `chapters/` and its subfolders). Tick the ones to include. They appear in order on the right, where the arrows reorder them. **Add all** ticks every chapter, and the **chapter order** button sorts the ticked chapters the way `chapters/CHAPTERS.md` lists them (it never re-ticks chapters you left out; if none are ticked, it ticks them all in that order). The export downloads through your browser. Nothing leaves your machine.
 
-The title starts as the chapter's name when you export one chapter, and as the project's (workspace's) name when you export several. Both follow the file-name rule below, so a workspace folder named `The_Harbour_Light` suggests "The Harbour Light". Once you type a title, the dialog keeps it.
+The title starts as the chapter's name when you export one chapter, and as the project's (workspace's) name when you export several. Both follow the file-name rule below, so a workspace folder named `The_Lighthouse_Keeper` suggests "The Lighthouse Keeper". Once you type a title, the dialog keeps it.
 
 ### Appendices
 

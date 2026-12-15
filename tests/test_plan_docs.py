@@ -286,3 +286,56 @@ def test_selected_plans_export_as_an_appendix(planned):
     from api.services.export_service import load_plan
     plan = load_plan(planned, ["chapters/chapter-1.md"], ["plans/story-arc.md"])
     assert [(g.label, g.title) for g in plan.appendices] == [("Appendix A", "Plans")]
+
+
+# ---------------------------------------------------------------------------
+# Renaming a chapter follows it in the plans' Chapters lines
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("line, expected", [
+    ("- **Chapters:** chapter-2", "- **Chapters:** chapter-2-the-letter"),
+    ("- **Chapters:** chapter-2.md", "- **Chapters:** chapter-2-the-letter.md"),
+    ("- **Chapters:** chapters/chapter-2.md", "- **Chapters:** chapters/chapter-2-the-letter.md"),
+    ("- **Chapters:** `chapter-2.md`", "- **Chapters:** `chapter-2-the-letter.md`"),
+    ("- **Chapters:** chapter\\-2", "- **Chapters:** chapter-2-the-letter"),
+    ("- **Chapters:** chapter-1, chapter-2 , chapter-3", "- **Chapters:** chapter-1, chapter-2-the-letter , chapter-3"),
+    ("Chapters: chapter-2", "Chapters: chapter-2-the-letter"),
+])
+def test_rename_rewrites_the_chapters_entry_in_its_own_form(line, expected):
+    text = f"# Plan\n\n- **Status:** Agreed\n{line}\n\n## Outline\n"
+    renamed = plan_docs.rename_chapter_in_plan(text, "chapters/chapter-2.md", "chapters/chapter-2-the-letter.md")
+    assert renamed == text.replace(line, expected)
+
+
+def test_rename_leaves_other_text_and_other_chapters_alone():
+    text = ("# Plan\r\n\r\n- **Chapters:** chapter-12, book/chapter-2.md\r\n- **Affects:** chapter-2\r\n\r\n"
+            "## Outline\r\n- **Chapters:** chapter-2\r\nAfter chapter-2 she leaves.\r\n")
+    assert plan_docs.rename_chapter_in_plan(text, "chapters/chapter-2.md", "chapters/two.md") == text
+
+
+def test_rename_to_another_folder_writes_the_full_path():
+    text = "# Plan\n\n- **Chapters:** chapter-2\n"
+    renamed = plan_docs.rename_chapter_in_plan(text, "chapters/chapter-2.md", "drafts/chapter-2.md")
+    assert renamed == "# Plan\n\n- **Chapters:** drafts/chapter-2.md\n"
+
+
+def test_renaming_a_chapter_updates_its_plans(planned):
+    ws = planned.workspace_dir
+    (ws / "chapters" / "chapter-2.md").write_text("# Two\n", encoding="utf-8")
+    plan = ws / "plans" / "chapter-2-plan.md"
+    other = ws / "plans" / "story-arc.md"
+    other_before = other.read_bytes()
+
+    res = planned.rename_input_file("chapters/chapter-2.md", "chapter-2-the-letter")
+
+    assert res["updated_plans"] == ["plans/chapter-2-plan.md"]
+    assert "- **Chapters:** chapter-2-the-letter\n" in plan.read_text(encoding="utf-8")
+    assert other.read_bytes() == other_before
+    linked = plan_docs.plans_for_chapter(plan_docs.load_plans(ws, lambda _p: False),
+                                         "chapters/chapter-2-the-letter.md")
+    assert [p.path for p in linked] == ["plans/chapter-2-plan.md"]
+
+
+def test_renaming_an_unplanned_file_changes_no_plans(planned):
+    res = planned.rename_input_file("chapters/chapter-1.md", "opening")
+    assert res["updated_plans"] == []

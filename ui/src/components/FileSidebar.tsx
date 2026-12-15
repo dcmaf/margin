@@ -32,7 +32,7 @@ import { API_BASE } from '../lib/api'
 import { refuseWhileAiBusy, restorablePendingEdit } from '../lib/aiRunGuard'
 import { countReview, diffHunks } from '../lib/diffReview'
 import { prepareWorkspaceSwitch, detachOpenFile, resetUnloadedActiveFile } from '../lib/workspaceSwitch'
-import { refreshWorkspaceStatus, refreshDiffBase, normalizeMarkdownText, syncManifestFile } from '../lib/workspaceStatus'
+import { refreshWorkspaceStatus, refreshDiffBase, normalizeMarkdownText, syncManifestFile, syncFileFromDisk } from '../lib/workspaceStatus'
 import { formatManifestTooltip } from '../lib/manifestValidator'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 import { CreateFileModal } from './CreateFileModal'
@@ -1096,6 +1096,12 @@ export function FileSidebar({
       const folder = path.includes('/') ? path.split('/')[0] : ''
       if (folder) {
         await syncManifestFile(folder)
+      }
+      const updatedPlans: unknown = data.updated_plans
+      if (Array.isArray(updatedPlans)) {
+        for (const plan of updatedPlans) {
+          if (typeof plan === 'string') await syncFileFromDisk(plan)
+        }
       }
       useReviewIssueStore.getState().handleDocumentRename(path, data.path)
       refreshWorkspaceStatus(true)

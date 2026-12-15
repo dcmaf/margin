@@ -63,25 +63,29 @@ function hasUnsavedText(path: string): boolean {
 export async function syncManifestFile(folder: string): Promise<void> {
   if (!folder) return
   const folderName = folder.split('/').pop() || folder
-  const manifestRel = `${folder}/${folderName.toUpperCase()}.md`
+  await syncFileFromDisk(`${folder}/${folderName.toUpperCase()}.md`)
+}
+
+/** Reload a file the server changed (a manifest, or a plan after a chapter rename) into the editor cache. */
+export async function syncFileFromDisk(relPath: string): Promise<void> {
   try {
-    const res = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(manifestRel)}`, {
+    const res = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(relPath)}`, {
       signal: AbortSignal.timeout(5000),
     })
     if (res.ok) {
       const data = await res.json()
       const store = useEditorStore.getState()
-      const isOpen = store.currentFilePath?.toLowerCase() === manifestRel.toLowerCase()
-      const cachedPath = isOpen && store.currentFilePath ? store.currentFilePath : manifestRel
+      const isOpen = store.currentFilePath?.toLowerCase() === relPath.toLowerCase()
+      const cachedPath = isOpen && store.currentFilePath ? store.currentFilePath : relPath
       if (hasUnsavedText(cachedPath)) {
         // Reloading would silently drop edits held in the editor or in the cache.
         toast.info(
-          `${manifestRel.split('/').pop()} was updated on disk while you had unsaved edits in it. ` +
+          `${relPath.split('/').pop()} was updated on disk while you had unsaved edits in it. ` +
           'Your edits are kept; saving will replace the updated version.'
         )
         return
       }
-      store.loadFileContent(manifestRel, data.content)
+      store.loadFileContent(relPath, data.content)
       if (isOpen) {
         store.setContent(data.content)
       }
