@@ -24,6 +24,7 @@ import config
 from api.services import context_injector
 from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, PLANS_FOLDER, is_plan_path, plan_header
 from api.services.plan_docs import plans_prompt_block
+from api.services.writing_preferences import with_preferences
 from api.services import harness_env
 from api.services import prompt_files
 from api.services.harness_registry import HARNESS_DESCRIPTORS
@@ -988,6 +989,13 @@ def _tagged_paths(payload) -> List[str]:
 _BRIDGE_MODES = ("edit", "chat")
 
 
+_AGREED_HEADER = (
+    "AGREED_TEXT (your reply from Chat, which the user has approved: make the change it proposes, using its wording "
+    "exactly where it gives wording, in the file and passage it names. Leave its explanations out of the story, and "
+    "change nothing else):\n"
+)
+
+
 def _bridge_directive(request_label: str) -> str:
     """Standing instructions for a harness run with the margin-nsfw-bridge attached.
 
@@ -1064,6 +1072,11 @@ def _plans_block(active_path: Optional[str] = None) -> str:
     return plans_prompt_block(storage.workspace_dir, lambda rel: is_blocked(rel, ignored), active_path)
 
 
+def _load_writing_prompt(filename: str) -> str:
+    """A prompt that writes or discusses prose, followed by the author's writing preferences."""
+    return with_preferences(load_simple_prompt(filename), storage.workspace_dir, storage.get_settings())
+
+
 def _inject_pinned_ref_files(system_parts: list, already_seen: set) -> list:
     """Append pinned ref file contents to the system prompt parts list."""
     s = storage.get_settings()
@@ -1114,6 +1127,8 @@ class SimpleAssistRequest(BaseModel):
     active_file_path: Optional[str] = None
     skip_planner: bool = False
     harness: Optional[str] = "api" 
+    #: "Apply in Edit mode": the chat reply whose proposed change this harness edit should make
+    agreed_text: Optional[str] = Field(None, max_length=200_000)
 
 
 @router.get("/simple/logs")
@@ -1461,7 +1476,7 @@ def build_generator_prompts(
     context_needed: List[str],
     available_files: List[Dict[str, str]] = None,
 ) -> tuple[str, str]:
-    system_parts = [load_simple_prompt("simple-writer.md")]
+    system_parts = [_load_writing_prompt("simple-writer.md")]
     
     available = available_files if available_files is not None else []
     # Plans are matched by exact path only: a loose name must not resolve to one.
@@ -1556,7 +1571,7 @@ def _compose_chat_prompts(payload: SimpleAssistRequest, message: str,
     content = payload.content
     selected_text = payload.selected_text
     cursor_paragraph_text = payload.cursor_paragraph_text
-    full_system = load_simple_prompt("simple-chat.md")
+    full_system = _load_writing_prompt("simple-chat.md")
 
     settings = storage.get_settings()
     if include_history:
@@ -1698,6 +1713,8 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                     tagged = _tagged_paths(payload)
                     if tagged:
                         user_parts.append("TAGGED_FILES (user explicitly attached — read them):\n" + "\n".join(tagged))
+                    if payload.agreed_text and payload.agreed_text.strip():
+                        user_parts.append(_AGREED_HEADER + payload.agreed_text.strip())
                     user_parts.append(f"INSTRUCTION:\n{message}")
                     # No assembled history: one Margin session maps to one
                     # harness conversation, resumed below — the agent keeps
@@ -1708,13 +1725,14 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                     plans_block = _plans_block(active_path)
                     if plans_block:
                         user_parts.append(plans_block)
+                        user_parts.append(load_simple_prompt("harness-draft.md").strip())
                     user_prompt = "\n\n".join(user_parts)
                     # Standing instructions (the deliverable — edit files, not
                     # reply — and taste) live in prompts/harness-edit.md,
                     # editable under Settings > Context. Without them agents
                     # answer with prose instead of editing (12 reads, 0 edits
                     # observed on opencode build).
-                    system_prompt = load_simple_prompt("harness-edit.md").strip()
+                    system_prompt = _load_writing_prompt("harness-edit.md").strip()
                     nsfw_edit_directive = _bridge_directive("`INSTRUCTION`") if endpoint_active else ""
                     base_harness_prompt = f"{system_prompt}\n\n{user_prompt}" if system_prompt else user_prompt
                     harness_prompt = f"{nsfw_edit_directive}{base_harness_prompt}"
@@ -1727,7 +1745,7 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                         payload, message, include_history=False
                     )
                     system_prompt, user_prompt = full_system, user_message
-                    parts = [full_system]
+                    parts = [full_system, load_simple_prompt("harness-chat.md").strip()]
                     index_line = _workspace_index_line()
                     if index_line:
                         parts.append(index_line)

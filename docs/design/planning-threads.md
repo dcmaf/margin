@@ -1,6 +1,6 @@
 # Planning threads: design proposal
 
-Status: phases 1 (plans folder) and 2 (planning threads for agent helpers) are built on `feat/planning-docs`, 2026-12-14. Phases 3 and 4 are still proposals.
+Status: phases 1 (plans folder) and 2 (planning threads for agent helpers) are built on `feat/planning-docs`, 2026-12-14. The drafting part of phase 3 was added on 2026-12-18, for agent helpers and endpoints. The rest of phases 3 and 4 is still a proposal.
 
 ## Summary
 
@@ -62,6 +62,9 @@ The folder is created with the first plan. A chapter plan looks like this:
 - **Affects:** chapter-3.md, chapter-9.md
 
 ## Purpose
+## Background
+## Facts
+## Knowledge
 ## Outline
 ## Must stay true
 ## Open questions
@@ -74,7 +77,7 @@ The folder is created with the first plan. A chapter plan looks like this:
 - **File names** end in `-plan` for chapters, so that looking up `chapter-12.md` by name alone can never return the plan instead of the chapter.
 - **Status** is Exploring, Agreed, Drafted, Done or Dropped. It is a plain line of text, so it is versioned, visible, and readable by any helper. The Plans tab reads it from the file rather than keeping its own copy.
 - **Replace, don't stack.** The AI is told to rewrite the affected section when a decision changes. *Decisions* keeps one line with the reason, and *Ruled out* stops an idea from being suggested again.
-- **Keep it short.** Margin suggests trimming or splitting a chapter plan over about 600 words or an arc over about 1,500. The current notes would take roughly 14,000 tokens, and Margin's default context window is 8,192.
+- **Keep it short.** Margin suggests trimming or splitting a chapter plan over about 900 words or an arc over about 1,500. The current notes would take roughly 14,000 tokens, and Margin's default context window is 8,192.
 
 ## Threads
 
@@ -83,7 +86,7 @@ The folder is created with the first plan. A chapter plan looks like this:
 | Belongs to | One issue in one review run | One or more plan documents |
 | Lifetime | Until the run is deleted | Until the author deletes it, across many chapters |
 | Modes | Discuss, Propose, Apply | Discuss, Update plan, Draft |
-| May write to | Any story file | Discuss: nothing. Update plan: `plans/`. Draft: `chapters/` and `plans/` |
+| May write to | Any story file | Discuss: nothing. Update plan: `plans/`. Draft: that one chapter |
 | Stored in | `outputs/reviews/<run>/` | `outputs/plans/` |
 
 - **Update plan** and **Draft** turns use the existing write queue, so two threads never write at the same time.
@@ -98,7 +101,7 @@ The folder is created with the first plan. A chapter plan looks like this:
 | Where | Today, if a `plans/` folder exists | Proposed |
 |---|---|---|
 | Planning thread | Not applicable | Its own documents, the story arc, and the chapter index |
-| Drafting a chapter | Index listed; contents only if the AI looks | That chapter's plan and the story arc, always (phase 3; until then, agent helpers are told to read both) |
+| Drafting a chapter | Index listed; contents only if the AI looks | That chapter's plan and the story arc, always (agent helpers are told to read both; an endpoint gets the plan's sections but not the arc) |
 | Ordinary chat, and agent helpers in Edit mode | Index listed for agent helpers | Index listed separately as "future plans, not yet written", naming the open chapter's plan |
 | Line edits (endpoint) | Index offered to the context planner | Left out unless the plan is tagged or pinned |
 | `margin_search` | Plans mixed in with chapters, even when the search stops at a given chapter | Left out unless the search asks for `plans` |
@@ -139,8 +142,8 @@ Each phase is useful on its own and can be its own pull request.
 
 1. **Plans folder** (built). Templates, index, folder rules and prompt labels. The author can plan in ordinary chat with visible files straight away.
 2. **Planning threads for agent helpers** (built). Shared thread code, the Plans tab, Discuss and Update plan, and change cards.
-3. **Draft and reconcile.** Draft this chapter, Update plan from chapter, and Commit plan.
-4. **Wider use.** Endpoint support, held edits shown when their chapter is opened, and the review option.
+3. **Draft and reconcile.** Draft this chapter (built), Update plan from chapter, and Commit plan.
+4. **Wider use.** Endpoint support for planning conversations, held edits shown when their chapter is opened, and the review option.
 
 Phase 1 comes first because threads would otherwise fill a folder that search and reviews treat as fact.
 
@@ -152,6 +155,13 @@ What phase 2 settled along the way:
 - A plan that the agent creates is added to the conversation.
 - The thread summary prompt is not needed until endpoints are supported, because agent helpers keep their own history.
 
+What drafting settled along the way:
+
+- The plan is what decides the quality of a first draft. Reviews of an earlier chapter mostly found author's motives in the narration, wrong facts, characters knowing too much, and listeners who never answered. The Background, Facts and Knowledge sections, and a response in every beat, address those before drafting.
+- A draft only fills a chapter that has no text. Rewriting a written chapter belongs in Edit mode.
+- An endpoint drafts one Outline beat per call with thinking off. Each prompt is filled in order of importance: the beat, the outline, Facts, Knowledge, Must stay true, then reference files the plan names. About a third of the free room is kept for the text so far, and the reply lists what didn't fit.
+- The same drafting instructions (`harness-draft.md`) are used in Edit mode when the workspace has plans, so a chapter drafted there follows the same rules.
+
 ### Moving the existing notes
 
 This would be a one-time, supervised job rather than a Margin feature:
@@ -160,7 +170,7 @@ This would be a one-time, supervised job rather than a Margin feature:
 2. The author reviews and commits the result.
 3. With the author's approval, the old plot notes are removed from memory. Otherwise Claude Code would keep loading two versions of the plan.
 
-Style rules in the same memory, such as phrases to avoid, belong in `styles/` or the review mode's known tics, not in `plans/`.
+Style rules in the same memory, such as phrases to avoid, belong in `prompts/writing-preferences.md` (rules for all prose), `styles/` (rules for one style) or the review mode's known tics, not in `plans/`.
 
 ### Tests
 

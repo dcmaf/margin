@@ -197,10 +197,10 @@ def test_a_thread_made_from_a_chat_starts_with_it(env):
 
 
 def test_long_plans_are_flagged_for_trimming(env):
-    edit(env, PLAN, "## Outline", "## Outline\n\n" + "word " * 700)
+    edit(env, PLAN, "## Outline", "## Outline\n\n" + "word " * 1000)
     calls = []
     turn(env, calls=calls)
-    assert "aim for 600, so trim it" in calls[0]["prompt"]
+    assert "aim for 900, so trim it" in calls[0]["prompt"]
 
 
 @pytest.mark.parametrize("mode,expected", [("update", "build"), ("discuss", "plan")])

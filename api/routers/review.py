@@ -131,6 +131,7 @@ from api.services.review_service import (
 )
 from api.services.review_templates import file_blocked, reading_order, render_template
 from api.services import audits, review_search, review_search_check
+from api.services.writing_preferences import with_preferences
 from api.services.review_watchdog import CONTINUE_WALL_CLOCK_S, HarnessWatchdog, watchdog_limits
 
 router = APIRouter(prefix="/api/assist", tags=["review"])
@@ -990,6 +991,11 @@ async def _letter_stage(st: _EndpointRun, presented: List[Dict[str, Any]]):
     yield _sse({"status": "letter", "markdown": st.letter_md})
 
 
+def _load_writing_prompt(filename: str) -> str:
+    """A prompt that writes or judges prose, followed by the author's writing preferences."""
+    return with_preferences(load_simple_prompt(filename), storage.workspace_dir, storage.get_settings())
+
+
 def _letter_system_prompt(ctx: RunContext) -> str:
     """The template (without characters and reference, which the letter doesn't need) plus the letter rules."""
     if ctx.prompt_override:
@@ -1267,7 +1273,7 @@ async def _endpoint_stages(st: _EndpointRun):
     if not st.chapter.sentences:
         raise RuntimeError(f"Nothing to review: '{ctx.target}' is empty.")
     st.triage_sys = load_simple_prompt("review-triage.md")
-    st.compose_sys = load_simple_prompt("review-compose.md")
+    st.compose_sys = _load_writing_prompt("review-compose.md")
     mechanical = _mechanical(ctx, st.recorder)
     async for event in _triage_stage(st):
         yield event
@@ -1430,7 +1436,7 @@ def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Pat
 def _harness_prompt(st: _HarnessRun) -> str:
     """Bridge note, run header (target, caps, computed facts), the review request, then the directive."""
     ctx = st.ctx
-    system_prompt = load_simple_prompt("harness-review.md").strip()
+    system_prompt = _load_writing_prompt("harness-review.md").strip()
     native = st.mcp_cfg_path is not None and not st.endpoint_active
     if not st.endpoint_active:
         system_prompt = _suppress_nsfw_endpoint_directions(system_prompt, native_bridge=native)
@@ -1671,7 +1677,7 @@ async def _bridge_suggestions(st: _HarnessRun, pairs, sink):
         st.notes.append(f"Suggestions were not written: {e.detail}")
         return
     est = _EndpointRun(st.ctx, client, st.settings, st.recorder, st.stop_event, st.request)
-    est.chapter, est.compose_sys = number_sentences(st.ctx.target, st.ctx.full_text), load_simple_prompt("review-compose.md")
+    est.chapter, est.compose_sys = number_sentences(st.ctx.target, st.ctx.full_text), _load_writing_prompt("review-compose.md")
     _template_context(est)
     async for event in _with_endpoint_turn(st.settings, st.stop_event, st.request, _compose_stage(est, pairs, sink)):
         yield event
@@ -1680,7 +1686,7 @@ async def _bridge_suggestions(st: _HarnessRun, pairs, sink):
 def _harness_compose_call(st: _HarnessRun, chapter: NumberedChapter, findings: List[TriageFinding],
                           result: CallResult) -> Tuple[str, str]:
     """One resumed turn of the review's own session that writes the presented suggestions."""
-    system_prompt = load_simple_prompt("review-compose.md")
+    system_prompt = _load_writing_prompt("review-compose.md")
     window = _harness_context_window(st.settings, st.harness_id)
     base = build_compose_user_prompt(st.ctx.goal, "", chapter, findings)
     story_budget = int(window * CHARS_PER_TOKEN * 0.5) - len(system_prompt) - len(base)
@@ -2150,7 +2156,7 @@ async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request
     """One compose call for the promoted finding, with the regular compose guards."""
     st = _EndpointRun(ctx, client, settings, recorder, threading.Event(), request)
     st.chapter = number_sentences(ctx.target, ctx.full_text)
-    st.compose_sys = load_simple_prompt("review-compose.md")
+    st.compose_sys = _load_writing_prompt("review-compose.md")
     st.queue = []
     _template_context(st)
     pairs = _findings_for(st.chapter, [issue])
@@ -2483,7 +2489,7 @@ def review_regenerate_endpoint(payload: ReviewRegenerateRequest):
         except ReviewContextError as e:
             raise HTTPException(status_code=400, detail=str(e))
         client = resolve_simple_assist_client()
-    system_prompt = load_simple_prompt("review-regenerate.md")
+    system_prompt = _load_writing_prompt("review-regenerate.md")
     guidance = payload.user_guidance.strip()
     mode = "review_refine" if guidance else "review_regenerate"
     instruction = guidance or "Regenerate alternative suggestion"

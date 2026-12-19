@@ -362,6 +362,7 @@ def harness_briefing(run_id: str, run: Dict[str, Any], key: str) -> str:
     """The first-turn briefing for a harness thread (prompts/harness-review-thread.md)."""
     from api.services.assist_helpers import load_simple_prompt
     from api.services.review_templates import render_template
+    from api.services.writing_preferences import with_preferences
     meta = run.get("run") or {}
     issue = find_issue(run, key)
     has_summary = (review_runs.run_dir(run_id) / "summary.md").is_file()
@@ -376,7 +377,8 @@ def harness_briefing(run_id: str, run: Dict[str, Any], key: str) -> str:
         "decisions": decisions_from_other_threads(run_id, run, key),
         "blocked": blocked_paths(),
     }
-    return render_template(load_simple_prompt("harness-review-thread.md"), values).strip()
+    briefing = render_template(load_simple_prompt("harness-review-thread.md"), values).strip()
+    return with_preferences(briefing, storage.workspace_dir, storage.get_settings())
 
 
 MODE_INSTRUCTIONS = {

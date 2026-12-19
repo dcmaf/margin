@@ -19,10 +19,10 @@ export const GENERAL_THREAD = 'general'
 export const THREAD_TURN_TIMEOUT_MS = 8 * 60 * 1000
 
 /** `update` is a planning thread's writing turn; the others belong to review threads. */
-export type ThreadMode = 'discuss' | 'propose' | 'apply' | 'update'
+export type ThreadMode = 'discuss' | 'propose' | 'apply' | 'update' | 'draft'
 export type ThreadTurnStatus = 'ok' | 'stopped' | 'cut_short' | 'watchdog' | 'failed'
 const TURN_STATUSES: readonly ThreadTurnStatus[] = ['ok', 'stopped', 'cut_short', 'watchdog', 'failed']
-const MODES: readonly ThreadMode[] = ['discuss', 'propose', 'apply', 'update']
+const MODES: readonly ThreadMode[] = ['discuss', 'propose', 'apply', 'update', 'draft']
 
 export interface ThreadTurn {
   turn: number

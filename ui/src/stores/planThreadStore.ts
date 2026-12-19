@@ -66,7 +66,8 @@ interface PlanThreadStoreState extends ChangeSource {
   deleteThread: (id: string) => Promise<boolean>
   setDraft: (id: string, text: string) => void
   setSelection: (id: string, text: string | null) => void
-  sendTurn: (id: string, message: string, mode: PlanMode) => Promise<boolean>
+  /** A Draft turn names its `chapter`, may have no message, and also runs on an endpoint */
+  sendTurn: (id: string, message: string, mode: PlanMode, chapter?: string) => Promise<boolean>
   stopTurn: (id: string) => Promise<void>
   resolveChangeset: (csId: string, req: ResolveChangesetRequest) => Promise<void>
   editChangesetHunk: (csId: string, req: EditHunkRequest) => Promise<void>
@@ -251,16 +252,17 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
 
     setSelection: (id, text) => set(s => ({ selections: { ...s.selections, [id]: text } })),
 
-    sendTurn: async (id, text, mode) => {
+    sendTurn: async (id, text, mode, chapter) => {
       const harness = planHarness(useSettingsStore.getState().settings?.default_harness)
       const trimmed = text.trim()
-      if (!trimmed || !harness || get().live[id]?.running) return false
+      const ready = mode === 'draft' ? Boolean(chapter) : Boolean(trimmed && harness)
+      if (!ready || get().live[id]?.running) return false
       const key = get().workspaceKey
       const selectedText = get().selections[id] ?? null
       const controller = new AbortController()
       turnControllers.set(id, controller)
       patchLive(id, t => ({
-        ...t, running: true, pending: { message: trimmed, selectedText }, streamText: '', streamThinking: '', tools: [],
+        ...t, running: true, pending: { message: trimmed || `Draft ${chapter} from its plan.`, selectedText }, streamText: '', streamThinking: '', tools: [],
         status: 'Sending…', warning: null, error: null,
       }))
       get().setSelection(id, null)
@@ -268,13 +270,14 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
       let ok = false
       const error = await streamThreadTurn({
         ownerId: id,
-        writes: mode === 'update',
+        writes: mode !== 'discuss',
         signal: controller.signal,
         isCurrent: () => get().workspaceKey === key,
         send: (onEvent, signal) => sendPlanTurn(id, {
           message: trimmed,
           mode,
-          harness,
+          harness: harness ?? 'none',
+          chapter,
           selectedText,
           content: editor.currentFilePath ? editor.content : undefined,
           activeFile: editor.currentFilePath,

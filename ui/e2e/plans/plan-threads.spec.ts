@@ -201,6 +201,47 @@ test('a chat can be turned into a plan', async ({ page, testWorkspace }) => {
   await expect(page.locator('[data-testid^="plan-thread-row-"]')).toHaveCount(1)
 })
 
+test('a chapter is drafted from its plan, and rejecting the draft removes it', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const chapter = 'chapters/chapter-2.md'
+  scriptFakeHarness(ws, [{ reply: 'Drafted. No facts made up.', writes: { [chapter]: '# The letter\n\nShe found it at dusk.\n' } }])
+  await gotoApp(page)
+  await selectFileInSidebar(page, 'chapter-1.md')
+  await openPlanThread(page)
+  await page.getByTestId('plan-input').fill('Keep it short.')
+  await page.screenshot({ path: test.info().outputPath('draft-button.png') })
+  await page.getByTestId(`plan-draft-${chapter}`).click()
+  await expect(card(page)).toContainText('chapter-2.md', { timeout: 20000 })
+  await expect(page.getByTestId('thread-warning')).toHaveCount(0)
+  await expect(page.getByTestId(`plan-draft-${chapter}`)).toHaveCount(0)
+  const prompt = readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-1.txt')
+  expect(prompt).toContain('MODE: Draft')
+  expect(prompt).toContain('Keep it short.')
+  expect(readWorkspaceFile(ws, chapter)).toContain('She found it at dusk.')
+
+  await reject(page).click()
+  await expect(page.getByTestId(`plan-draft-${chapter}`)).toBeVisible({ timeout: 10000 })
+})
+
+test('a change agreed in chat is applied in Edit mode', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const chapter = 'chapters/chapter-1.md'
+  const proposal = 'In chapter-1.md, use:\n\nThe bell rang once.'
+  scriptFakeHarness(ws, [{ reply: proposal }, { reply: 'Changed.', writes: { [chapter]: '# Chapter 1\n\nThe bell rang once.\n' } }])
+  await gotoApp(page)
+  await selectFileInSidebar(page, 'chapter-1.md')
+  await chatMode(page)
+  await page.locator('[data-placeholder][contenteditable]').fill('One ring is better.')
+  await page.keyboard.press('Enter')
+  await page.getByTestId('chat-apply-in-edit').click({ timeout: 20000 })
+  await expect(page.getByTestId('mode-switcher-button')).toHaveAttribute('title', /^Mode: Edit/)
+  await expect.poll(() => editorText(page), { timeout: 20000 }).toContain('The bell rang once.')
+  const prompt = readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-2.txt')
+  expect(prompt).toContain('AGREED_TEXT')
+  expect(prompt).toContain('use:\n\nThe bell rang once.')
+  expect(prompt).not.toContain('ANCHOR_PARAGRAPH_TEXT:')
+})
+
 test('an endpoint cannot run a planning conversation yet, and the panel says so', async ({ page }) => {
   await patchSettings({ default_harness: 'none' })
   await gotoApp(page)

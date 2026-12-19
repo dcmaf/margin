@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from api.services import review_recount, review_runs
 from api.services.assist_helpers import load_simple_prompt
+from api.services.writing_preferences import with_preferences
 from api.services.file_storage import storage
 from api.services.prose_metrics import compute_metrics, metrics_facts
 from api.services.review_capabilities import review_capabilities, template_availability, values_budget
@@ -230,7 +231,8 @@ def _compose_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
         f"FINDINGS:\n[The top {ctx['show']} ranked findings go here, {COMPOSE_BATCH_SIZE} per call.]\n",
         "Return the JSON object now, one entry per finding you keep.",
     ])
-    return _stage("compose", load_simple_prompt("review-compose.md"), user)
+    system = with_preferences(load_simple_prompt("review-compose.md"), storage.workspace_dir, storage.get_settings())
+    return _stage("compose", system, user)
 
 
 def _letter_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:

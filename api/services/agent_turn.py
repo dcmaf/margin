@@ -104,6 +104,9 @@ class AgentTurn:
     content: Optional[str] = None
     active_file: Optional[str] = None
     auto_accept: bool = False
+    #: Raise the time limits for a turn that writes a lot (total, and without visible progress)
+    wall_clock_s: float = 0.0
+    no_progress_s: float = 0.0
     #: Agent conversation to fork on the first turn, and how to forget it if that fails
     fork_from: Optional[str] = None
     drop_fork: Callable[[], None] = lambda: None
@@ -310,7 +313,10 @@ async def _run_cli(turn: AgentTurn, turns: List[Dict[str, Any]], stop: threading
         argv = assist._resolve_harness_argv(
             harness_id, prompt, workspace, mode="edit" if turn.writes else "chat",
             resume_id=turn.fork_from if use_fork else resume_id, mcp_config_path=cfg_path, fork=use_fork)
-        watchdog = HarnessWatchdog(thread_limits(settings, harness_id))
+        limits = thread_limits(settings, harness_id)
+        limits.wall_clock_s = max(limits.wall_clock_s, turn.wall_clock_s)
+        limits.no_progress_s = max(limits.no_progress_s, turn.no_progress_s)
+        watchdog = HarnessWatchdog(limits)
         watchdog.bridge = False  # a discussion records no findings, so text volume says nothing
         result = HarnessTurnResult()
         env = {"MARGIN_WORKSPACE_DIR": workspace, "MARGIN_SESSION_ID": sid, **harness_mcp_env(harness_id, cfg_path)}
