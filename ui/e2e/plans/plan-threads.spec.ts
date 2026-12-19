@@ -250,3 +250,19 @@ test('an endpoint cannot run a planning conversation yet, and the panel says so'
   await page.getByTestId(`plan-row-${PLAN}`).click()
   await expect(page.getByTestId('plan-needs-helper')).toContainText('agent helper')
 })
+
+test('a long chapter plan is flagged only when an endpoint is selected', async ({ page, testWorkspace }) => {
+  writeWorkspaceFile(testWorkspace.path, PLAN, `${PLAN_TEXT}\n${'word '.repeat(950)}\n`)
+  const row = page.getByTestId(`plan-row-${PLAN}`)
+  const openList = async () => {
+    await gotoApp(page)
+    await chatMode(page)
+    await page.getByTestId('assist-tab-plans').click()
+    await expect(row).toBeVisible()
+  }
+  await openList()
+  await expect(row).not.toContainText(/\d+ words/)
+  await patchSettings({ default_harness: 'none', endpoints: [{ name: 'Local', url: 'http://127.0.0.1:9/v1', model: 'm' }], active_endpoint: 'Local' })
+  await openList()
+  await expect(row).toContainText(/\d+ words/)
+})

@@ -77,7 +77,7 @@ The folder is created with the first plan. A chapter plan looks like this:
 - **File names** end in `-plan` for chapters, so that looking up `chapter-12.md` by name alone can never return the plan instead of the chapter.
 - **Status** is Exploring, Agreed, Drafted, Done or Dropped. It is a plain line of text, so it is versioned, visible, and readable by any helper. The Plans tab reads it from the file rather than keeping its own copy.
 - **Replace, don't stack.** The AI is told to rewrite the affected section when a decision changes. *Decisions* keeps one line with the reason, and *Ruled out* stops an idea from being suggested again.
-- **Keep it short.** Margin suggests trimming or splitting a chapter plan over about 900 words or an arc over about 1,500. The current notes would take roughly 14,000 tokens, and Margin's default context window is 8,192.
+- **Keep it short.** Margin suggests trimming an arc over about 1,500 words, and flags a chapter plan over about 900 only when an endpoint is selected. Harnesses aren't asked to trim chapter plans, because that could cost facts for no benefit. The current notes would take roughly 14,000 tokens, and Margin's default context window is 8,192.
 
 ## Threads
 
@@ -161,6 +161,8 @@ What drafting settled along the way:
 - A draft only fills a chapter that has no text. Rewriting a written chapter belongs in Edit mode.
 - An endpoint drafts one Outline beat per call with thinking off. Each prompt is filled in order of importance: the beat, the outline, Facts, Knowledge, Must stay true, then reference files the plan names. About a third of the free room is kept for the text so far, and the reply lists what didn't fit.
 - The same drafting instructions (`harness-draft.md`) are used in Edit mode when the workspace has plans, so a chapter drafted there follows the same rules.
+
+- A plan's optional **Length** line sets a soft target for the chapter, with about 15% of leeway. Length otherwise follows the number of beats, not the plan's word count.
 
 ### Moving the existing notes
 

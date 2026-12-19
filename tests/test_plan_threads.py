@@ -196,11 +196,11 @@ def test_a_thread_made_from_a_chat_starts_with_it(env):
     assert "EARLIER CHAT" in calls[0]["prompt"] and "What if the letter is forged?" in calls[0]["prompt"]
 
 
-def test_long_plans_are_flagged_for_trimming(env):
+def test_a_harness_is_never_asked_to_trim_a_chapter_plan(env):
     edit(env, PLAN, "## Outline", "## Outline\n\n" + "word " * 1000)
     calls = []
     turn(env, calls=calls)
-    assert "aim for 900, so trim it" in calls[0]["prompt"]
+    assert "so trim it" not in calls[0]["prompt"]
 
 
 @pytest.mark.parametrize("mode,expected", [("update", "build"), ("discuss", "plan")])

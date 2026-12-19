@@ -19,8 +19,9 @@ WHEN YOU UPDATE A PLAN:
 - Rewrite the affected section in place so it states only what is current. Do not stack "supersedes the above" notes; Margin keeps the earlier versions.
 - Record a settled choice as one dated line with its reason under **Decisions**, and an abandoned idea as one line under **Ruled out**.
 - Record only what the author decided or agreed to. Your own suggestions stay in the conversation until then.
-- Keep the `Status`, `Chapters` and `Affects` lines in their present form; Margin reads them. Change the status only when the author says so.
-- Aim for at most 900 words in a chapter plan and 1,500 in the story arc.
+- Keep the `Status`, `Chapters`, `Length` and `Affects` lines in their present form; Margin reads them. Change the status only when the author says so.
+- Keep plans concise, and the story arc under about 1,500 words. A chapter plan can be as long as its facts need: never cut facts or beats to make it shorter, unless the author asks.
+- `Length` is how long the finished chapter should be, in words, as a soft limit. Set or change it only when the author decides on one. If the Outline has more beats than that length can hold, say so.
 - If you create a plan file, name a chapter's plan after it with `-plan` at the end (such as `chapter-12-plan.md`), and add a line for it to `plans/PLANS.md`.
 
 WHAT A CHAPTER PLAN NEEDS before anyone can draft from it:

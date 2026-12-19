@@ -25,6 +25,7 @@ A new chapter plan looks like this:
 
 - **Status:** Exploring
 - **Chapters:** chapter-12.md
+- **Length:**
 - **Affects:**
 
 ## Purpose
@@ -59,12 +60,13 @@ The story arc has *Where the story is going*, *The ending*, *Chapters ahead* and
 
 ### The lines at the top
 
-Margin reads the three lines under the title, so keep them in this form: a list item with the name in bold, then a colon.
+Margin reads the lines under the title, so keep them in this form: a list item with the name in bold, then a colon.
 
 | Line | What it does |
 |---|---|
 | **Status** | How settled the plan is: *Exploring*, *Agreed*, *Drafted*, *Done* or *Dropped*. It's shown beside the plan in the **Plans** tab. A *Dropped* plan is no longer offered to the AI as the plan for its chapter. |
 | **Chapters** | The chapter files this plan is for, separated by commas. When one of them is open, Margin points AI helpers to this plan. |
+| **Length** | Optional. How long the finished chapter should be, in words, such as *about 3,500 words*. It's a soft limit: a draft may run about 15% over, so 3,500 allows up to about 4,000. Write *3,000 to 4,000* to set your own upper end. You can add a note for a harness, such as *beats 1 to 6 no more than a third*. |
 | **Affects** | A note for you: finished chapters or profiles that would need to change if this plan goes ahead. Margin doesn't act on it. |
 
 ::: tip Chapter names must match the file exactly
@@ -77,7 +79,9 @@ Margin doesn't guess otherwise. If you planned `chapter-12` but created the chap
 
 ### Keep plans short
 
-Aim for about 900 words in a chapter plan and 1,500 in the story arc. Plans are read alongside your chapters, and on a small model a long plan crowds out the story. Nothing stops you writing more; Margin tells AI helpers when a plan is over that length.
+With an endpoint, aim for about 900 words in a chapter plan, because a long plan crowds out the story in a small context window. The **Plans** tab shows the word count of a longer plan while an endpoint is selected. With a harness, a chapter plan can be as long as it needs to be.
+
+Keep the story arc to about 1,500 words either way, since it's read along with every plan. Margin asks harnesses to trim a longer one. Nothing stops you writing more.
 
 ## Plan with the AI
 
@@ -101,6 +105,8 @@ When a conversation's plan names a chapter that has no text yet, a **Draft** but
 
 - **With an agent harness**, the AI reads the plan, the story arc, the fitting style guides, the sheets of everyone who speaks and the chapter before. It writes the chapter in one go, checks it once, and reports any facts it made up and open questions it worked around.
 - **With an endpoint**, Margin writes one beat of the **Outline** at a time, so it works on a small local model. Each beat gets the outline, the end of the text so far, the plan's other sections, and the character sheets and styles the plan mentions by name, as far as they fit. (A workspace's only style guide is always included.) The reply lists anything that was left out. Thinking is turned off for these calls.
+
+To steer how long the chapter is, fill in the plan's **Length** line. A harness gives the important beats more of it. An endpoint gets an even share for each beat, adjusted as it goes, and ignores any note on the line. Without a Length, the number of beats matters most: each one is written out as a scene.
 
 The Outline needs at least one beat for an endpoint, and up to 40. If you stop an endpoint draft, the finished beats are kept.
 

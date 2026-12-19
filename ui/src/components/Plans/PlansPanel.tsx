@@ -3,7 +3,8 @@ import { FileText, Loader2, MessageSquare, Plus } from 'lucide-react'
 import { PLANS_FOLDER } from '../../lib/plans'
 import type { PlanInfo, PlanThreadInfo } from '../../lib/planThreadApi'
 import { useEditorStore } from '../../stores/editorStore'
-import { usePlanThreadStore } from '../../stores/planThreadStore'
+import { planHarness, usePlanThreadStore } from '../../stores/planThreadStore'
+import { useSettingsStore } from '../../stores/settingsStore'
 import type { AssistLogEntry } from '../AssistTelemetryModal'
 import { CreatePlanModal } from '../CreatePlanModal'
 import { ChangesetDiffModal } from '../Review/ChangesetDiffModal'
@@ -13,12 +14,14 @@ const ROW = 'w-full flex items-center gap-2 px-2.5 py-2 rounded-[8px] border bor
 const HEADING = 'text-[10.5px] font-medium text-[var(--text-muted)]'
 
 function PlanRow({ plan, hasThread, onOpen }: { plan: PlanInfo; hasThread: boolean; onOpen: () => void }) {
+  // Only an endpoint's context window makes a long plan a problem
+  const usesEndpoint = useSettingsStore(s => planHarness(s.settings?.default_harness) === null && Boolean(s.settings?.active_endpoint))
   return (
     <button type="button" data-testid={`plan-row-${plan.path}`} onClick={onOpen} title={hasThread ? 'Continue the latest conversation about this plan' : 'Talk this plan through'} className={ROW}>
       <FileText className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
       <span className="flex-1 min-w-0 truncate text-[11.5px] text-[var(--text-heading)]">{plan.title}</span>
-      {plan.wordLimit > 0 && plan.words > plan.wordLimit && (
-        <span title={`Plans this long are harder for the AI to use. Aim for ${plan.wordLimit} words.`} className="shrink-0 text-[10px] text-[var(--accent-brown)]">{plan.words} words</span>
+      {usesEndpoint && plan.wordLimit > 0 && plan.words > plan.wordLimit && (
+        <span title={`A plan this long may not fit a small endpoint's context window. Aim for ${plan.wordLimit} words.`} className="shrink-0 text-[10px] text-[var(--accent-brown)]">{plan.words} words</span>
       )}
       {plan.status && <span className="shrink-0 max-w-[40%] truncate px-1.5 rounded border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]">{plan.status}</span>}
     </button>

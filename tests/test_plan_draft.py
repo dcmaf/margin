@@ -295,3 +295,44 @@ def test_chapter_plans_have_the_sections_a_draft_needs():
     assert [line[3:] for line in text.splitlines() if line.startswith("## ")][:5] == [
         "Purpose", "Background", "Facts", "Knowledge", "Outline"]
     assert plan_threads.MODES == ("discuss", "update", "draft")
+
+
+# ---------------------------------------------------------------------------
+# Chapter length
+# ---------------------------------------------------------------------------
+
+def set_length(e, value):
+    edit(e, PLAN, "- **Length:**", f"- **Length:** {value}")
+
+
+def test_a_harness_draft_is_given_the_length_as_a_soft_limit(env):
+    calls = []
+    turn(env, calls=calls, **DRAFT)
+    assert "LENGTH: aim" not in calls[0]["prompt"]
+    set_length(env, "about 3,500 words")
+    turn(env, calls=calls, **DRAFT)
+    assert "about 3,500 words" in calls[1]["prompt"] and "up to about 4,000 is fine" in calls[1]["prompt"]
+
+
+def test_an_endpoint_shares_the_length_between_beats_as_it_goes(env):
+    outline(env, ["One.", "Two.", "Three."])
+    set_length(env, "300 words")
+    model = Model("word " * 150, "word " * 50, "word " * 250)
+    done = of(endpoint_draft(env, model), "thread_done")[0]["turn"]
+    asked = [next(line for line in user.splitlines() if line.startswith("LENGTH:")) for _, user in model.prompts]
+    assert asked == ["LENGTH: about 100 words", "LENGTH: about 80 words", "LENGTH: about 100 words"]
+    assert "longer than the plan's Length of about 300 words" in done["reply"]
+
+
+def test_an_endpoint_without_a_length_is_not_given_one(env):
+    outline(env, ["One."])
+    model = Model("It was blue.")
+    endpoint_draft(env, model)
+    assert "\nLENGTH:" not in model.prompts[0][1]
+
+
+def test_a_long_beat_gets_room_but_never_more_than_the_window_allows(env):
+    roomy = plan_draft.beat_prompt("", ["One"], 0, "", "", [], 32000, 1750)
+    assert roomy.max_tokens == 3500 and "LENGTH: about 1,750 words" in roomy.user
+    small = plan_draft.beat_prompt("", ["One"], 0, "", "", [], 4096, 1750)
+    assert small.max_tokens == 1024 and "LENGTH: about 682 words" in small.user
