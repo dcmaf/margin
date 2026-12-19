@@ -5,6 +5,7 @@ PLAN NOTES: what is true, who knows what, and what must not change. Background, 
 REFERENCE: style guides and character sheets. Follow them.
 OUTLINE: every beat in order. The one marked >> is yours.
 STORY SO FAR: the end of what is already written.
+LENGTH: roughly how long this beat should run. It is a soft limit: go a little over rather than cut a moment short, and don't pad.
 THIS BEAT: what happens now.
 
 RULES:

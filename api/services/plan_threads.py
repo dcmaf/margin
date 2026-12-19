@@ -299,7 +299,7 @@ def _doc_lines(docs: List[str]) -> List[str]:
         plan = plans.get(doc)
         if plan is None:
             continue
-        size = f"; {plan.words:,} words, aim for {plan.word_limit:,}, so trim it when you next update it" if plan.too_long else ""
+        size = f"; {plan.words:,} words, aim for {plan.word_limit:,}, so trim it when you next update it" if plan.needs_trimming else ""
         lines.append(f"- {doc} (status: {plan.status or 'not set'}{size})")
     return lines
 

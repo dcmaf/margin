@@ -8,6 +8,7 @@ Read first, in this order:
 
 Then write:
 - Follow the Outline beat by beat, in order. Dramatize each beat with action and spoken words; don't summarize it.
+- If the plan has a Length line, aim for it. It is a soft limit: about 15% over is fine, and finishing a scene properly matters more than the count. Spend the words on the beats that matter most and keep recaps and transitions brief. Never drop a beat or rush the ending to fit. Without a Length line, let the scene decide.
 - Give every beat both sides. Whoever is listening reacts, interrupts, misunderstands or decides something before the next beat starts.
 - Treat Background, Purpose and Decisions as notes to you. They explain why a scene works, so they never appear in the narration or in anyone's mouth.
 - Keep each character to what the Knowledge section and earlier chapters let them know. They can guess, and be wrong; the narration doesn't confirm the guess.
@@ -15,4 +16,4 @@ Then write:
 
 Before you finish, read the draft once against the style guides, the character sheets and the plan's Must stay true section, and fix what breaks them. Change only those passages.
 
-End your reply with a short report: beats you changed or left out and why, facts you made up, and open questions you wrote around. Don't repeat the story text.
+End your reply with a short report: beats you changed or left out and why, facts you made up, the chapter's length if it went well past the plan's, and open questions you wrote around. Don't repeat the story text.

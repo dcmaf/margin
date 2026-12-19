@@ -115,6 +115,19 @@ def outline_beats(outline: str) -> List[str]:
     return beats
 
 
+def beat_length(plan: Plan, beats: int, written: Sequence[str]) -> int:
+    """Words to aim for in the next beat: an even share of what is left of the plan's Length, or 0 without one.
+
+    Beats that ran long or short are evened out over the rest, within limits, so the last ones still get room.
+    """
+    if not plan.length:
+        return 0
+    even = plan.length / beats
+    left = plan.length - sum(len(text.split()) for text in written)
+    share = left / max(1, beats - len(written))
+    return max(10, round(min(max(share, even * 0.6), even * 1.5) / 10) * 10)
+
+
 # ---------------------------------------------------------------------------
 # Agent harness
 # ---------------------------------------------------------------------------
@@ -127,6 +140,9 @@ def harness_instructions(chapter: str, plan: Plan, filtered: bool) -> str:
             "message only, this replaces the rules about writing no story text and writing only in plans/. Write to "
             "no other file, and leave the plan and its status as they are. Keep a heading the chapter already has; "
             f"otherwise start it with `# {plan.title}`.")
+    if plan.length:
+        task += (f" LENGTH: aim for about {plan.length:,} words. This is a soft limit: up to about "
+                 f"{plan.length_max:,} is fine when the scene needs it. Follow any note on the plan's Length line.")
     if filtered:
         task += " If you delegate a scene with `margin_draft_scene`, create the chapter with its heading first."
     bridge = assist._bridge_directive("the AUTHOR message").strip() if filtered else ""
@@ -211,13 +227,16 @@ def _fit(offers: Sequence[Tuple[str, str, str]], room: int) -> Tuple[List[str], 
 
 
 def beat_prompt(plan_text: str, beats: Sequence[str], index: int, story: str, author_note: str,
-                references: Sequence[Tuple[str, str]], window: int) -> BeatPrompt:
-    """The prompt for one beat, filled in order of importance until the context window is used."""
+                references: Sequence[Tuple[str, str]], window: int, words: int = 0) -> BeatPrompt:
+    """The prompt for one beat, filled in order of importance until the context window is used. `words`: the length to aim for."""
     system = with_preferences(load_simple_prompt("draft-beat.md").strip(), storage.workspace_dir,
                               storage.get_settings())
-    max_tokens = min(1500, window // 4)
+    max_tokens = min(max(1500, words * 2), window // 4)
     last = " (the last one: end the chapter here)" if index == len(beats) - 1 else ""
     closing = f"THIS BEAT ({index + 1} of {len(beats)}){last}:\n{beats[index]}"
+    if words:
+        most = int(max_tokens / 1.5)     # what the reply has room for
+        closing = f"LENGTH: about {min(words, most):,} words\n\n{closing}"
     if author_note:
         closing = f"AUTHOR'S NOTE:\n{author_note}\n\n{closing}"
     outline = f"OUTLINE:\n{_outline_map(beats, index)}"

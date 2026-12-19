@@ -126,6 +126,25 @@ def test_prompt_block_names_the_chapters_plan_and_long_plans(planned):
     assert "plans/story-arc.md (1,501 words; aim for 1,500)" in plan_docs.plans_prompt_block(ws, lambda rel: False)
 
 
+def test_prompt_block_leaves_long_chapter_plans_alone(planned):
+    ws = planned.workspace_dir
+    (ws / "plans" / "chapter-2-plan.md").write_text("word " * 3000, encoding="utf-8")
+    assert "Longer than suggested" not in plan_docs.plans_prompt_block(ws, lambda rel: False)
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("about 3,500 words", (3500, 4000)),
+    ("3500", (3500, 4000)),
+    ("3,000 to 3,400; beats 1 to 6 no more than a third", (3000, 3400)),
+    ("200", (200, 200)),
+    ("short, 12 beats", (0, 0)),
+    ("", (0, 0)),
+])
+def test_length_is_a_soft_limit(value, expected):
+    plan = plan_docs.parse_plan("plans/x.md", f"# X\n\n- **Length:** {value}\n")
+    assert (plan.length, plan.length_max) == expected
+
+
 def test_prompt_block_empty_without_plans_or_when_blocked(st, planned):
     assert plan_docs.plans_prompt_block(st.workspace_dir / "chapters", lambda rel: False) == ""
     assert plan_docs.plans_prompt_block(planned.workspace_dir, lambda rel: True) == ""

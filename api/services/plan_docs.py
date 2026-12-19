@@ -16,9 +16,12 @@ ARC_FILE = "story-arc.md"
 
 MAX_TITLE_CHARS = 150
 MAX_STEM_CHARS = 80
-#: Suggested lengths in words; longer plans crowd out the story in small context windows.
+#: Suggested lengths in words. The chapter plan's matters only to an endpoint, whose context window may be small.
 ARC_WORDS = 1500
 PLAN_WORDS = 900
+#: A chapter's Length is a soft limit: this far over it is still fine.
+LENGTH_TOLERANCE = 1.15
+MIN_LENGTH_WORDS = 100
 
 _SECTIONS = {
     "arc": ("Where the story is going", "The ending", "Chapters ahead", "Threads to pay off",
@@ -28,7 +31,7 @@ _SECTIONS = {
     "topic": ("Question", "Options", "Open questions", "Decisions", "Ruled out"),
 }
 
-_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?\**(Status|Chapters|Affects):\**\s*(.*?)\s*$", re.IGNORECASE)
+_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?\**(Status|Chapters|Length|Affects):\**\s*(.*?)\s*$", re.IGNORECASE)
 _MARKDOWN_ESCAPE = re.compile(r"\\([\W_])")
 
 
@@ -40,14 +43,22 @@ class Plan:
     chapters: Tuple[str, ...]
     affects: Tuple[str, ...]
     words: int
+    #: Words to aim for in the chapter, and the most that is still fine; 0 when the plan doesn't say
+    length: int = 0
+    length_max: int = 0
+
+    @property
+    def is_arc(self) -> bool:
+        return self.path == f"{PLANS_FOLDER}/{ARC_FILE}"
 
     @property
     def word_limit(self) -> int:
-        return ARC_WORDS if self.path == f"{PLANS_FOLDER}/{ARC_FILE}" else PLAN_WORDS
+        return ARC_WORDS if self.is_arc else PLAN_WORDS
 
     @property
-    def too_long(self) -> bool:
-        return self.words > self.word_limit
+    def needs_trimming(self) -> bool:
+        """Whether to ask an agent harness to trim it: only the arc, which is read with every plan."""
+        return self.is_arc and self.words > self.word_limit
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +87,7 @@ def render_plan(title: str, plan_type: str, chapter: str = "") -> str:
     fields = ["- **Status:** Exploring"]
     if plan_type == "chapter":
         fields.append(f"- **Chapters:** {chapter}".rstrip())
+        fields.append("- **Length:**")
     if plan_type != "arc":
         fields.append("- **Affects:**")
     sections = "\n\n".join(f"## {name}" for name in _SECTIONS[plan_type])
@@ -117,6 +129,20 @@ def _names(value: str) -> Tuple[str, ...]:
     return tuple(p for p in (chapter_path(v) for v in value.split(",")) if p)
 
 
+def chapter_length(value: str) -> Tuple[int, int]:
+    """(target, most) words from a Length line such as "about 3,500 words" or "3,000 to 4,000"; (0, 0) without one.
+
+    Smaller numbers, as in "beats 1 to 6 stay short", are not lengths.
+    """
+    numbers = [int(n.replace(",", "")) for n in re.findall(r"\d{1,3}(?:,\d{3})+|\d{1,6}", value)]
+    lengths = [n for n in numbers if n >= MIN_LENGTH_WORDS]
+    if not lengths:
+        return 0, 0
+    target = lengths[0]
+    stated = lengths[1] if len(lengths) > 1 and lengths[1] > target else 0
+    return target, stated or max(target, round(target * LENGTH_TOLERANCE / 100) * 100)
+
+
 def parse_plan(rel_path: str, text: str) -> Plan:
     """Read the title and the field lines above the first section."""
     title = ""
@@ -130,6 +156,7 @@ def parse_plan(rel_path: str, text: str) -> Plan:
         if match:
             # The editor may save "chapter_12.md" as "chapter\_12.md".
             fields.setdefault(match.group(1).lower(), _MARKDOWN_ESCAPE.sub(r"\1", match.group(2)))
+    length, length_max = chapter_length(fields.get("length", ""))
     return Plan(
         path=rel_path,
         title=title or Path(rel_path).stem,
@@ -137,6 +164,8 @@ def parse_plan(rel_path: str, text: str) -> Plan:
         chapters=_names(fields.get("chapters", "")),
         affects=_names(fields.get("affects", "")),
         words=len(text.split()),
+        length=length,
+        length_max=length_max,
     )
 
 
@@ -232,7 +261,7 @@ def plans_prompt_block(workspace: Path, is_blocked: Callable[[str], bool],
     matching = plans_for_chapter(plans, active_path or "")
     if matching:
         lines.append(f"Plan for {active_path}: " + ", ".join(_describe(p) for p in matching))
-    too_long = [f"{p.path} ({p.words:,} words; aim for {p.word_limit:,})" for p in plans if p.too_long]
+    too_long = [f"{p.path} ({p.words:,} words; aim for {p.word_limit:,})" for p in plans if p.needs_trimming]
     if too_long:
         lines.append("Longer than suggested, so trim or split when you next update: " + ", ".join(too_long))
     return "\n".join(lines)

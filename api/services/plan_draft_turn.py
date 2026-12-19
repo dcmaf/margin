@@ -112,9 +112,10 @@ def _keep_beat(draft: Draft, number: int, prompt: plan_draft.BeatPrompt, result:
 async def _write_beat(draft: Draft, index: int, client, stop: threading.Event,
                       request: Request) -> AsyncIterator[Dict[str, str]]:
     """Write one beat. `draft.written` grows by one, unless the turn stopped or the model gave no text."""
+    words = plan_draft.beat_length(draft.plan, len(draft.beats), draft.written)
     for attempt in range(2):
         prompt = plan_draft.beat_prompt(draft.plan_text, draft.beats, index, "\n\n".join(draft.written),
-                                        draft.note, draft.references, draft.window)
+                                        draft.note, draft.references, draft.window, words)
         result, started = CallResult(), time.perf_counter()
         try:
             async for event in _stream_beat(client, prompt, result, stop, request):
@@ -176,6 +177,8 @@ def _save(draft: Draft, turn_number: int) -> Dict[str, Any]:
 def _report(draft: Draft) -> str:
     words = sum(len(t.split()) for t in draft.written)
     lines = [f"Drafted {len(draft.written)} of {len(draft.beats)} beats in `{draft.chapter}` ({words:,} words)."]
+    if draft.plan.length and words > draft.plan.length_max:
+        lines.append(f"That is longer than the plan's Length of about {draft.plan.length:,} words.")
     if draft.left_out:
         lines.append(f"Left out because they didn't fit the context window: {', '.join(draft.left_out)}.")
     return "\n\n".join(lines + list(dict.fromkeys(draft.notes)))
