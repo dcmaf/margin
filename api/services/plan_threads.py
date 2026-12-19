@@ -14,7 +14,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from api.routers import assist
 from api.services import review_runs, review_threads as threads, thread_homes
@@ -27,7 +27,7 @@ from api.services.plan_docs import ARC_FILE, Plan, load_plans
 from api.services.review_templates import render_template
 
 KEY = threads.GENERAL          # each planning thread is its own home with a single conversation
-MODES = ("discuss", "update")
+MODES = ("discuss", "update", "draft")
 MAX_TITLE_CHARS = 150
 MAX_DOCS = 8
 MAX_CHAT_CHARS = 20_000
@@ -197,20 +197,24 @@ def finish_turn(thread_id: str, record: Dict[str, Any]) -> Dict[str, Any]:
     return {"status": "thread_done", "issue_id": KEY, "turn": stored, "thread": meta}
 
 
-def check_changes(manifest: Dict[str, Any], written_paths: Sequence[str]) -> Optional[Dict[str, Any]]:
-    """A warning when a turn saved the filter's placeholders, or wrote anywhere but `plans/`."""
+def check_changes(manifest: Dict[str, Any], written_paths: Sequence[str],
+                  chapter: str = "") -> Optional[Dict[str, Any]]:
+    """A warning when a turn saved the filter's placeholders, or wrote where it may not: an update
+    writes in `plans/`, and a draft only its `chapter`."""
     files = manifest.get("files") or []
     filtered = [f["path"] for f in files if placeholders_added(
         "\n\n".join(h["before_text"] for h in f.get("hunks") or []),
         "\n\n".join(h["after_text"] for h in f.get("hunks") or []))]
-    outside = [f["path"] for f in files if not is_plan_path(f["path"])]
+    outside = [f["path"] for f in files
+               if (f["path"] != chapter if chapter else not is_plan_path(f["path"]))]
+    allowed = f"other than {chapter}" if chapter else "outside plans/"
     beyond = _outside_workspace(written_paths)
     parts = []
     if filtered:
         parts.append(f"This update replaced original wording in {', '.join(filtered)} with the content filter's "
                      "placeholder text. Reject it to get your wording back.")
     if outside:
-        parts.append(f"The agent changed files outside plans/: {', '.join(outside)}. "
+        parts.append(f"The agent changed files {allowed}: {', '.join(outside)}. "
                      "They are listed in the change card, so you can reject them.")
     if beyond:
         parts.append(f"The agent also wrote outside this workspace ({', '.join(beyond)}), possibly to its own "
@@ -301,9 +305,9 @@ def _doc_lines(docs: List[str]) -> List[str]:
 
 
 def message_text(meta: Dict[str, Any], mode: str, message: str, selected_text: Optional[str],
-                 active_file: Optional[str], changed: List[str]) -> str:
+                 active_file: Optional[str], changed: List[str], draft: str = "") -> str:
     """The per-turn part of the prompt. The open chapter is never included, only text sent on purpose."""
-    parts = [MODE_LINES.get(mode, MODE_LINES["discuss"]),
+    parts = [draft or MODE_LINES.get(mode, MODE_LINES["discuss"]),
              "PLANS IN THIS THREAD:\n" + ("\n".join(_doc_lines(meta["docs"])) or "- none left; ask before creating one")]
     if changed:
         parts.append("CHANGED SINCE YOUR LAST TURN, by the author or by rejecting your edits (read again before "
@@ -316,13 +320,15 @@ def message_text(meta: Dict[str, Any], mode: str, message: str, selected_text: O
 
 
 def build_prompt(meta: Dict[str, Any], mode: str, message: str, selected_text: Optional[str],
-                 active_file: Optional[str], ctx: PromptContext):
-    """(prompt, prompt for the log, stored parts)."""
+                 active_file: Optional[str], ctx: PromptContext, draft: Optional[Callable[[bool], str]] = None):
+    """(prompt, prompt for the log, stored parts). `draft` gives a Draft turn's instructions; its argument
+    says whether the agent reads files through the content filter."""
     bridge = (BRIDGE_FILTERED if ctx.endpoint else BRIDGE_NATIVE) if ctx.bridge else ""
     brief = "" if ctx.resume_id else briefing(meta, ctx.turns)
     since = ctx.turns[-1].get("at") if ctx.resume_id and ctx.turns else None
     text = message_text(meta, mode, message, selected_text, active_file,
-                        threads.changed_since(since, include_plans=True))
+                        threads.changed_since(since, include_plans=True),
+                        draft(ctx.bridge and ctx.endpoint) if draft else "")
     logged, parts = threads.logged_prompt(
         meta["id"], [("bridge", bridge, True), ("briefing", brief, True), ("message", text, False)])
     return "\n\n".join(p for p in (bridge, brief, text) if p), logged, parts

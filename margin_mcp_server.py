@@ -52,6 +52,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from api.services.filter_tags import REDACTION_TAG_RE as _REDACTION_TAG_RE  # noqa: E402
 from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, PLAN_LABEL, is_plan_path  # noqa: E402
+from api.services.writing_preferences import with_preferences  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 1. In-Memory & Persistent Caching State
@@ -1522,6 +1523,11 @@ def _resolve_edit_span(
     }
 
 
+def _with_author_preferences(sys_prompt: str) -> str:
+    """Add the author's writing preferences to a prompt that writes story text."""
+    return with_preferences(sys_prompt, get_workspace_dir(), get_margin_settings())
+
+
 def _build_reference_context_block(context_files: Optional[List[str]]) -> str:
     """Load and format workspace-relative context_files (styles, characters, chapters, arbitrary subfolders)."""
     if not context_files:
@@ -2243,6 +2249,7 @@ def margin_edit_scene(
             "Do NOT repeat sentences from SURROUNDING CONTEXT BEFORE or SURROUNDING CONTEXT AFTER.\n"
             "Output ONLY the revised replacement passage text without preamble, explanation, or markdown code fencing."
         )
+        sys_prompt = _with_author_preferences(sys_prompt)
         user_prompt = (
             f"{ref_prefix}"
             f"EDITORIAL INSTRUCTION:\n{editorial_instruction}\n\n"
@@ -2308,6 +2315,7 @@ def margin_edit_scene(
         "reference styles, character profiles, and continuity context.\n"
         "Output ONLY the complete updated document text without commentary or markdown code fencing."
     )
+    sys_prompt = _with_author_preferences(sys_prompt)
     user_prompt = (
         f"{ref_prefix}"
         f"TARGET ANCHOR / SECTION:\n{section_anchor}\n\n"
@@ -2413,6 +2421,7 @@ def margin_draft_scene(
             "adhering to any provided reference styles, character sheets, and continuity context.\n"
             "Output ONLY the new scene text without preamble, explanation, or markdown code fencing."
         )
+        sys_prompt = _with_author_preferences(sys_prompt)
         user_prompt = (
             f"{ref_prefix}"
             f"PRECEDING CONTEXT:\n...{context_before}\n\n"
@@ -4456,6 +4465,7 @@ def margin_record_review_issues(
             "4. In 'alternatives', author up to 2 other replacements for the same 'exact_quote' that fix the issue with a genuinely different approach, best first; [] when there is only one sensible fix.\n"
             "Return STRICTLY a JSON object with schema: {\"issues\": [{\"chapter\": \"...\", \"category\": \"...\", \"severity\": \"...\", \"exact_quote\": \"...\", \"prefix\": \"...\", \"suffix\": \"...\", \"diagnosis\": \"...\", \"suggested_replacement\": \"...\", \"alternatives\": [\"...\"], \"source_ref\": {...}}]}"
         )
+        sys_prompt = _with_author_preferences(sys_prompt)
         user_prompt = (
             f"{ref_prefix}TARGET CHAPTER ({target_rel}):\n{raw}\n\n"
             f"ISSUES TO ANCHOR AND AUTHOR REPLACEMENTS FOR:\n{json.dumps(delegated_specs, indent=2)}"

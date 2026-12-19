@@ -73,6 +73,17 @@ describe('planThreadStore', () => {
     expect(store().runId).toBe(ID)
   })
 
+  it('drafts a chapter without a message, on an endpoint too, but needs a chapter', async () => {
+    await store().startThread(PLAN)
+    useSettingsStore.setState({ settings: { default_harness: 'none', linked_workspace_dir: 'C:\\Novels\\A' } as never })
+    streamed = [{ status: 'thread_done', issue_id: 'general', turn: { ...TURN, mode: 'draft' } }]
+    expect(await store().sendTurn(ID, 'Hello', 'update')).toBe(false)
+    expect(await store().sendTurn(ID, '', 'draft')).toBe(false)
+    expect(requests.some(r => r.url.endsWith('/turn'))).toBe(false)
+    expect(await store().sendTurn(ID, '', 'draft', 'chapters/chapter-2.md')).toBe(true)
+    expect(requests.find(r => r.url.endsWith('/turn'))?.body).toMatchObject({ mode: 'draft', harness: 'none', chapter: 'chapters/chapter-2.md' })
+  })
+
   it('sends an update turn, holds saves while it writes, and shows its change and warning', async () => {
     await store().startThread(PLAN)
     streamed = [

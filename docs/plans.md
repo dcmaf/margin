@@ -29,6 +29,12 @@ A new chapter plan looks like this:
 
 ## Purpose
 
+## Background
+
+## Facts
+
+## Knowledge
+
 ## Outline
 
 ## Must stay true
@@ -40,12 +46,16 @@ A new chapter plan looks like this:
 ## Ruled out
 ```
 
-Fill in the sections however suits you. Two of them do a particular job:
+Fill in the sections however suits you. These do a particular job:
 
+- **Background**: why people act as they do, for you and the AI only. Keeping it apart from the outline stops motives from leaking into the narration.
+- **Facts**: dates, places, clothes and quoted lines the chapter relies on, with the chapter each comes from.
+- **Knowledge**: what each character knows, suspects or has wrong when the chapter opens.
+- **Outline**: a numbered list, one beat per item. Say what happens *and* how the other person answers it, so nobody just listens.
 - **Decisions**: one line per settled choice, with the date and the reason. When a choice changes, rewrite the outline so it says only what's current, and note the change here. Git, or Margin's own history, keeps the earlier wording.
 - **Ruled out**: ideas you've dropped, so nobody suggests them again.
 
-The story arc has *Where the story is going*, *The ending*, *Chapters ahead* and *Threads to pay off* in place of *Purpose* and *Outline*. An open topic has *Question* and *Options*.
+The story arc has *Where the story is going*, *The ending*, *Chapters ahead* and *Threads to pay off* in place of the first five. An open topic has *Question* and *Options*.
 
 ### The lines at the top
 
@@ -67,13 +77,13 @@ Margin doesn't guess otherwise. If you planned `chapter-12` but created the chap
 
 ### Keep plans short
 
-Aim for about 600 words in a chapter plan and 1,500 in the story arc. Plans are read alongside your chapters, and on a small model a long plan crowds out the story. Nothing stops you writing more; Margin tells AI helpers when a plan is over that length.
+Aim for about 900 words in a chapter plan and 1,500 in the story arc. Plans are read alongside your chapters, and on a small model a long plan crowds out the story. Nothing stops you writing more; Margin tells AI helpers when a plan is over that length.
 
 ## Plan with the AI
 
 In Chat mode, open the **Plans** tab. It lists your plans with their status, and your conversations about each one. Click a plan to continue its latest conversation, or to start one.
 
-Planning conversations need an [agent harness](./configuration/harnesses.md) (OpenCode, Claude Code, Codex or Antigravity). They aren't available with an endpoint yet.
+Planning conversations need an [agent harness](./configuration/harnesses.md) (OpenCode, Claude Code, Codex or Antigravity). With an endpoint you can't hold the conversation yet, but you can [draft a chapter](#draft-a-chapter) from its plan.
 
 At the start of a conversation the AI reads the plan, then the story arc, then your chapter list, and opens individual chapters when the discussion needs them.
 
@@ -85,12 +95,23 @@ At the start of a conversation the AI reads the plan, then the story arc, then y
 
 Deleting a conversation never deletes a plan. Conversations are kept in `outputs/plans/`, which Margin's own Git setup ignores, so anything worth keeping belongs in the plan itself.
 
+### Draft a chapter
+
+When a conversation's plan names a chapter that has no text yet, a **Draft** button appears under the message box. It writes the chapter file from the plan and shows it as a change card, so you can accept or reject it. Anything in the message box goes along as a note.
+
+- **With an agent harness**, the AI reads the plan, the story arc, the fitting style guides, the sheets of everyone who speaks and the chapter before. It writes the chapter in one go, checks it once, and reports any facts it made up and open questions it worked around.
+- **With an endpoint**, Margin writes one beat of the **Outline** at a time, so it works on a small local model. Each beat gets the outline, the end of the text so far, the plan's other sections, and the character sheets and styles the plan mentions by name, as far as they fit. (A workspace's only style guide is always included.) The reply lists anything that was left out. Thinking is turned off for these calls.
+
+The Outline needs at least one beat for an endpoint, and up to 40. If you stop an endpoint draft, the finished beats are kept.
+
+Margin won't draft over a chapter that already has text. Use Edit mode to revise it. The plan's status is yours to change afterward.
+
 ### Review what changed
 
 Every update appears in the conversation as a change card, and is marked in the document when the plan is open. Choose **Review changes** to go through it change by change, or **Accept all** or **Reject all**. Rejecting puts your earlier text back.
 
 ::: warning Check the warnings on change cards
-In a planning conversation the AI is told to write only in `plans/`, but harnesses can technically write anywhere in your workspace. If an update changed a chapter or any other file outside `plans/`, the card warns you, and you can reject it.
+In a planning conversation the AI is told to write only in `plans/` (or, for a draft, only the chapter), but harnesses can technically write anywhere in your workspace. If it changed any other file, the card warns you, and you can reject it.
 
 If the content filter is on, the AI reads filtered text with placeholders in it. The card warns you when an update put a placeholder in place of your wording; reject that update to get your wording back. Margin can't spot a placeholder the AI has reworded, so look over changes near filtered passages.
 :::
@@ -101,7 +122,7 @@ Plans are intentions, so the AI is never given them as established fact:
 
 | Where | Are plans used? |
 |---|---|
-| Planning conversations | The conversation's own plans and the story arc, labelled as intentions |
+| Planning conversations and drafts | The conversation's own plans and the story arc, labelled as intentions |
 | Chat and Edit with a harness | Listed separately as *not yet written*, with the plan for the open chapter pointed out. The harness opens the ones it needs. |
 | Chat and Edit with an endpoint | Only plans you tag with `@`, the plan you have open in Chat, or plans you pin in Edit |
 | Reviews | Left out. Harnesses are told not to use them unless you ask. |
@@ -133,5 +154,5 @@ Keep your originals until you're happy with the plans. After that, update the pl
 ## Plans elsewhere in Margin
 
 - **Export**: plans are listed under **Plans** but never ticked for you, because they can give away what happens next. See [Exporting](./export.md).
-- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. See [Prompts](./configuration/prompts.md).
+- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Harness Draft* and *Draft Beat* cover drafting. See [Prompts](./configuration/prompts.md).
 - **Index**: `plans/PLANS.md` lists every plan, like the other folder manifests. Margin adds a line when it creates a plan; add your own line if you create a plan file by hand.

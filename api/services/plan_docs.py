@@ -18,12 +18,13 @@ MAX_TITLE_CHARS = 150
 MAX_STEM_CHARS = 80
 #: Suggested lengths in words; longer plans crowd out the story in small context windows.
 ARC_WORDS = 1500
-PLAN_WORDS = 600
+PLAN_WORDS = 900
 
 _SECTIONS = {
     "arc": ("Where the story is going", "The ending", "Chapters ahead", "Threads to pay off",
             "Open questions", "Decisions", "Ruled out"),
-    "chapter": ("Purpose", "Outline", "Must stay true", "Open questions", "Decisions", "Ruled out"),
+    "chapter": ("Purpose", "Background", "Facts", "Knowledge", "Outline", "Must stay true", "Open questions",
+                "Decisions", "Ruled out"),
     "topic": ("Question", "Options", "Open questions", "Decisions", "Ruled out"),
 }
 

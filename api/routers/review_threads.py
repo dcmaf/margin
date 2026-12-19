@@ -50,6 +50,7 @@ from api.services.assist_helpers import load_simple_prompt
 from api.services.endpoint_queue import endpoint_key, endpoint_queue, queued_message, wait_for_turn
 from api.services.error_text import safe_error
 from api.services.file_storage import storage
+from api.services.writing_preferences import with_preferences
 from api.services.harness_registry import HARNESS_DESCRIPTORS
 from api.services.review_capabilities import lower_tier, review_capabilities
 from api.services.review_service import (
@@ -244,13 +245,17 @@ def _is_context_error(exc: BaseException) -> bool:
     return is_context_length_error(exc)
 
 
+def _with_preferences(system: str) -> str:
+    return with_preferences(system, storage.workspace_dir, storage.get_settings())
+
+
 def _build_prompt(run_id: str, run: Dict[str, Any], key: str, req: ReviewThreadRequest, tier: str,
                   window: int, thinking: bool, text: str, turns, summary) -> ThreadPrompt:
     meta = run.get("run") or {}
     issue = threads.find_issue(run, key)
     small = tier in ("chunked", "minimal")
     return build_thread_prompt(
-        system=load_simple_prompt("review-thread.md").strip(),
+        system=_with_preferences(load_simple_prompt("review-thread.md").strip()),
         tier=tier, window=window, thinking=thinking, meta=meta, issue=issue,
         issue_json_full=threads.issue_json(issue) if issue else "",
         issue_json_compact=threads.issue_json(issue, compact=True) if issue else "",
@@ -478,6 +483,7 @@ async def _run_passage_revision(
 ) -> tuple[CallResult, str, str, int, bool]:
     """Run one bounded passage-revision call with region-echo guard and retry-without-thinking once (design 10.2)."""
     system, user = thread_edit.build_revision_prompt(region, issue_summary, instruction, recent_context)
+    system = _with_preferences(system)
     out_tokens, think_tokens = thread_edit.revision_budgets(region, thinking)
     retried = False
     use_thinking = thinking

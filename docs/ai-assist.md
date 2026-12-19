@@ -63,7 +63,8 @@ Use Chat mode for brainstorming, asking questions, or discussing your content wi
 - If you have text selected when you send a message, the AI can see what you've highlighted. If no text is selected, the AI sees the paragraph your cursor is on.
 - Prior **edit history** (RECENT_EDITS) is carried into chat context, so the AI is aware of what's been previously planned or edited.
 - The AI also receives the full **active document** as context.
-- Chat mode **does not modify your document** -- it only responds conversationally.
+- Chat mode **does not modify your document** -- it only responds conversationally. Endpoints can't write files here. Harnesses are told to leave story files alone, though Margin can't stop them.
+- With a harness, **Apply in Edit mode** appears under the latest reply. It switches to Edit mode and has the harness make the change that reply proposes, where you can review it. Anything you've typed is sent along.
 - You can switch between Edit and Chat modes freely without losing session context.
 
 ## Planning Ahead
@@ -72,6 +73,7 @@ Keep outlines for upcoming chapters, the story arc and open questions in **plans
 
 - Create one from the file sidebar: **+ > New plan**.
 - In Chat mode, the **Plans** tab lets you talk a plan through with an agent harness and have what you settle written into it. You review each update before keeping it.
+- **Draft** in the same tab writes an upcoming chapter from its plan, with a harness or an endpoint.
 
 See [Plans](./plans.md) for the file format, planning conversations, and how to move existing notes into plans.
 
@@ -110,7 +112,26 @@ The **Chat** agent receives the full active document, any selected text or curso
 
 ### User Preferences
 
-For persistent style rules (spelling, voice, paragraph length), edit the agent prompts in **Settings > Context** — see [Prompts](./configuration/prompts.md). The Planner intentionally receives instruction-neutral context, keeping its file selection unbiased.
+Put rules that should hold whatever the style, such as phrases to avoid, in `prompts/writing-preferences.md` in your workspace:
+
+```markdown
+# Writing preferences
+
+- Say what a thing is, not what it isn't.
+- End a beat on the image. Don't add a clause that explains it.
+```
+
+Margin adds the file to every prompt that writes, edits or suggests prose, for endpoints and harnesses alike: Chat, Edit, Rewrite, review suggestions and review threads. It's read each time, so changes apply to your next message. Remove the file, or block it under [Reference Files](./configuration/context.md#reference-files), to turn it off.
+
+Keep it short. It's sent with every request, and Margin uses only the first 6,000 characters (about 1,500 tokens). For a small local model, aim for 500 words or fewer.
+
+What belongs elsewhere:
+
+- Rules for one kind of scene or genre go in `styles/`.
+- Facts about a character go in `characters/`.
+- Exact phrases you want counted go in [known tics](./review-mode.md#known-tics).
+
+The Planner, which only chooses files, doesn't receive your preferences. Nor do the endpoint review steps that find issues and write the review letter; the step that writes suggestions does. To change Margin's own instructions instead, see [Prompts](./configuration/prompts.md).
 
 ## Reasoning & Thinking
 

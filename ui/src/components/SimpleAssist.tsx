@@ -37,6 +37,7 @@ import { ReviewPanel } from './Review/ReviewPanel'
 import { PlansPanel } from './Plans/PlansPanel'
 import { ChatPlansTabs } from './Plans/ChatPlansTabs'
 import { TurnIntoPlanButton } from './Plans/TurnIntoPlanButton'
+import { ApplyInEditButton } from './ApplyInEditButton'
 import { usePlanThreadStore } from '../stores/planThreadStore'
 import { StartReviewConfirmModal } from './Review/StartReviewConfirmModal'
 import { ReviewSetupBar } from './Review/ReviewSetupBar'
@@ -83,6 +84,8 @@ interface MarkdownStorage {
   markdown: { getMarkdown: () => string }
 }
 
+
+const APPLY_AGREED_TEXT = 'Apply the change we agreed in chat.'
 
 function cleanUserPrompt(log: SimpleLogEntry): string {
   let text = log.instruction?.trim()
@@ -846,6 +849,9 @@ export function SimpleAssist() {
     [filteredLogs, mode]
   )
 
+  // The chat reply "Apply in Edit mode" would send
+  const lastLog = displayLogs[displayLogs.length - 1]
+  const agreedText = mode === 'chat' && lastLog?.success !== false ? lastLog?.output?.trim() ?? '' : ''
 
   const activeContextWindow = useMemo(() => {
     if (!settings) return undefined
@@ -1070,11 +1076,13 @@ export function SimpleAssist() {
     }, 0)
   }, [inputRef, setShowFileDropdown])
 
-  const handleEdit = async () => {
+  /** `agreedText`: the chat reply whose change this edit makes; the input box may then be empty. */
+  const handleEdit = async (agreedText?: string) => {
     const activeEditor = useEditorStore.getState().editor || editor
     if (!activeEditor || activeEditor.isDestroyed || !activeEditor.view || !activeEditor.state) return
     const inputEl = inputRef.current!
-    const { text: currentInstruction, refPaths, selection: domSelection } = getInputData(inputEl)
+    const { text: typedInstruction, refPaths, selection: domSelection } = getInputData(inputEl)
+    const currentInstruction = typedInstruction || (agreedText ? APPLY_AGREED_TEXT : '')
     if (!currentInstruction) return
 
     // Pre-flight AI query save trigger
@@ -1136,9 +1144,10 @@ export function SimpleAssist() {
         active_file_path: currentFilePath || undefined,
       }
 
+      if (agreedText) body.agreed_text = agreedText
       if (localHasSelection) {
         body.selected_text = selectionText
-      } else {
+      } else if (!agreedText) { // the reply says where its change goes, so the cursor would only mislead
         const doc = activeEditor.state.doc
         let cursorParagraphText = ''
         doc.forEach((node, offset) => {
@@ -3031,7 +3040,15 @@ export function SimpleAssist() {
             )}
 
             {mode === 'chat' && !isWorking && displayLogs.length > 0 && (
-              <TurnIntoPlanButton chatText={() => displayLogs.map(l => `AUTHOR: ${cleanUserPrompt(l)}\n\nASSISTANT: ${l.output}`).join('\n\n')} />
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {harness !== 'none' && agreedText && (
+                  <ApplyInEditButton onApply={() => {
+                    setMode('edit')
+                    void handleEdit(agreedText)
+                  }} />
+                )}
+                <TurnIntoPlanButton chatText={() => displayLogs.map(l => `AUTHOR: ${cleanUserPrompt(l)}\n\nASSISTANT: ${l.output}`).join('\n\n')} />
+              </div>
             )}
           </div>
         </>

@@ -8,6 +8,7 @@ import { planHarness, usePlanThreadStore } from '../../stores/planThreadStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { InputResizeHandle } from '../InputResizeHandle'
 import { SelectionQuote } from '../threads/ThreadParts'
+import { DraftChapterButtons } from './DraftChapterButtons'
 
 const INPUT_HEIGHT_KEY = 'margin-plan-input-height'
 const DEFAULT_UPDATE = "Update the plan with what we've settled so far."
@@ -42,6 +43,15 @@ function QuotedText({ id }: { id: string }) {
   )
 }
 
+function StopButton({ onStop }: { onStop: () => void }) {
+  return (
+    <button type="button" data-testid="plan-stop" onClick={onStop} className="self-start flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer">
+      <Square className="w-2.5 h-2.5" />
+      Stop
+    </button>
+  )
+}
+
 /** Message box of a planning thread. "Keep the plan updated" decides whether a message may change files. */
 export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: ThreadState }) {
   const { id, keepUpdated } = info
@@ -51,6 +61,7 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
   const sendTurn = usePlanThreadStore(s => s.sendTurn)
   const stopTurn = usePlanThreadStore(s => s.stopTurn)
   const hasHelper = useSettingsStore(s => planHarness(s.settings?.default_harness) !== null)
+  const hasEndpoint = useSettingsStore(s => Boolean(s.settings?.active_endpoint))
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const measure = useCallback(() => inputRef.current?.offsetHeight ?? 56, [])
   const inputSize = useInputHeight(INPUT_HEIGHT_KEY, measure)
@@ -62,12 +73,29 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
     void sendTurn(id, text, mode)
   }
 
+  const draftChapter = async (chapter: string) => {
+    if (busy) return
+    const note = draft
+    setDraft(id, '')
+    const ok = await sendTurn(id, note, 'draft', chapter)
+    // A refused draft (an empty outline, say) gives the note back unless something new was typed
+    if (!ok && note && !usePlanThreadStore.getState().drafts[id]) setDraft(id, note)
+  }
+
   if (!hasHelper) {
     return (
-      <p data-testid="plan-needs-helper" className="shrink-0 px-2.5 py-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px] leading-relaxed text-[var(--text-secondary)]">
+      <div className="shrink-0 flex flex-col gap-1.5">
+      <p data-testid="plan-needs-helper" className="px-2.5 py-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px] leading-relaxed text-[var(--text-secondary)]">
         Planning conversations need an agent helper, such as Claude Code or Codex. Choose one in the Chat tab's model menu.
+        {hasEndpoint && ' Your endpoint can still draft a chapter from its plan, one beat of the Outline at a time.'}
         {draft && ' Your unsent message is kept.'}
       </p>
+      {busy ? <StopButton onStop={() => void stopTurn(id)} /> : hasEndpoint && (
+        <div className="flex items-center gap-1 flex-wrap">
+          <DraftChapterButtons docs={info.docs} disabled={busy} onDraft={chapter => void sendTurn(id, '', 'draft', chapter)} />
+        </div>
+      )}
+      </div>
     )
   }
 
@@ -107,7 +135,8 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
           />
           Keep the plan updated
         </label>
-        <span className="flex items-center gap-1 ml-auto">
+        <span className="flex items-center justify-end gap-1 flex-wrap ml-auto">
+          {!busy && <DraftChapterButtons docs={info.docs} disabled={busy} onDraft={chapter => void draftChapter(chapter)} />}
           {!keepUpdated && !busy && (
             <button
               type="button"
@@ -121,10 +150,7 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
             </button>
           )}
           {busy ? (
-            <button type="button" data-testid="plan-stop" onClick={() => void stopTurn(id)} className="flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer">
-              <Square className="w-2.5 h-2.5" />
-              Stop
-            </button>
+            <StopButton onStop={() => void stopTurn(id)} />
           ) : (
             <button
               type="button"

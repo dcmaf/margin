@@ -8,12 +8,16 @@ import { streamSSE } from './stream-sse'
 
 const PLANS_API = `${API_BASE}/api/plans`
 const REQUEST_TIMEOUT_MS = 10000
+/** A local model writes a chapter beat by beat, so a draft can take far longer than a reply */
+const DRAFT_TIMEOUT_MS = 2 * 60 * 60 * 1000
 
 /** A plan as its file describes it; nothing here is stored anywhere else. */
 export interface PlanInfo {
   path: string
   title: string
   status: string
+  /** Workspace paths of its chapters that have no text yet */
+  toDraft: string[]
   words: number
   wordLimit: number
 }
@@ -34,13 +38,15 @@ export interface PlanThreadDetail {
   changesets: ChangesetManifest[]
 }
 
-/** Discuss writes nothing; Update plan may write to `plans/`. */
-export type PlanMode = 'discuss' | 'update'
+/** Discuss writes nothing; Update plan may write to `plans/`; Draft writes one chapter. */
+export type PlanMode = 'discuss' | 'update' | 'draft'
 
 export interface PlanTurnRequest {
   message: string
   mode: PlanMode
   harness: string
+  /** Draft only: the chapter to write */
+  chapter?: string
   selectedText?: string | null
   content?: string
   activeFile?: string | null
@@ -62,6 +68,7 @@ function planFromApi(raw: Record<string, unknown>): PlanInfo {
     path: readString(raw.path),
     title: readString(raw.title),
     status: readString(raw.status),
+    toDraft: readStringArray(raw.to_draft),
     words: readNumber(raw.words),
     wordLimit: readNumber(raw.word_limit),
   }
@@ -119,6 +126,7 @@ export async function stopPlanThread(id: string): Promise<boolean> {
 export async function sendPlanTurn(id: string, req: PlanTurnRequest, onEvent: (event: ThreadEvent) => void, signal?: AbortSignal): Promise<void> {
   const body: Record<string, unknown> = {
     message: req.message, mode: req.mode, harness: req.harness, selected_text: req.selectedText ?? null,
+    ...(req.chapter ? { chapter: req.chapter } : {}),
   }
   if (req.content !== undefined && req.activeFile) {
     body.content = req.content
@@ -127,5 +135,5 @@ export async function sendPlanTurn(id: string, req: PlanTurnRequest, onEvent: (e
   await streamSSE(`${PLANS_API}${threadPath(id)}/turn`, body, (status, data) => {
     const event = threadEventFromSSE(status, data)
     if (event) onEvent(event)
-  }, timeoutSignal(signal, THREAD_TURN_TIMEOUT_MS))
+  }, timeoutSignal(signal, req.mode === 'draft' ? DRAFT_TIMEOUT_MS : THREAD_TURN_TIMEOUT_MS))
 }

@@ -1,0 +1,18 @@
+WHEN YOU WRITE NEW STORY FROM A PLAN (a chapter, or a scene the plan describes):
+
+Read first, in this order:
+1. The plan for the chapter, and the story arc.
+2. The style guides in `styles/` that fit the scene, in full.
+3. The character sheet of everyone who speaks.
+4. The chapter just before this one, and any chapter the plan names as a source. Where a plan and a chapter disagree, the chapter is what happened.
+
+Then write:
+- Follow the Outline beat by beat, in order. Dramatize each beat with action and spoken words; don't summarize it.
+- Give every beat both sides. Whoever is listening reacts, interrupts, misunderstands or decides something before the next beat starts.
+- Treat Background, Purpose and Decisions as notes to you. They explain why a scene works, so they never appear in the narration or in anyone's mouth.
+- Keep each character to what the Knowledge section and earlier chapters let them know. They can guess, and be wrong; the narration doesn't confirm the guess.
+- Use the plan's Facts as given. If you need a fact that neither the plan nor the story supplies, choose the plainest option and report it. Don't settle anything listed under Open questions; write around it and report it.
+
+Before you finish, read the draft once against the style guides, the character sheets and the plan's Must stay true section, and fix what breaks them. Change only those passages.
+
+End your reply with a short report: beats you changed or left out and why, facts you made up, and open questions you wrote around. Don't repeat the story text.

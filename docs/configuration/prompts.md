@@ -10,6 +10,11 @@ Agent instructions are editable from **Settings > Context** (top section). Chang
 | Image Prompt | `image-prompt.md` | Endpoint path only. Drafts an Imagine prompt from the scene, the notes it mentions, and the selected look. |
 | Image Context | `image-context.md` | Endpoint path only. Picks which reference files describe what is visible in the scene, before the Image Prompt runs. Files named in the scene are always included. |
 | Harness Edit | `harness-edit.md` | Standing instructions for agent harnesses in Edit mode (OpenCode, Claude Code, Codex, Antigravity) — including the rule that changes land in files, not in the reply. |
-| Harness Plan Thread | `harness-plan-thread.md` | Briefing for an agent harness at the start of a planning conversation: which plans it is about, how to write them, and that it may only change files in `plans/`. |
+| Harness Plan Thread | `harness-plan-thread.md` | Briefing for an agent harness at the start of a planning conversation: which plans it is about, how to write them, what a chapter plan needs, and that it may only change files in `plans/`. |
+| Harness Chat | `harness-chat.md` | Added to Chat for agent harnesses: propose wording but leave story files to Edit mode. |
+| Harness Draft | `harness-draft.md` | How a harness writes new story from a plan. Used by **Draft** in the Plans tab, and in Edit mode when the workspace has plans. |
+| Draft Beat | `draft-beat.md` | Endpoint path only. Writes one beat of a plan's Outline when you draft a chapter. |
+
+To add your own rules without editing these templates, use [writing preferences](../ai-assist.md#user-preferences), a file in your workspace.
 
 The inline bubble's **Rewrite** action shares the Writer template (`simple-writer.md`) with panel edits — there is no separate inline prompt to maintain. It skips the Planner and sends your instruction straight to the Writer with paragraph context.

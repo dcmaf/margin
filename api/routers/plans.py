@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from api.services.file_storage import storage
 from api.services.plan_docs import create_plan
+from api.services.plan_draft import chapters_to_draft
 from api.services.plan_threads import workspace_plans
 
 router = APIRouter(prefix="/api/plans", tags=["plans"])
@@ -21,8 +22,8 @@ class CreatePlanRequest(BaseModel):
 
 @router.get("")
 def list_plans():
-    """Every plan with the status, chapters and size read from its file."""
-    return {"plans": [{**asdict(p), "word_limit": p.word_limit} for p in workspace_plans()]}
+    """Every plan with the status, chapters and size read from its file, and the chapters still to be written."""
+    return {"plans": [{**asdict(p), "word_limit": p.word_limit, "to_draft": chapters_to_draft(p)} for p in workspace_plans()]}
 
 
 @router.post("")
