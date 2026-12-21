@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/react'
 import { CornerDownLeft, MessagesSquare, Plus, X } from 'lucide-react'
 import { useEditorStore } from '../../stores/editorStore'
@@ -77,6 +77,22 @@ export function ReviewSelectionRouter() {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [dismissedAt, setDismissedAt] = useState<string | null>(null)
+  const noteRef = useRef<HTMLInputElement>(null)
+  const focusRequest = useReviewIssueStore(s => s.noteFocusRequest)
+  const [handledRequest, setHandledRequest] = useState(focusRequest)
+
+  // "+ Note" in the selection menu: show the box again if it was dismissed, then focus the note.
+  if (focusRequest !== handledRequest) {
+    setHandledRequest(focusRequest)
+    setDismissedAt(null)
+  }
+  // Only requests made while mounted count, so remounting never pulls focus out of the editor.
+  const focusedRequest = useRef(focusRequest)
+  useEffect(() => {
+    if (focusRequest === focusedRequest.current) return
+    focusedRequest.current = focusRequest
+    noteRef.current?.focus()
+  }, [focusRequest])
 
   if (!runId || !editor || !currentFilePath || !selection) return null
   const selectionKey = `${selection.from}:${selection.to}`
@@ -139,6 +155,7 @@ export function ReviewSelectionRouter() {
         </button>
       </div>
       <input
+        ref={noteRef}
         data-testid="selection-router-note"
         value={note}
         onChange={e => setNote(e.target.value)}

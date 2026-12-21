@@ -195,7 +195,58 @@ async function selectInEditor(page: Page, quote: string) {
   }, quote)
 }
 
+/** Selects `quote` like a mouse would: the editor gets focus, so the selection menu appears. */
+async function selectInFocusedEditor(page: Page, quote: string) {
+  await selectInEditor(page, quote)
+  await page.evaluate(() => {
+    const editor = (window as unknown as { __marginEditor?: { commands: { focus: () => void } } }).__marginEditor
+    editor?.commands.focus()
+  })
+}
+
 test.describe('Review Mode - Phase 3b issue threads (Discuss)', () => {
+  test('tc-review-3b-note: the selection menu offers + Note in review mode, and only once a review is open', async ({ page, testWorkspace }) => {
+    const mock = await mockRunWithThreads(page)
+    await gotoApp(page)
+    await selectFileInSidebar(page, 'chapter-1.md')
+    await setEditorContent(page, TEXT)
+    await expect.poll(() => readFileSync(join(testWorkspace.path, CHAPTER), 'utf-8'), { timeout: 10000 }).toContain('lane rope and waited')
+    const cue = page.getByTestId('bubble-cue')
+    const rewrite = page.getByRole('button', { name: 'Rewrite', exact: true })
+
+    // Edit mode: the assistant's + Margin
+    await selectInFocusedEditor(page, 'climbed the bleachers')
+    await expect(cue).toHaveText('+ Margin')
+
+    // Review mode with no review open: nothing to send a note to, so no button; Rewrite stays
+    await enterReviewMode(page)
+    await selectInFocusedEditor(page, 'climbed the bleachers')
+    await expect(rewrite).toBeVisible()
+    await expect(cue).toHaveCount(0)
+
+    // With a review open: + Note brings back a dismissed note box and puts the cursor in it
+    await page.getByTestId('run-review-button').click()
+    await expect(page.getByTestId('review-issue-card-iss-heckle')).toBeVisible({ timeout: 10000 })
+    await selectInFocusedEditor(page, 'waited for her heat')
+    await page.getByRole('button', { name: 'Ignore this selection' }).click()
+    await expect(page.getByTestId('review-selection-router')).toHaveCount(0)
+    await page.evaluate(() => {
+      const editor = (window as unknown as { __marginEditor?: { commands: { focus: () => void } } }).__marginEditor
+      editor?.commands.focus()
+    })
+    await expect(cue).toHaveText('+ Note')
+    await cue.click()
+    const note = page.getByTestId('selection-router-note')
+    await expect(note).toBeFocused()
+    await expect(page.getByTestId('selection-route-primary')).toContainText('New issue from selection')
+
+    // The selection was kept, so the note goes to a new issue for that passage
+    await page.keyboard.type('Name the heat number.')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => mock.created.length, { timeout: 10000 }).toBe(1)
+    expect(mock.created[0]).toMatchObject({ exact_quote: 'waited for her heat', note: 'Name the heat number.' })
+  })
+
   test('tc-review-3b-2: open a thread from the popover and discuss; no file changes', async ({ page, testWorkspace }) => {
     const mock = await mockRunWithThreads(page)
     await startRun(page, testWorkspace.path)
