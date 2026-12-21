@@ -230,6 +230,13 @@ test.describe('Review Mode - Phase 3b issue threads (Discuss)', () => {
     await selectInFocusedEditor(page, 'waited for her heat')
     await page.getByRole('button', { name: 'Ignore this selection' }).click()
     await expect(page.getByTestId('review-selection-router')).toHaveCount(0)
+    // ...and opens the assist panel if it was collapsed, so the note box can be seen
+    await page.getByRole('button', { name: 'Panels menu' }).click()
+    await page.getByRole('button', { name: 'Margin AI' }).click()
+    // Collapsed, the panel keeps its content but pushes it past the right edge of the window
+    const panelLeft = () => page.getByTestId('review-thread-tabs').evaluate(el => el.getBoundingClientRect().left)
+    const windowWidth = await page.evaluate(() => window.innerWidth)
+    await expect.poll(panelLeft, { timeout: 5000 }).toBeGreaterThanOrEqual(windowWidth - 20)
     await page.evaluate(() => {
       const editor = (window as unknown as { __marginEditor?: { commands: { focus: () => void } } }).__marginEditor
       editor?.commands.focus()
@@ -239,6 +246,7 @@ test.describe('Review Mode - Phase 3b issue threads (Discuss)', () => {
     const note = page.getByTestId('selection-router-note')
     await expect(note).toBeFocused()
     await expect(page.getByTestId('selection-route-primary')).toContainText('New issue from selection')
+    await expect.poll(panelLeft, { timeout: 5000 }).toBeLessThan(windowWidth - 100)
 
     // The selection was kept, so the note goes to a new issue for that passage
     await page.keyboard.type('Name the heat number.')

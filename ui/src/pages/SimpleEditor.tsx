@@ -22,6 +22,7 @@ import { refuseWhileAiBusy, savableContent } from '../lib/aiRunGuard'
 import { openReviewFor } from '../lib/applyHarnessResult'
 import { countReview } from '../lib/diffReview'
 import { useReviewStore } from '../stores/reviewStore'
+import { useReviewIssueStore } from '../stores/reviewIssueStore'
 import {
   initWorkspaceStatusSync,
   refreshWorkspaceStatus,
@@ -326,6 +327,15 @@ export default function SimpleEditor() {
     return () => media.removeEventListener('change', applyTheme)
   }, [settings?.theme, settings?.theme_family, settings?.text_style, settings?.paragraph_spacing])
   const [panelOpen, setPanelOpen] = useState(true)
+  // "+ Note" in the selection menu puts the cursor in review's note box, which is in this panel,
+  // so open it: typing into a collapsed panel would be invisible. Only requests made while mounted count.
+  const noteFocusRequest = useReviewIssueStore((s) => s.noteFocusRequest)
+  const openedForNoteRef = useRef(noteFocusRequest)
+  useEffect(() => {
+    if (noteFocusRequest === openedForNoteRef.current) return
+    openedForNoteRef.current = noteFocusRequest
+    setPanelOpen(true)
+  }, [noteFocusRequest])
   const [panelWidth, setPanelWidth] = useState(() => getStoredWidth('simple-ai-panel-width', PANEL_DEFAULT_WIDTH))
   const aiDraggingRef = useRef(false)
 
