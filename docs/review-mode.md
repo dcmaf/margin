@@ -271,6 +271,8 @@ Select text in the editor while in Review mode and a small router appears with a
 - Otherwise it offers **New issue from selection**, which creates an issue for that passage, opens its thread and sends your note as the first message.
 - Or send it to **General**.
 
+The selection menu over the text offers **+ Note** in place of **+ Margin**: it puts the cursor in the note box, and brings the box back if you closed it. **Rewrite** and **Imagine** work as in the other modes. Before a review is open there's no note box, so **+ Note** isn't shown.
+
 > **Example:** select *"The lamp had never failed in forty years"* and write *"But chapter 1 says it failed during the last storm."* The new thread starts with that question about that sentence.
 
 ### One writing turn at a time

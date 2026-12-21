@@ -4,6 +4,8 @@ import type { Editor } from '@tiptap/core'
 import { NodeSelection, type EditorState } from '@tiptap/pm/state'
 import { ChevronDown, Check, TextIcon, Heading1, Heading2, Heading3, ChevronsUpDown } from 'lucide-react'
 import { useEditorStore } from '../../stores/editorStore'
+import { useReviewIssueStore } from '../../stores/reviewIssueStore'
+import { cueAction } from './cueAction'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { toast } from '../../stores/toastStore'
 import { viewTelemetryAction } from '../../stores/telemetryViewerStore'
@@ -275,6 +277,9 @@ export function WritingBubbleMenu() {
     const { editor, selectedText, selectionRange, setPendingEditSelection, content } =
         useEditorStore()
     const harness = useSettingsStore((s) => s.settings?.default_harness) || 'none'
+    const assistMode = useEditorStore((s) => s.mode)
+    const reviewOpen = useReviewIssueStore((s) => s.activeRunId !== null)
+    const cue = cueAction(assistMode, reviewOpen)
 
     const [mode, setMode] = useState<'default' | 'rewrite' | 'link' | 'imagine'>('default')
     // Which AI entry opened the input — drives the expressive morph origin
@@ -386,6 +391,13 @@ export function WritingBubbleMenu() {
             }
         }, 10)
     }, [selectionRange, selectedText, setPendingEditSelection, editor])
+
+    // ── Review: note about the selection ──────────────────────────────────────
+    // The selection stays as it is: the review's selection router reads it and
+    // takes the note, so it can go to an overlapping thread or a new issue.
+    const handleNote = useCallback(() => {
+        useReviewIssueStore.getState().requestNoteFocus()
+    }, [])
 
     // ── Enter rewrite mode ────────────────────────────────────────────────────
     const handleRewriteClick = useCallback(() => {
@@ -698,17 +710,22 @@ export function WritingBubbleMenu() {
                 {mode === 'default' ? (
                     // ── Second bubble: AI actions (Cue Rewrite Imagine) ──────
                     <div className={AI_PILL_CLASS}>
-                        {/* Cue — hand the selection to the AI */}
-                        <button
-                            onMouseDown={(e) => { e.preventDefault(); handleCue() }}
-                            title="+ Margin"
-                            className="flex items-center gap-1 h-6 px-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-brown)] hover:bg-[var(--bg-hover)] rounded-[5px] transition-colors cursor-pointer leading-none whitespace-nowrap"
-                        >
-                            <span className="flex items-center justify-center w-4 h-4 shrink-0"><CueIcon className="w-3.5 h-3.5" /></span>
-                            <span>+ Margin</span>
-                        </button>
+                        {/* Cue: hand the selection to the AI, or in review mode to the note box */}
+                        {cue && (
+                            <>
+                                <button
+                                    onMouseDown={(e) => { e.preventDefault(); if (cue === 'note') handleNote(); else handleCue() }}
+                                    title={cue === 'note' ? 'Add a note about this passage to the review' : '+ Margin'}
+                                    data-testid="bubble-cue"
+                                    className="flex items-center gap-1 h-6 px-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-brown)] hover:bg-[var(--bg-hover)] rounded-[5px] transition-colors cursor-pointer leading-none whitespace-nowrap"
+                                >
+                                    <span className="flex items-center justify-center w-4 h-4 shrink-0"><CueIcon className="w-3.5 h-3.5" /></span>
+                                    <span>{cue === 'note' ? '+ Note' : '+ Margin'}</span>
+                                </button>
 
-                        <div className="w-px h-4 bg-[var(--border-subtle)] shrink-0" />
+                                <div className="w-px h-4 bg-[var(--border-subtle)] shrink-0" />
+                            </>
+                        )}
 
                         {/* Rewrite */}
                         <button

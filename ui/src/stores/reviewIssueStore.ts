@@ -235,6 +235,10 @@ export interface ReviewState {
   /** By issue id; not persisted, since a reload drops the requests themselves. */
   revisionStatus: Record<string, RevisionStatus>
 
+  /** Bumped by the selection menu's "+ Note" to put the cursor in the selection router's note box. */
+  noteFocusRequest: number
+  requestNoteFocus: () => void
+
   // Run (persisted by the backend; only the open run id is kept locally)
   activeRunId: string | null
   runMeta: RunMeta | null
@@ -720,6 +724,8 @@ async function restoreLegacyState(workspaceKey: string) {
 }
 
 export const useReviewIssueStore = create<ReviewState>((set, get) => ({
+  noteFocusRequest: 0,
+  requestNoteFocus: () => set(state => ({ noteFocusRequest: state.noteFocusRequest + 1 })),
   issues: [],
   selectedIssueId: null,
   selectedAnchorIndex: 0,
