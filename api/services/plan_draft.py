@@ -149,6 +149,21 @@ def harness_instructions(chapter: str, plan: Plan, filtered: bool) -> str:
     return "\n\n".join(p for p in (bridge, task, writing, assist._workspace_index_line()) if p)
 
 
+def with_word_count(record: Dict[str, Any], chapter: str, plan: Plan) -> Dict[str, Any]:
+    """A finished harness Draft turn with the chapter's real length added to its reply."""
+    try:
+        text = read_file(chapter) or ""
+    except DraftError:
+        return record
+    if not has_story_text(text):
+        return record
+    story = " ".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    words = sum(1 for word in story.split() if re.search(r"\w", word))  # not scene breaks or lone dashes
+    target = f"; the plan's Length is about {plan.length:,}" if plan.length else ""
+    count = f"**Counted by Margin:** {words:,} words{target}."
+    return {**record, "reply": f"{record.get('reply') or ''}\n\n{count}".strip()}
+
+
 # ---------------------------------------------------------------------------
 # Endpoint, one beat at a time
 # ---------------------------------------------------------------------------

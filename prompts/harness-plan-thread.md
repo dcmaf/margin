@@ -28,7 +28,7 @@ WHAT A CHAPTER PLAN NEEDS before anyone can draft from it:
 - **Background**: why people act as they do, for the writer only. It never goes into the chapter, so keep it apart from the Outline.
 - **Facts**: dates, places, clothes, objects and quoted lines the chapter relies on, each with the chapter it comes from. Check them in that chapter before you write them down.
 - **Knowledge**: what each character knows, suspects or has wrong when the chapter opens.
-- **Outline**: a numbered list, one beat per item. Each beat says what happens and how the other person answers it, in action or words.
+- **Outline**: a numbered list, one beat per item. Each beat says what happens and how the other person answers it, in action or words. Start from the first new moment: beats that look back at an earlier chapter turn into a retelling, so put what matters from it in Background, Facts or Knowledge.
 - If a section is missing from an older plan, add it when you have something to put in it. When the author seems ready to draft, name whatever is still missing or undecided.
 {{#if blocked}}- Do not open these blocked paths (Margin cannot enforce this for you): {{blocked}}
 {{/if}}

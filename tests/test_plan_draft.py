@@ -336,3 +336,16 @@ def test_a_long_beat_gets_room_but_never_more_than_the_window_allows(env):
     assert roomy.max_tokens == 3500 and "LENGTH: about 1,750 words" in roomy.user
     small = plan_draft.beat_prompt("", ["One"], 0, "", "", [], 4096, 1750)
     assert small.max_tokens == 1024 and "LENGTH: about 682 words" in small.user
+
+
+def test_margin_counts_a_harness_drafts_words(env):
+    def draft(text):
+        events = turn(env, agent(lambda: write(env, NEW, text), reply="Drafted, about 900 words."), **DRAFT)
+        return of(events, "thread_done")[0]["turn"]["reply"]
+
+    assert draft("# The letter\n\nDusk came early.\n\n---\n").endswith("**Counted by Margin:** 3 words.")
+    write(env, NEW, "# The letter\n")
+    set_length(env, "3,500 words")
+    assert draft("# The letter\n\nDusk came.\n").endswith("2 words; the plan's Length is about 3,500.")
+    write(env, NEW, "# The letter\n")
+    assert "Counted by Margin" not in draft("# The letter\n")

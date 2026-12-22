@@ -10,7 +10,7 @@ THIS BEAT: what happens now.
 
 RULES:
 - Write only THIS BEAT. Stop when it is done; don't start the next one or wrap up the chapter, unless this is the last beat.
-- Carry straight on from STORY SO FAR in the same point of view, tense and voice. Don't repeat or recap it.
+- Carry straight on from STORY SO FAR in the same point of view, tense and voice. Don't repeat or recap it, and don't reuse its gestures, images or phrases.
 - Dramatize with action and spoken words instead of summarizing. Whoever is listening reacts before the beat ends.
 - Characters know only what the notes allow. If a fact is missing, write around it.
 - Output only story text in Markdown: no headings, notes, labels or code fences.
