@@ -52,7 +52,7 @@ Fill in the sections however suits you. These do a particular job:
 - **Background**: why people act as they do, for you and the AI only. Keeping it apart from the outline stops motives from leaking into the narration.
 - **Facts**: dates, places, clothes and quoted lines the chapter relies on, with the chapter each comes from.
 - **Knowledge**: what each character knows, suspects or has wrong when the chapter opens.
-- **Outline**: a numbered list, one beat per item. Say what happens *and* how the other person answers it, so nobody just listens.
+- **Outline**: a numbered list, one beat per item. Say what happens *and* how the other person answers it, so nobody just listens. Start from the first new moment. Beats that look back at the last chapter tend to come out as a retelling, so put what matters from it in *Background*, *Facts* or *Knowledge*.
 - **Decisions**: one line per settled choice, with the date and the reason. When a choice changes, rewrite the outline so it says only what's current, and note the change here. Git, or Margin's own history, keeps the earlier wording.
 - **Ruled out**: ideas you've dropped, so nobody suggests them again.
 
@@ -103,7 +103,7 @@ Deleting a conversation never deletes a plan. Conversations are kept in `outputs
 
 When a conversation's plan names a chapter that has no text yet, a **Draft** button appears under the message box. It writes the chapter file from the plan and shows it as a change card, so you can accept or reject it. Anything in the message box goes along as a note.
 
-- **With an agent harness**, the AI reads the plan, the story arc, the fitting style guides, the sheets of everyone who speaks and the chapter before. It writes the chapter in one go, checks it once, and reports any facts it made up and open questions it worked around.
+- **With an agent harness**, the AI reads the plan, the story arc, the fitting style guides, the sheets of everyone who speaks and the chapter before. It writes the chapter in one go, checks it once, and reports any facts it made up and open questions it worked around. Margin adds the chapter's real word count to the reply.
 - **With an endpoint**, Margin writes one beat of the **Outline** at a time, so it works on a small local model. Each beat gets the outline, the end of the text so far, the plan's other sections, and the character sheets and styles the plan mentions by name, as far as they fit. (A workspace's only style guide is always included.) The reply lists anything that was left out. Thinking is turned off for these calls.
 
 To steer how long the chapter is, fill in the plan's **Length** line. A harness gives the important beats more of it. An endpoint gets an even share for each beat, adjusted as it goes, and ignores any note on the line. Without a Length, the number of beats matters most: each one is written out as a scene.

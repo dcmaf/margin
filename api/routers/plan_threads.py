@@ -154,7 +154,8 @@ def _agent_turn(meta: Dict[str, Any], req: PlanTurnRequest, plan: Optional[Plan]
         log_mode="plan_thread", label=meta["title"],
         build_prompt=lambda ctx: plan_threads.build_prompt(
             meta, req.mode, req.message, req.selected_text, req.active_file, ctx, instructions),
-        finish=lambda record: plan_threads.finish_turn(thread_id, record),
+        finish=lambda record: plan_threads.finish_turn(
+            thread_id, plan_draft.with_word_count(record, chapter, plan) if plan else record),
         writes=req.mode != "discuss",
         check_changes=lambda manifest, written: plan_threads.check_changes(manifest, written, chapter),
         **limits,

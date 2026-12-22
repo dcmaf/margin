@@ -164,6 +164,8 @@ What drafting settled along the way:
 
 - A plan's optional **Length** line sets a soft target for the chapter, with about 15% of leeway. Length otherwise follows the number of beats, not the plan's word count.
 
+- The first real draft (2026-12-21) used the plan's facts and knowledge well, but retold the previous chapter for its first third, borrowed its gestures, and misjudged its own length. Drafts are now told to start in the new moment and find their own gestures, and Margin counts the words.
+
 ### Moving the existing notes
 
 This would be a one-time, supervised job rather than a Margin feature:
