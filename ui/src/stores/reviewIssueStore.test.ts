@@ -525,31 +525,94 @@ describe('reviewStore Phase 3a runs', () => {
     expect(useReviewIssueStore.getState().promotingIds).toEqual({})
   })
 
-  it('keeps a promoted finding held when the backend reports it was not written (I8)', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () =>
-        'data: {"status":"issues","issues":[{"id":"h1","exact_quote":"quote h1"}]}\n\ndata: {"status":"complete","written":false,"note":"Could not write it."}\n',
-    })
+  const promoteStream = (id: string, complete: string) => ({
+    ok: true,
+    status: 200,
+    text: async () => `data: {"status":"issues","issues":[{"id":"${id}","exact_quote":"quote ${id}"}]}\n\ndata: ${complete}\n`,
+  })
+
+  it('moves a finding into the queue when no suggestion was written, as the backend does', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(promoteStream('h1', '{"status":"complete","written":false,"note":null}'))
     const store = useReviewIssueStore.getState()
     store.beginRun({ runId: 'rev_test', tier: 'agent', notes: [], template: null })
     store.addHeld([runIssue('h1', { placement: 'held' })])
 
-    const outcome = await useReviewIssueStore.getState().promoteHeld('h1')
+    expect(await useReviewIssueStore.getState().promoteHeld('h1')).toEqual({ status: 'promoted' })
+    expect(useReviewIssueStore.getState().held).toHaveLength(0)
+    expect(useReviewIssueStore.getState().issues.map(i => i.id)).toEqual(['h1'])
+  })
 
-    expect(outcome).toEqual({ status: 'not_written', message: 'Could not write it.' })
-    expect(useReviewIssueStore.getState().held.map(i => i.id)).toEqual(['h1'])
-    expect(useReviewIssueStore.getState().issues).toHaveLength(0)
+  it('passes on why a suggestion is missing, and Show more carries on past it', async () => {
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) =>
+      promoteStream(url.includes('/h1/') ? 'h1' : 'h2', '{"status":"complete","written":false,"note":"Could not write it."}')
+    )
+    const store = useReviewIssueStore.getState()
+    store.beginRun({ runId: 'rev_test', tier: 'agent', notes: [], template: null })
+    store.addHeld([runIssue('h1', { placement: 'held' }), runIssue('h2', { placement: 'held' })])
+
+    const outcome = await useReviewIssueStore.getState().promoteNextHeld(5)
+
+    expect(outcome).toEqual({ status: 'promoted', promoted: 2, message: 'Could not write it.' })
+    expect(useReviewIssueStore.getState().held).toHaveLength(0)
+  })
+
+  it('refreshes an out-of-date Held list when the backend has already moved the finding', async () => {
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) =>
+      url.includes('/promote')
+        ? { ok: false, status: 404, json: async () => ({ detail: 'Held finding not found.' }) }
+        : okJson({
+            run: { run_id: 'rev_test', target: 'chapters/01.md', tier: 'agent', notes: [] },
+            issues: [{ id: 'h1', exact_quote: 'quote h1' }],
+            held: [],
+          })
+    )
+    const store = useReviewIssueStore.getState()
+    store.beginRun({ runId: 'rev_test', tier: 'agent', notes: [], template: null })
+    store.addHeld([runIssue('h1', { placement: 'held' })])
+
+    expect(await useReviewIssueStore.getState().promoteHeld('h1')).toEqual({ status: 'promoted' })
+    expect(useReviewIssueStore.getState().held).toHaveLength(0)
+    expect(useReviewIssueStore.getState().issues.map(i => i.id)).toEqual(['h1'])
   })
 
   it('shows the backend message when promote fails with an HTTP error (I8)', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({ detail: 'Template not found' }) })
+    globalThis.fetch = vi.fn().mockImplementation(async (url: string) =>
+      url.includes('/promote')
+        ? { ok: false, status: 404, json: async () => ({ detail: 'Template not found' }) }
+        : okJson({
+            run: { run_id: 'rev_test', target: 'chapters/01.md', tier: 'agent', notes: [] },
+            issues: [],
+            held: [{ id: 'h1', exact_quote: 'quote h1' }],
+          })
+    )
     const store = useReviewIssueStore.getState()
     store.beginRun({ runId: 'rev_test', tier: 'agent', notes: [], template: null })
     store.addHeld([runIssue('h1', { placement: 'held' })])
 
     expect(await useReviewIssueStore.getState().promoteHeld('h1')).toEqual({ status: 'failed', message: 'Template not found' })
+  })
+
+  it('says the review is gone and unlinks its findings when the run was deleted', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({ detail: 'Review run or issue not found.' }) })
+    globalThis.fetch = fetchMock
+    const store = useReviewIssueStore.getState()
+    store.beginRun({ runId: 'rev_deleted', tier: 'agent', notes: [], template: null })
+    store.addIssues([runIssue('q1', { runId: 'rev_deleted' })])
+    store.addHeld([runIssue('h1', { placement: 'held', runId: 'rev_deleted' })])
+
+    const first = await useReviewIssueStore.getState().promoteHeld('h1')
+
+    expect(first).toEqual({ status: 'failed', message: expect.stringContaining('no longer exists') })
+    const state = useReviewIssueStore.getState()
+    expect(state.activeRunId).toBeNull()
+    expect([...state.issues, ...state.held].map(i => [i.id, i.runId])).toEqual([['q1', null], ['h1', null]])
+
+    fetchMock.mockClear()
+    state.resolveIssue('q1', 'dismissed')
+    await useReviewIssueStore.getState().flushIssuePatches()
+    const second = await useReviewIssueStore.getState().promoteHeld('h1')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(second).toEqual({ status: 'failed', message: expect.stringContaining("isn't saved") })
   })
 
   it('merges a Continue stream without resetting the run (m1)', async () => {

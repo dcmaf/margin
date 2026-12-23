@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from api.services import save_journal
+from api.services.atomic_replace import replace_file
 from api.services.file_storage import storage
 from api.services.thread_homes import all_home_dirs, home_dir
 
@@ -72,9 +73,13 @@ def _sha1_bytes(data: bytes) -> str:
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(_to_lf(text))
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(_to_lf(text))
+        replace_file(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
@@ -933,11 +938,11 @@ def resolve_changeset(
                     from_path = storage._safe_resolve(from_rel)
                     if f["status"] == "rejected" and disk_path.is_file() and not from_path.exists():
                         from_path.parent.mkdir(parents=True, exist_ok=True)
-                        os.replace(disk_path, from_path)
+                        replace_file(disk_path, from_path)
                         updated_files.append({"path": from_rel, "before": "", "after": current})
                     elif f["status"] == "accepted" and from_path.is_file() and not disk_path.exists():
                         disk_path.parent.mkdir(parents=True, exist_ok=True)
-                        os.replace(from_path, disk_path)
+                        replace_file(from_path, disk_path)
                         updated_files.append({"path": rel, "before": "", "after": current})
             else:
                 next_kept_ids = {h["id"] for h in file_hunks if h.get("status") != "rejected"}
@@ -1057,7 +1062,7 @@ def record_rename_in_changesets(old_path: str, new_path: str) -> None:
                             new_img = sub / side / new_rel
                             if old_img.is_file():
                                 new_img.parent.mkdir(parents=True, exist_ok=True)
-                                os.replace(old_img, new_img)
+                                replace_file(old_img, new_img)
                         f["from_path"] = f.get("from_path") or old_rel
                         f["path"] = new_rel
                         changed = True

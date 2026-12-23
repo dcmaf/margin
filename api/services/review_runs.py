@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from api.services.atomic_replace import replace_file
 from api.services.file_storage import storage
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,80}$")
@@ -92,7 +93,7 @@ def _write_atomic(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         Path(tmp).unlink(missing_ok=True)
         raise

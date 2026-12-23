@@ -1031,6 +1031,8 @@ def call_harness(
             cwd=str(workspace),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         t1 = time.time()
@@ -4542,12 +4544,14 @@ SUMMARY_TOO_LONG_INSTRUCTION = "Too long; keep the verdict and the top items onl
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
-    """Write `text` to `path` via a temp file and `os.replace`, so a reader never sees a partial file."""
+    """Write `text` to `path` via a temp file and a replace, so a reader never sees a partial file."""
+    from api.services.atomic_replace import replace_file
+
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace("\r\n", "\n").replace("\r", "\n"))
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         tmp.unlink(missing_ok=True)
         raise
@@ -5224,6 +5228,19 @@ def get_available_tools() -> Dict[str, Tuple[Any, str]]:
 # MCP Protocol Runner (Supports FastMCP, standard mcp, or built-in JSON-RPC 2.0 stdio)
 # ---------------------------------------------------------------------------
 
+def _use_utf8_stdio() -> None:
+    """Pin stdio to UTF-8 with LF line endings, which is what MCP clients speak.
+
+    Piped stdio otherwise follows the system code page on Windows: a client's dashes were saved as
+    mojibake, and a closing curly quote stopped the server. Set here rather than through PYTHONUTF8
+    in the spawn config, so it holds however the server is started. Undecodable bytes are replaced
+    so that one bad request cannot end the session.
+    """
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def run_native_jsonrpc_stdio():
     """Built-in lightweight JSON-RPC 2.0 stdio server implementing the MCP protocol."""
     sys.stderr.write("Starting native Margin MCP stdio server...\n")
@@ -5345,6 +5362,7 @@ def run_native_jsonrpc_stdio():
 
 
 def main():
+    _use_utf8_stdio()
     if "--clear-cache" in sys.argv:
         ok = clear_sanitization_cache()
         sys.stdout.write("Sanitization cache cleared successfully.\n" if ok else "Failed to clear sanitization cache.\n")

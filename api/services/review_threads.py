@@ -381,10 +381,28 @@ def harness_briefing(run_id: str, run: Dict[str, Any], key: str) -> str:
     return with_preferences(briefing, storage.workspace_dir, storage.get_settings())
 
 
+# Sent with every writing turn: the briefing goes out once, and later turns drift from it.
+FACT_CHECK = (
+    "FACT CHECK: before you write a line that states a story fact from outside the passage you are changing "
+    "(a time, a count, how long something lasted, who did, saw or knows what), look it up unless you already did in this thread: `margin_search` with "
+    "three to five distinctive words, limited to chapters up to the one under review, then read the lines it points "
+    "to. In your reply, name the chapter each such fact came from. If you cannot find it, say so instead of writing "
+    "it as settled. A change of wording that states no such fact needs no lookup."
+)
+
+# Discuss only answers, so the check applies just to wording the author might go on to apply.
+FACT_CHECK_DISCUSS = (
+    "FACT CHECK: only if your reply offers wording for the text, and that wording states a story fact from outside "
+    "the passage (a time, a count, how long something lasted, who did, saw or knows what), look the fact up first "
+    "unless you already did in this thread: `margin_search` with three to five distinctive words, limited to chapters "
+    "up to the one under review, then read the lines it points to. Beside the wording, name the chapter the fact came "
+    "from, or say you could not find it. Any other reply needs no lookup under this rule."
+)
+
 MODE_INSTRUCTIONS = {
-    "discuss": "MODE: Discuss. Do not edit, create or delete files. Answer, or propose wording inline in your reply.",
-    "propose": "MODE: Propose. Write the proposed change to the files now; it will be reviewed before it is kept.",
-    "apply": "MODE: Apply. Make the change.",
+    "discuss": "MODE: Discuss. Do not edit, create or delete files. Answer, or propose wording inline in your reply.\n\n" + FACT_CHECK_DISCUSS,
+    "propose": "MODE: Propose. Write the proposed change to the files now; it will be reviewed before it is kept.\n\n" + FACT_CHECK,
+    "apply": "MODE: Apply. Make the change.\n\n" + FACT_CHECK,
 }
 
 
