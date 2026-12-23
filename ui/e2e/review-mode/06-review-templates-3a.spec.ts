@@ -341,6 +341,11 @@ test.describe('Review Mode - Phase 3a templates, letter, held findings and watch
           { status: 'issues', issues: [promoted] },
           { status: 'complete', written: true, run_id: runId },
         ],
+        // A letter template moves the finding without writing a suggestion
+        'iss-h6': [
+          { status: 'issues', issues: [{ ...held[1], placement: 'queue' }] },
+          { status: 'complete', written: false, note: null, run_id: runId },
+        ],
       },
     })
 
@@ -369,6 +374,12 @@ test.describe('Review Mode - Phase 3a templates, letter, held findings and watch
     await expect(page.getByTestId('replacement-snippet-iss-h5')).toContainText('Sentence six, rewritten.')
     await expect(page.getByTestId('held-item-iss-h5')).toHaveCount(0)
     await expect(heldToggle).toContainText('2 more lower-priority findings')
+
+    // Without a suggestion it still leaves the held list for the queue
+    await page.getByTestId('promote-held-iss-h6').click()
+    await expect(page.getByTestId('review-issue-card-iss-h6')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByTestId('held-item-iss-h6')).toHaveCount(0)
+    await expect(heldToggle).toContainText('1 more lower-priority finding')
   })
 
   test('tc-review-3a-10: a watchdog-stopped harness run keeps its findings, says why, offers Continue, and the Run view shows the trip', async ({

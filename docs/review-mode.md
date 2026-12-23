@@ -206,13 +206,13 @@ The popover's telemetry button shows the exact calls behind the issue: its lates
 
 ### Held findings
 
-Margin finds broadly but shows narrowly. Findings that rank below your **Show** count, or below **Min** severity, wait in a collapsed list under the queue ("17 more lower-priority findings"). They have no editor highlights. **Promote** moves one into the queue and writes its suggestion; **Show more** promotes the next five by rank. Nothing is re-run to find more.
+Margin finds broadly but shows narrowly. Findings that rank below your **Show** count, or below **Min** severity, wait in a collapsed list under the queue ("17 more lower-priority findings"). They have no editor highlights. **Promote** moves one into the queue and writes its suggestion (letter templates such as the Developmental pass move it without one; use **Write suggestion** if you want it). If a suggestion can't be written, the finding still moves and Margin says why (the model call failed, the quoted text has changed, or the reply wasn't usable); **Show more** promotes the next five by rank. Nothing is re-run to find more.
 
 Issues that threads discover along the way are also held, marked *New, from thread …*, until you promote them. A run accepts at most 10 such additions, so threads can't grow the queue without limit.
 
 ### Runs
 
-Each review is a **run**, saved under `outputs/reviews/` in your workspace with its letter, issues, threads and changesets. The run picker (**Runs**) opens or deletes earlier runs, so last week's review of chapter 1 is still there after you review chapter 2.
+Each review is a **run**, saved under `outputs/reviews/` in your workspace with its letter, issues, threads and changesets. The run picker (**Runs**) opens or deletes earlier runs, so last week's review of chapter 1 is still there after you review chapter 2. The **History** button at the top right of the AI Assist panel lists the same runs on its **Reviews** tab, from any mode; it starts there in Review mode, and opening a run switches to Review mode.
 
 ---
 
@@ -370,7 +370,7 @@ The harness reads the chapter and whatever reference files it needs, records fin
 
 Every harness review and thread gets Margin's MCP bridge, so the harness can use these tools:
 
-- **`margin_search`:** keyword search over every scene in the workspace. For continuity it can be limited to chapters before the one under review. The harness uses it to find the earlier passage that establishes a fact (where Ada left the lamp, how many moorings the harbour has) without reading whole chapters.
+- **`margin_search`:** keyword search over every scene in the workspace. For continuity it can be limited to chapters before the one under review. The harness uses it to find the earlier passage that establishes a fact (where Ada left the lamp, how many moorings the harbour has) without reading whole chapters. In a thread, every **Propose** and **Apply** message tells the harness to look up any story fact from outside the passage before writing it, and to name the chapter it came from. A **Discuss** message asks for the same check only when the reply offers wording for the text.
   - **Continuity audits must use it.** Chapter summaries leave out most details, so an agent that relies on them can miss a contradiction. Margin counts the searches. If a *Continuity audit* ran fewer than four different ones, Margin asks the same session once to check more details before it shows the results. If searches are still missing, the run notes say so. The first chapter has nothing earlier to search, so it is exempt.
 - **`margin_get_manifests`:** every folder manifest in one call. Like `margin_search`, it leaves out `plans/` unless asked for that folder, so an unwritten event isn't mistaken for one that happened.
 - **Recording tools:** in reviews, findings are recorded as they are found, so a stopped run keeps them and the issue cap is enforced. In threads, issues can be added, updated or resolved.

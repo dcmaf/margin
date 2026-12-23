@@ -1956,7 +1956,7 @@ body {
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.margin-review-highlight:hover,
+.margin-review-highlight.hovered,
 .margin-review-highlight.active {
   background-color: rgba(217, 119, 6, 0.32);
   border-bottom: 2px solid rgba(217, 119, 6, 0.95);
@@ -1967,7 +1967,7 @@ body {
   background-color: rgba(59, 130, 246, 0.16);
   border-bottom-color: rgba(59, 130, 246, 0.75);
 }
-.margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"].hovered,
 .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"].active {
   background-color: rgba(59, 130, 246, 0.32);
   border-bottom-color: rgba(59, 130, 246, 0.95);
@@ -1977,7 +1977,7 @@ body {
   background-color: rgba(168, 85, 247, 0.16);
   border-bottom-color: rgba(168, 85, 247, 0.75);
 }
-.margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"].hovered,
 .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"].active {
   background-color: rgba(168, 85, 247, 0.32);
   border-bottom-color: rgba(168, 85, 247, 0.95);
@@ -1987,7 +1987,7 @@ body {
   background-color: rgba(234, 88, 12, 0.16);
   border-bottom-color: rgba(234, 88, 12, 0.75);
 }
-.margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"].hovered,
 .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"].active {
   background-color: rgba(234, 88, 12, 0.32);
   border-bottom-color: rgba(234, 88, 12, 0.95);
@@ -1997,7 +1997,7 @@ body {
   background-color: rgba(16, 185, 129, 0.16);
   border-bottom-color: rgba(16, 185, 129, 0.75);
 }
-.margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"]:hover,
+.margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"].hovered,
 .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"].active {
   background-color: rgba(16, 185, 129, 0.32);
   border-bottom-color: rgba(16, 185, 129, 0.95);
@@ -2010,9 +2010,9 @@ body {
   border-bottom: 2px solid rgba(16, 185, 129, 0.95) !important;
   border-radius: 2px;
 }
-.margin-review-highlight.applied:hover,
+.margin-review-highlight.applied.hovered,
 .margin-review-highlight.applied.active,
-.margin-review-highlight[data-status="applied"]:hover,
+.margin-review-highlight[data-status="applied"].hovered,
 .margin-review-highlight[data-status="applied"].active {
   background-color: rgba(16, 185, 129, 0.36) !important;
   border-bottom: 2px solid rgba(16, 185, 129, 1) !important;
@@ -2023,9 +2023,9 @@ body {
   border-bottom: 1.5px dashed rgba(120, 113, 108, 0.55) !important;
   opacity: 0.75 !important;
 }
-.margin-review-highlight.dismissed:hover,
+.margin-review-highlight.dismissed.hovered,
 .margin-review-highlight.dismissed.active,
-.margin-review-highlight[data-status="dismissed"]:hover,
+.margin-review-highlight[data-status="dismissed"].hovered,
 .margin-review-highlight[data-status="dismissed"].active {
   background-color: rgba(120, 113, 108, 0.28) !important;
   border-bottom: 2px solid rgba(120, 113, 108, 0.85) !important;
@@ -2037,7 +2037,7 @@ body {
   background-color: rgba(245, 158, 11, 0.22);
   border-bottom: 2px dashed rgba(245, 158, 11, 0.85);
 }
-.dark .margin-review-highlight:hover,
+.dark .margin-review-highlight.hovered,
 .dark .margin-review-highlight.active {
   background-color: rgba(245, 158, 11, 0.38);
   border-bottom: 2px solid rgba(245, 158, 11, 1);
@@ -2046,7 +2046,7 @@ body {
   background-color: rgba(96, 165, 250, 0.24);
   border-bottom-color: rgba(96, 165, 250, 0.85);
 }
-.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"].hovered,
 .dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="continuity"].active {
   background-color: rgba(96, 165, 250, 0.38);
   border-bottom-color: rgba(96, 165, 250, 1);
@@ -2055,7 +2055,7 @@ body {
   background-color: rgba(192, 132, 252, 0.24);
   border-bottom-color: rgba(192, 132, 252, 0.85);
 }
-.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"].hovered,
 .dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="character"].active {
   background-color: rgba(192, 132, 252, 0.38);
   border-bottom-color: rgba(192, 132, 252, 1);
@@ -2064,7 +2064,7 @@ body {
   background-color: rgba(251, 146, 60, 0.24);
   border-bottom-color: rgba(251, 146, 60, 0.85);
 }
-.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"].hovered,
 .dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="style"].active {
   background-color: rgba(251, 146, 60, 0.38);
   border-bottom-color: rgba(251, 146, 60, 1);
@@ -2073,7 +2073,7 @@ body {
   background-color: rgba(52, 211, 153, 0.24);
   border-bottom-color: rgba(52, 211, 153, 0.85);
 }
-.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"]:hover,
+.dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"].hovered,
 .dark .margin-review-highlight:not(.applied):not(.dismissed)[data-category="pacing"].active {
   background-color: rgba(52, 211, 153, 0.38);
   border-bottom-color: rgba(52, 211, 153, 1);
@@ -2083,9 +2083,9 @@ body {
   background-color: rgba(16, 185, 129, 0.34) !important;
   border-bottom: 2px solid rgba(52, 211, 153, 0.95) !important;
 }
-.dark .margin-review-highlight.applied:hover,
+.dark .margin-review-highlight.applied.hovered,
 .dark .margin-review-highlight.applied.active,
-.dark .margin-review-highlight[data-status="applied"]:hover,
+.dark .margin-review-highlight[data-status="applied"].hovered,
 .dark .margin-review-highlight[data-status="applied"].active {
   background-color: rgba(16, 185, 129, 0.46) !important;
   border-bottom: 2px solid rgba(52, 211, 153, 1) !important;
@@ -2096,9 +2096,9 @@ body {
   border-bottom: 1.5px dashed rgba(168, 162, 158, 0.55) !important;
   opacity: 0.75 !important;
 }
-.dark .margin-review-highlight.dismissed:hover,
+.dark .margin-review-highlight.dismissed.hovered,
 .dark .margin-review-highlight.dismissed.active,
-.dark .margin-review-highlight[data-status="dismissed"]:hover,
+.dark .margin-review-highlight[data-status="dismissed"].hovered,
 .dark .margin-review-highlight[data-status="dismissed"].active {
   background-color: rgba(120, 113, 108, 0.35) !important;
   border-bottom: 2px solid rgba(168, 162, 158, 0.85) !important;
@@ -2179,7 +2179,7 @@ body {
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
-.margin-review-passage:hover,
+.margin-review-passage.hovered,
 .margin-review-passage.active {
   background-color: color-mix(in srgb, var(--accent-brown) 14%, transparent);
 }
@@ -2241,18 +2241,20 @@ body {
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
-.margin-review-occurrence:hover,
+.margin-review-occurrence.hovered,
 .margin-review-occurrence.active {
   background-color: color-mix(in srgb, var(--accent-brown) 16%, transparent);
   text-decoration-color: var(--accent-brown);
 }
 /* The location the navigator is on, among a repetition's or continuity issue's locations */
 .margin-review-occurrence.current,
+.margin-review-passage.active.current,
 .margin-review-highlight.active.current {
   background-color: color-mix(in srgb, var(--accent-brown) 30%, transparent);
-  outline: 1.5px solid var(--accent-brown);
-  outline-offset: 1px;
-  border-radius: 2px;
+  /* Lines above and below, not a box: a quote with italics in it is drawn in pieces, and an
+     outline would put a box around each */
+  box-shadow: 0 -1.5px 0 var(--accent-brown), 0 1.5px 0 var(--accent-brown);
+  border-radius: 0;
 }
 /* A location the author kept as it is: still marked, but quieter */
 .margin-review-occurrence.kept,

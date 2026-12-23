@@ -693,7 +693,7 @@ export function parseSSEBody(text: string): JsonRecord[] {
 /** What a Promote request produced: the issues, and whether the suggestion text was written. */
 export interface PromoteResult {
   issues: ReviewIssue[]
-  /** False when the backend could not write a replacement; the item should stay held. */
+  /** False when it moved into the queue without a replacement; `note` says why if one was tried. */
   written: boolean
   note: string
 }

@@ -202,7 +202,8 @@ export interface RunStartInfo {
 }
 
 export interface PromoteOutcome {
-  status: 'promoted' | 'not_available' | 'not_written' | 'failed'
+  status: 'promoted' | 'not_available' | 'failed'
+  /** Why it failed or, for a promoted finding, why it has no suggestion. */
   message?: string
 }
 
@@ -645,6 +646,14 @@ function reanchorIssue(issue: ReviewIssue, editor: Editor, path: string): Review
 
 type StoreGet = () => ReviewState
 type StoreSet = (partial: Partial<ReviewState> | ((state: ReviewState) => Partial<ReviewState>)) => void
+
+/** The backend has no such run: keep its findings on screen, but stop linking and saving them to it. */
+function unlinkMissingRun(runId: string, get: StoreGet, set: StoreSet) {
+  const unlink = (list: ReviewIssue[]) => list.map(i => ({ ...i, runId: null }))
+  set(state => ({ activeRunId: null, issues: unlink(state.issues), held: unlink(state.held) }))
+  patchQueue.discardRun(runId)
+  persistState(get())
+}
 
 /**
  * Merges one event of a Continue stream into the open run. The stream opens with its own `run`
@@ -1305,10 +1314,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     } catch (err) {
       // Only a definite "not found" means the backend never saved it; a timeout proves nothing
       if (err instanceof ReviewApiError && err.status === 404 && get().activeRunId === runId) {
-        const unlink = (list: ReviewIssue[]) => list.map(i => ({ ...i, runId: null }))
-        set(state => ({ activeRunId: null, issues: unlink(state.issues), held: unlink(state.held) }))
-        patchQueue.discardRun(runId)
-        persistState(get())
+        unlinkMissingRun(runId, get, set)
       }
       return false
     }
@@ -1333,17 +1339,18 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
 
   promoteHeld: async (issueId: string): Promise<PromoteOutcome> => {
     const runId = get().activeRunId
+    if (!runId && get().held.some(h => h.id === issueId)) {
+      return { status: 'failed', message: "This review isn't saved, so its held findings can't be promoted." }
+    }
     if (!runId || !get().held.some(h => h.id === issueId)) {
+      // Show more can reach one that a refresh has just moved
+      if (runId && get().issues.some(i => i.id === issueId)) return { status: 'promoted' }
       return { status: 'failed', message: 'This finding is no longer held.' }
     }
     set(state => ({ promotingIds: { ...state.promotingIds, [issueId]: true } }))
     try {
       const result = await promoteHeldApi(runId, issueId)
       if (get().activeRunId !== runId) return { status: 'failed', message: 'Another run was opened.' }
-      // The backend could not write the suggestion: the finding stays held rather than entering the queue
-      if (!result.written) {
-        return { status: 'not_written', message: result.note || 'No suggestion could be written for this finding.' }
-      }
       const promoted = stampRunId(result.issues, runId)
       if (promoted.length === 0) return { status: 'failed', message: 'The finding could not be promoted.' }
       const promotedIds = new Set([issueId, ...promoted.map(p => p.id)])
@@ -1353,9 +1360,22 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       }))
       persistState(get())
       reanchorLiveEditor(get)
-      return { status: 'promoted' }
+      // The backend moves the finding with or without a suggestion (letter templates never write one)
+      return !result.written && result.note ? { status: 'promoted', message: result.note } : { status: 'promoted' }
     } catch (err) {
       if (err instanceof ReviewNotImplementedError) return { status: 'not_available' }
+      if (err instanceof ReviewApiError && err.status === 404 && get().activeRunId === runId) {
+        // The backend may have moved it already (a timed-out Promote, another window): show the saved run
+        const workspaceKey = get().activeWorkspaceKey
+        await patchQueue.flush()
+        await get().loadRun(runId)
+        // loadRun clears the active run only when the backend no longer has it
+        if (get().activeRunId === null && get().activeWorkspaceKey === workspaceKey) {
+          unlinkMissingRun(runId, get, set)
+          return { status: 'failed', message: "This review no longer exists, so its findings can't be promoted." }
+        }
+        if (get().activeRunId === runId && get().issues.some(i => i.id === issueId)) return { status: 'promoted' }
+      }
       return { status: 'failed', message: err instanceof Error ? err.message : 'Promote failed' }
     } finally {
       set(state => {
@@ -1369,13 +1389,15 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
   promoteNextHeld: async (count = SHOW_MORE_COUNT) => {
     const candidates = nextHeldToPromote(get().held, count)
     let promoted = 0
+    let message: string | undefined
     for (const candidate of candidates) {
       const outcome = await get().promoteHeld(candidate.id)
       // Stop at the first refusal so a missing feature shows one message, not five
       if (outcome.status !== 'promoted') return { ...outcome, promoted }
       promoted += 1
+      message ??= outcome.message
     }
-    return { status: promoted > 0 ? 'promoted' : 'failed', promoted }
+    return { status: promoted > 0 ? 'promoted' : 'failed', promoted, ...(message ? { message } : {}) }
   },
 
   flushIssuePatches: (opts?: { keepalive?: boolean }) => patchQueue.flush(opts),

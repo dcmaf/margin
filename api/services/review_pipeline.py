@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from api.services import review_runs
+from api.services.atomic_replace import replace_file
 from api.services.prose_metrics import ProseMetrics, anchor_context, compute_metrics, metrics_facts, metrics_to_findings
 from api.services.review_scenes import pick_scenes
 from api.services.review_capabilities import review_capabilities, template_availability, values_budget
@@ -564,12 +565,12 @@ def init_review_session(workspace_dir: Path, session_id: str, *, cap: int, show:
 
 
 def _write_atomic_text(path: Path, text: str) -> None:
-    """Temp file + `os.replace`: the MCP bridge may read the session file at any moment."""
+    """Temp file, then replace: the MCP bridge may read the session file at any moment."""
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         tmp.unlink(missing_ok=True)
         raise

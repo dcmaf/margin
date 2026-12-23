@@ -578,3 +578,26 @@ def test_part_route_and_run_deletion_remove_thread_data(env):
     rr.delete_run("rev_t")
     assert not (logs / "thr_rev_t__iss_a.json").exists()
     assert not rr.run_dir("rev_t").exists()
+
+
+def test_writing_turns_carry_the_fact_check_rule_every_time():
+    for mode in ("propose", "apply"):
+        sent = threads.turn_message(mode, "Make it six years.", None, [])
+        assert "FACT CHECK" in sent and "margin_search" in sent and "name the chapter" in sent
+        assert sent.startswith("MODE: ") and sent.endswith("AUTHOR:\nMake it six years.")
+
+
+def test_discuss_turns_check_facts_only_when_offering_wording():
+    sent = threads.turn_message("discuss", "Why six?", None, [])
+    assert "FACT CHECK: only if your reply offers wording" in sent
+    assert "margin_search" in sent and "name the chapter" in sent
+    assert "Do not edit, create or delete files" in sent
+    assert sent.startswith("MODE: Discuss") and sent.endswith("AUTHOR:\nWhy six?")
+    for mode in ("propose", "apply"):
+        assert "only if your reply offers wording" not in threads.turn_message(mode, "Do it.", None, [])
+
+
+def test_briefing_asks_for_short_search_queries(env):
+    env.make_run()
+    briefing = threads.harness_briefing("rev_t", threads.review_runs.get_run("rev_t"), "iss_a")
+    assert "three to five distinctive words" in briefing

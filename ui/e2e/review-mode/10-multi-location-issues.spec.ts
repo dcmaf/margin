@@ -312,6 +312,45 @@ test.describe('Review Mode - multi-location issues', () => {
     await expect(page.locator('.ProseMirror .current')).toContainText('She waited.')
   })
 
+  test('tc-review-locations-7: a quote with italics in it lights up whole on hover and on click, not piece by piece', async ({ page, testWorkspace }) => {
+    const ws = testWorkspace.path
+    const quote = 'Under it ran the tide. *She watched me row*, Ada had said on the quay.'
+    writeWorkspaceFile(ws, CH, `# Chapter 1\n\n${quote} Then the rest.\n\nTom left without a word.\n`)
+    seedRun(ws, 'rev_e2e_italics', CH, [{
+      id: 'issue_italics', chapter: CH, exact_quote: quote, prefix: '', suffix: ' Then the rest.',
+      title: 'Recap', category: 'pacing', severity: 'major', diagnosis: 'Retells the scene.', kind: 'passage', origin: 'review',
+      suggested_replacement: '',
+      anchors: [
+        { file: CH, prefix: '', exact_quote: quote, suffix: ' Then the rest.', role: 'primary' },
+        { file: CH, prefix: '', exact_quote: 'Tom left without a word.', suffix: '', role: 'evidence' },
+      ],
+    } as SeedIssue & Json])
+    await openSeededRun(page, 'chapter-1.md', 'rev_e2e_italics')
+
+    const pieces = page.locator('.ProseMirror [data-review-id="issue_italics"][data-anchor-index="0"]')
+    const evidence = page.locator('.ProseMirror [data-review-id="issue_italics"][data-anchor-index="1"]')
+    await expect(pieces).toHaveCount(3)
+    const colours = () => pieces.evaluateAll(els => els.map(e => getComputedStyle(e).backgroundColor))
+    const resting = (await colours())[0]
+
+    // Any piece under the pointer lights the whole quote, and only that location
+    for (const i of [0, 1, 2]) {
+      await pieces.nth(i).hover()
+      await expect(page.locator('.ProseMirror .hovered')).toHaveCount(3)
+      await expect.poll(async () => new Set(await colours()).size).toBe(1)
+      await expect.poll(async () => (await colours())[0]).not.toBe(resting)
+      await expect(evidence).not.toHaveClass(/hovered/)
+    }
+    await page.getByTestId('review-issue-card-issue_italics').hover()
+    await expect(page.locator('.ProseMirror .hovered')).toHaveCount(0)
+
+    // Clicked, every piece is the current place, with no box of its own around each
+    await pieces.first().click()
+    await expect(page.locator('.ProseMirror .margin-review-passage.active.current')).toHaveCount(3)
+    await expect.poll(async () => new Set(await colours()).size).toBe(1)
+    expect(await pieces.evaluateAll(els => els.map(e => getComputedStyle(e).outlineStyle))).toEqual(['none', 'none', 'none'])
+  })
+
   test('tc-review-locations-4: Suggest writes a fix for the passage that is wrong, and Accept changes only it', async ({ page, testWorkspace }) => {
     const ws = testWorkspace.path
     writeWorkspaceFile(ws, CH, '# Chapter 1\n\nShe slept until four and woke to the gulls.\n\nThe kettle had gone cold.\n\n"I didn\'t sleep," she told him at breakfast.\n')

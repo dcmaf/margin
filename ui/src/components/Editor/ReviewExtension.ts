@@ -13,6 +13,7 @@ import {
   type ReviewDecorationSpec,
   type TrackedAnchor,
 } from '../../lib/reviewIssueDecorations'
+import { reviewHoverPlugin, type ReviewAnchorSpec } from './reviewHoverPlugin'
 
 export interface ReviewExtensionOptions {
   highlightClass?: string
@@ -63,7 +64,10 @@ function revisionBadge(issueId: string, revision: RevisionStatus, title: string)
 }
 
 function toDecoration(spec: ReviewDecorationSpec): Decoration {
-  if (spec.type === 'inline') return Decoration.inline(spec.from, spec.to, spec.attrs)
+  if (spec.type === 'inline') {
+    const anchor: ReviewAnchorSpec = { reviewId: spec.attrs['data-review-id'], anchorIndex: Number(spec.attrs['data-anchor-index']) }
+    return Decoration.inline(spec.from, spec.to, spec.attrs, anchor)
+  }
   return Decoration.widget(spec.pos, revisionBadge(spec.issueId, spec.revision, spec.title), {
     side: 1,
     key: spec.key,
@@ -427,6 +431,7 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
           return null
         },
       }),
+      reviewHoverPlugin(state => reviewPluginKey.getState(state)?.decorations ?? DecorationSet.empty),
     ]
   },
 })

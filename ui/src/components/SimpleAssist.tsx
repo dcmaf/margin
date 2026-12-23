@@ -52,6 +52,14 @@ import type { AssistMode, FileEntry } from '../stores/editorStore'
 import { getStoredCurrentMode } from '../lib/sessionRestoration'
 import { useInputHeight } from '../hooks/useInputHeight'
 import { InputResizeHandle } from './InputResizeHandle'
+import { ReviewRunList } from './Review/ReviewRunList'
+
+type HistoryView = 'chats' | 'reviews' | 'images'
+const HISTORY_TABS: Array<{ view: HistoryView; label: string }> = [
+  { view: 'chats', label: 'Chats' },
+  { view: 'reviews', label: 'Reviews' },
+  { view: 'images', label: 'Imagine' },
+]
 
 const ASSIST_INPUT_HEIGHT_KEY = 'margin-assist-input-height'
 
@@ -402,7 +410,7 @@ export function SimpleAssist() {
   const [activeSessionId, setActiveSessionId] = useState<string>(() => crypto.randomUUID())
   const [showHistoryDropdown, setShowHistoryDropdown] = useState(false)
   const [sessionLoadCount, setSessionLoadCount] = useState(3)
-  const [historyView, setHistoryView] = useState<'chats' | 'images'>('chats')
+  const [historyView, setHistoryView] = useState<HistoryView>('chats')
   const [imageLogs, setImageLogs] = useState<ImageLogEntry[] | null>(null)
   const [imageLoadCount, setImageLoadCount] = useState(10)
   const [selectedImage, setSelectedImage] = useState<ImageLogEntry | null>(null)
@@ -791,29 +799,45 @@ export function SimpleAssist() {
   const handleHistoryOpen = () => {
     const opening = !showHistoryDropdown
     setShowHistoryDropdown(opening)
-    // Always refetch images on open — a generation may have landed since.
-    if (opening && historyView === 'images') {
-      void fetchImageLogs()
-    }
+    if (!opening) return
+    // Start on what the current mode shows: saved reviews in Review mode, never reviews elsewhere
+    const view = mode === 'review' ? 'reviews' : historyView === 'reviews' ? 'chats' : historyView
+    handleHistoryViewChange(view)
   }
 
-  const handleHistoryViewChange = (view: 'chats' | 'images') => {
+  const handleHistoryViewChange = (view: HistoryView) => {
     setHistoryView(view)
     // Always refetch on tab switch — never show a stale cached list.
     if (view === 'images') {
       void fetchImageLogs()
+    } else if (view === 'chats') {
+      // Switching workspace empties the list, so the one read at startup is not enough
+      void fetchLogs()
     }
+  }
+
+  const handleSessionOpen = (session: { id: string; mode: 'chat' | 'edit' }) => {
+    setActiveSessionId(session.id)
+    setShowHistoryDropdown(false)
+    usePlanThreadStore.getState().setPlansOpen(false)
+    // Review mode never shows a conversation, so go to the mode this one was held in
+    if (mode === 'review') setMode(session.mode)
+  }
+
+  const handleReviewOpen = () => {
+    setShowHistoryDropdown(false)
+    setMode('review')
   }
 
   const imageKey = (log: ImageLogEntry, i: number) => log.id || `img-${i}`
   const sessions = useMemo(() => {
-    const map = new Map<string, { name: string; logCount: number; timestamp: string }>()
+    const map = new Map<string, { name: string; logCount: number; timestamp: string; mode: 'chat' | 'edit' }>()
     const sessionLogs = new Map<string, SimpleLogEntry[]>()
     for (const log of historyLogs) {
       const sid = log.session_id || ''
       if (!sid) continue
-      // Computed-metrics and thread entries belong to a review run or a plan: they must not name or count a session
-      if (log.mode === 'review_computed' || log.mode === 'review_thread' || log.mode === 'plan_thread') continue
+      // Review entries belong to a run (listed under Reviews) and plan threads to a plan, not to a chat
+      if (log.mode?.startsWith('review') || log.mode === 'plan_thread') continue
       if (!sessionLogs.has(sid)) sessionLogs.set(sid, [])
       sessionLogs.get(sid)!.push(log)
     }
@@ -822,7 +846,7 @@ export function SimpleAssist() {
       const raw = first.instruction || ''
       const name = raw.slice(0, 35) + (raw.length > 35 ? '...' : '') || 'Assist'
       const latest = logs.reduce((a, b) => (a.timestamp || '') > (b.timestamp || '') ? a : b)
-      map.set(sid, { name, logCount: logs.length, timestamp: latest.timestamp || '' })
+      map.set(sid, { name, logCount: logs.length, timestamp: latest.timestamp || '', mode: latest.mode === 'chat' ? 'chat' : 'edit' })
     }
     return Array.from(map.entries())
       .map(([id, data]) => ({ id, ...data }))
@@ -2476,6 +2500,7 @@ export function SimpleAssist() {
 
           <div className="relative">
             <button
+              data-testid="assist-history-button"
               onClick={handleHistoryOpen}
               className="flex items-center justify-center w-7 h-7 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--border-sidebar)]/60 rounded-[6px] transition-all cursor-pointer active:scale-[0.95]"
               title="History"
@@ -2486,26 +2511,34 @@ export function SimpleAssist() {
             {showHistoryDropdown && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowHistoryDropdown(false)} />
-                <div className="absolute right-0 top-full mt-1.5 z-50 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[10px] overflow-hidden w-[220px] py-1 animate-scale-in">
-                  {/* Chats / Imagine toggle */}
+                <div
+                  data-testid="assist-history-menu"
+                  className={`absolute right-0 top-full mt-1.5 z-50 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[10px] overflow-hidden ${historyView === 'reviews' ? 'w-[280px]' : 'w-[220px]'} py-1 animate-scale-in`}
+                >
+                  {/* Chats / Reviews / Imagine toggle */}
                   <div className="flex items-center mx-2 mt-1 mb-1 gap-3">
-                    {(['chats', 'images'] as const).map((view) => (
+                    {HISTORY_TABS.map(({ view, label }) => (
                       <button
                         key={view}
+                        data-testid={`history-tab-${view}`}
                         onClick={() => handleHistoryViewChange(view)}
-                        className={`relative flex h-6 items-center text-[11px] capitalize transition-colors cursor-pointer ${historyView === view
+                        className={`relative flex h-6 items-center text-[11px] transition-colors cursor-pointer ${historyView === view
                           ? 'text-[var(--text-heading)] font-medium'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-heading)]'
                           }`}
                       >
-                        {view === 'images' ? 'Imagine' : 'Chats'}
+                        {label}
                         {historyView === view && (
                           <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--accent-brown)] rounded-full" />
                         )}
                       </button>
                     ))}
                   </div>
-                  {historyView === 'chats' ? (
+                  {historyView === 'reviews' ? (
+                    <div className="max-h-[320px] overflow-y-auto px-1">
+                      <ReviewRunList onOpen={handleReviewOpen} disabled={isWorking || isReviewing} />
+                    </div>
+                  ) : historyView === 'chats' ? (
                     sessions.length === 0 ? (
                     <div className="px-3 py-2 text-center text-[11px] text-[var(--text-muted)] font-sans">
                       No logs
@@ -2515,7 +2548,7 @@ export function SimpleAssist() {
                       {sessions.slice(0, sessionLoadCount).map(session => (
                         <div key={session.id} className="group flex items-center gap-1 px-2 py-1 rounded-[4px] mx-1 hover:bg-[var(--bg-hover)] transition-colors">
                           <button
-                            onClick={() => { setActiveSessionId(session.id); setShowHistoryDropdown(false); setPlansOpen(false) }}
+                            onClick={() => handleSessionOpen(session)}
                             className={`flex-1 min-w-0 text-left text-[11px] cursor-pointer ${activeSessionId === session.id ? 'text-[var(--text-heading)]' : 'text-[var(--text-secondary)]'}`}
                           >
                             <span className="truncate block pr-1">{session.name}</span>

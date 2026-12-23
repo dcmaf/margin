@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -2152,7 +2153,22 @@ def _context_for_run(meta: Dict[str, Any], settings: Dict[str, Any], harness_id:
     return ctx
 
 
-async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request, out: List[Dict[str, Any]]):
+PROMOTE_QUOTE_MISSING = "the quoted text is no longer in the chapter as the review saw it."
+PROMOTE_UNUSABLE = "the model did not return a usable one. Try Write suggestion on the issue."
+
+
+@dataclass
+class _PromoteResult:
+    """The finding with its suggestion, or why there is none."""
+    issue: Optional[Dict[str, Any]] = None
+    reason: str = PROMOTE_UNUSABLE
+
+    @property
+    def note(self) -> Optional[str]:
+        return None if (self.issue or {}).get("suggested_replacement") else f"No suggestion written: {self.reason}"
+
+
+async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request, out: _PromoteResult):
     """One compose call for the promoted finding, with the regular compose guards."""
     st = _EndpointRun(ctx, client, settings, recorder, threading.Event(), request)
     st.chapter = number_sentences(ctx.target, ctx.full_text)
@@ -2160,29 +2176,32 @@ async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request
     st.queue = []
     _template_context(st)
     pairs = _findings_for(st.chapter, [issue])
-    if pairs:
-        async for event in _with_endpoint_turn(settings, st.stop_event, request, _compose_stage(st, pairs, _issue_sink(st))):
-            if json.loads(event["data"]).get("status") != "issues":
-                yield event
-    out.extend(st.queue)
+    if not pairs:
+        out.reason = PROMOTE_QUOTE_MISSING
+        return
+    async for event in _with_endpoint_turn(settings, st.stop_event, request, _compose_stage(st, pairs, _issue_sink(st))):
+        if json.loads(event["data"]).get("status") != "issues":
+            yield event
+    out.issue = st.queue[0] if st.queue else None
+    if st.compose_error:
+        out.reason = f"the model call failed ({st.compose_error})."
 
 
-async def _promote_with_harness(ctx, harness_id, settings, recorder, issue):
+async def _promote_with_harness(ctx, harness_id, settings, recorder, issue) -> _PromoteResult:
     st = _HarnessRun(ctx, harness_id, settings, recorder, threading.Event(), None)
     chapter = number_sentences(ctx.target, ctx.full_text)
     pairs = _findings_for(chapter, [issue])
     if not pairs:
-        return None
+        return _PromoteResult(reason=PROMOTE_QUOTE_MISSING)
     result = CallResult()
     try:
         system_prompt, user_prompt = await asyncio.to_thread(_harness_compose_call, st, chapter, [pairs[0][1]], result)
     except (RuntimeError, ValueError) as e:
-        print(f"[Review] Promote: harness call failed: {e}")
-        return None
+        return _PromoteResult(reason=f"the harness call failed ({safe_error(e)}).")
     recorder.add_call("compose", result, system_prompt, user_prompt)
     composed = parse_compose_output(result.content) or parse_compose_output(result.thinking)
     built = build_issue(chapter, pairs[0][1], composed["F1"]) if "F1" in composed else None
-    return merge_composed(issue, built) if built else None
+    return _PromoteResult(issue=merge_composed(issue, built) if built else None)
 
 
 def _promote_harness_id(meta: Dict[str, Any]) -> Optional[str]:
@@ -2211,13 +2230,13 @@ async def _promote_events(run: Dict[str, Any], issue: Dict[str, Any], settings: 
         if is_composable(issue) and ctx.tpl.output != "letter":
             yield _sse({"status": "progress", "message": "Writing a suggestion for the promoted finding..."})
             if use_harness:
-                written = await _promote_with_harness(ctx, harness_id, settings, recorder, issue)
+                out = await _promote_with_harness(ctx, harness_id, settings, recorder, issue)
             else:
-                out: List[Dict[str, Any]] = []
+                out = _PromoteResult()
                 async for event in _promote_with_endpoint(ctx, resolve_simple_assist_client(), settings,
                                                           recorder, issue, request, out):
                     yield event
-                written = out[0] if out else None
+            written, note = out.issue, out.note
     except HTTPException as e:
         note = f"No suggestion written: {e.detail}"
     except Exception as e:

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from api.services import review_runs, review_templates, review_threads as threads
+from api.services.atomic_replace import replace_file
 from api.services.file_storage import storage
 
 THREAD_ADDITION_CAP = 10  # design 9.4, 9.5
@@ -291,7 +292,11 @@ def promote_to_known_tic(pattern: str, workspace_dir: Optional[Path] = None) -> 
             current += "\n"
         updated = f"{current}- {cleaned}\n"
         tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(updated)
-        os.replace(tmp, target)
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(updated)
+            replace_file(tmp, target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
     return {"status": "added", "pattern": cleaned, "file": rel}

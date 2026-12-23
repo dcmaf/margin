@@ -6,7 +6,7 @@ import { heldLine, PROMOTE_UNAVAILABLE_MESSAGE, rankHeld, SHOW_MORE_COUNT } from
 /** Tells the author what happened to a Promote; a 501 leaves the item held with a gentle note. */
 function reportPromoteOutcome(outcome: PromoteOutcome) {
   if (outcome.status === 'not_available') toast.info(PROMOTE_UNAVAILABLE_MESSAGE)
-  else if (outcome.status === 'not_written') toast.info(outcome.message ?? 'No suggestion could be written; the finding stays held.')
+  else if (outcome.status === 'promoted' && outcome.message) toast.info(`Moved to the queue. ${outcome.message}`)
   else if (outcome.status === 'failed') toast.error(outcome.message ?? 'Could not promote this finding.')
 }
 
@@ -41,7 +41,7 @@ function HeldItem({ issue, sourceLabel, promoting, onPromote }: HeldItemProps & 
         onClick={() => onPromote(issue.id)}
         disabled={promoting}
         className="shrink-0 flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-wait"
-        title="Move into the queue and write its suggestion"
+        title="Move into the queue"
       >
         {promoting ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <ArrowUpCircle className="w-2.5 h-2.5" />}
         <span>Promote</span>

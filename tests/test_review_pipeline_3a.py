@@ -651,6 +651,72 @@ def test_promote_writes_a_suggestion_and_moves_the_finding_to_the_queue(env):
     assert env.client.post("/api/assist/review/runs/rev_promote/held/nope/promote").status_code == 404
 
 
+def promote_first_held(env, run_id, client):
+    with patch("api.services.review_runs.storage", env.st):
+        target = rr.get_run(run_id)["held"][0]
+    with patch("api.routers.review.resolve_simple_assist_client", return_value=client):
+        res = env.client.post(f"/api/assist/review/runs/{run_id}/held/{target['id']}/promote")
+    with patch("api.services.review_runs.storage", env.st):
+        run = rr.get_run(run_id)
+    assert target["id"] in {i["id"] for i in run["issues"]} and target["id"] not in {i["id"] for i in run["held"]}
+    return sse(res.text)[-1]
+
+
+def test_promote_in_a_letter_template_moves_the_finding_without_a_suggestion_or_a_warning(env):
+    post_review(env, FakeClient(), template_id="developmental", show=1, min_severity="minor", session_id="rev_letter")
+    client = FakeClient()
+    last = promote_first_held(env, "rev_letter", client)
+    assert last["status"] == "complete" and last["written"] is False and last["note"] is None
+    assert client.calls == []
+
+
+def test_promote_says_so_when_the_model_writes_no_suggestion(env):
+    post_review(env, FakeClient(), template_id="line-edit", show=1, session_id="rev_blank")
+    last = promote_first_held(env, "rev_blank", FakeClient(compose_fn=lambda *a, **k: '{"issues": []}'))
+    assert last["written"] is False and "did not return a usable one" in last["note"]
+
+
+def test_promote_reports_a_failed_model_call_as_a_failed_call(env):
+    post_review(env, FakeClient(), template_id="line-edit", show=1, session_id="rev_down")
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("Connection refused by the model server")
+
+    client = FakeClient(compose_fn=refuse)
+    client.generate_to_completion = refuse  # the blocking fallback reaches the same dead server
+    last = promote_first_held(env, "rev_down", client)
+    assert last["written"] is False and "Connection refused by the model server" in last["note"]
+    assert "usable" not in last["note"]
+
+
+def test_promote_says_the_quote_is_gone_and_calls_no_model(env):
+    post_review(env, FakeClient(), template_id="line-edit", show=1, session_id="rev_moved")
+    client = FakeClient()
+    with patch("api.routers.review.locate_refine_target", return_value=None):
+        last = promote_first_held(env, "rev_moved", client)
+    assert last["written"] is False and "no longer in the chapter" in last["note"]
+    assert client.calls == []
+
+
+def test_promote_reports_a_harness_error(env):
+    with patch("api.services.review_runs.storage", env.st):
+        rr.create_run({"run_id": "rev_hfail", "template_id": "line-edit", "target": "chapters/01-call.md",
+                       "tier": "agent", "harness": "claude-code", "show": 3, "status": "complete", "depth": "full"})
+        rr.save_issues("rev_hfail", [], [{"id": "issue_1", "kind": "span", "severity": "minor", "anchors": [
+            {"file": "chapters/01-call.md", "prefix": "", "exact_quote": "Mara slept.", "suffix": "",
+             "role": "primary"}]}])
+    patches = harness_env(env, {}) + [
+        patch("api.routers.review._run_harness_call", side_effect=RuntimeError("Harness is not logged in"))]
+    for p in patches:
+        p.start()
+    try:
+        last = promote_first_held(env, "rev_hfail", FakeClient())
+    finally:
+        for p in patches:
+            p.stop()
+    assert last["written"] is False and "Harness is not logged in" in last["note"]
+
+
 def test_continue_resumes_the_stored_session_and_merges_new_findings(env):
     with patch("api.services.review_runs.storage", env.st):
         rr.create_run({"run_id": "rev_cont", "template_id": "line-edit", "target": "chapters/01-call.md",
