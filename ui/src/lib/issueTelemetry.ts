@@ -9,7 +9,7 @@ import type { ReviewIssue } from '../stores/reviewIssueStore'
  * findings) made no model call, so they get a short computed entry describing the count instead.
  */
 
-const REVISION_MODES = new Set(['review_refine', 'review_regenerate'])
+const REVISION_MODES = new Set(['review_refine', 'review_regenerate', 'review_suggest'])
 const RUN_MODES = new Set(['review', 'review_harness'])
 
 type IssueLike = Pick<ReviewIssue, 'id' | 'exact_quote' | 'chapter' | 'diagnosis' | 'origin' | 'runId' | 'anchors' | 'title' | 'category'>
@@ -34,13 +34,19 @@ function sameRun(issue: IssueLike, log: AssistLogEntry): boolean {
   return !issue.runId || !logRun || logRun === issue.runId
 }
 
-/** The latest Regenerate / Refine log for this issue's passage in this issue's run. */
+/** Whether the log's call was about this issue: by its id when it has one, else by its passage. */
+function logIsAbout(issue: IssueLike, quotes: Set<string>, log: AssistLogEntry): boolean {
+  const issueId = (log as AssistLogEntry & { issue_id?: unknown }).issue_id
+  if (typeof issueId === 'string' && issueId) return issueId === issue.id
+  return Boolean(log.selected_text && quotes.has(log.selected_text))
+}
+
+/** The latest log of a call that wrote this issue's suggestion (first or revised), in this issue's run. */
 export function findRevisionLog(issue: IssueLike, logs: AssistLogEntry[]): AssistLogEntry | null {
   const quotes = issueQuotes(issue)
-  if (quotes.size === 0) return null
   for (let i = logs.length - 1; i >= 0; i--) {
     const l = logs[i]
-    if (REVISION_MODES.has(l.mode) && l.selected_text && quotes.has(l.selected_text) && sameRun(issue, l)) return l
+    if (REVISION_MODES.has(l.mode) && logIsAbout(issue, quotes, l) && sameRun(issue, l)) return l
   }
   return null
 }

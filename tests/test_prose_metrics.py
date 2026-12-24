@@ -167,3 +167,31 @@ def test_metrics_facts_states_numbers():
     facts = pm.metrics_facts(pm.compute_metrics(text, target_words="2500-3500"))
     assert "Length: 18 words" in facts and "2,500–3,500" in facts and "under" in facts
     assert "“phone” ×6" in facts
+
+
+# ---------------------------------------------------------------------------
+# New wording against the text around it
+# ---------------------------------------------------------------------------
+
+def repeats(before, old, new, after=""):
+    text = f"{before}{old}{after}"
+    return pm.nearby_repeats(text, len(before), len(before) + len(old), new)
+
+
+def test_nearby_repeats_finds_a_phrase_the_text_uses_close_by():
+    before = "He let out a slow breath and sat. "
+    assert repeats(before, "She waited.", "She let out a slow breath.") == ["let out a slow breath"]
+
+
+def test_nearby_repeats_ignores_wording_that_was_already_there_and_names():
+    before = "Tomas Varga counted boats all day. Ask Tomas Varga. "
+    assert repeats(before, "He counted boats all day again.", "He counted boats all day.") == []
+    assert repeats(before, "He left.", "Then Tomas Varga left.") == []
+
+
+def test_nearby_repeats_needs_several_uses_of_a_single_word_and_only_looks_close_by():
+    lantern = "The lantern swung. "
+    assert repeats(lantern * 2, "It was dark.", "The lantern guttered.") == []
+    assert "lantern" in repeats(lantern * 3, "It was dark.", "The lantern guttered.")
+    far = "Plain words follow here and on. " * 60
+    assert repeats(lantern * 3 + far, "It was dark.", "The lantern guttered.") == []

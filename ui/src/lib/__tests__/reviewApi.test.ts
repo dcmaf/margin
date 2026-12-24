@@ -265,3 +265,13 @@ describe('reviewApi transport', () => {
     expect((err as ReviewApiError).message).toBe('Template not found')
   })
 })
+
+describe('suggestion decisions over the wire', () => {
+  it('sends the action, reason and cut context, and clears them with null', () => {
+    const cutContext = { before: 'a', after: 'b', block: false }
+    expect(issuePatchToApi({ suggestionAction: 'cut', suggestionReason: 'Repeats.', cutContext })).toEqual({
+      suggestion_action: 'cut', suggestion_reason: 'Repeats.', cut_context: cutContext,
+    })
+    expect(issuePatchToApi({ suggestionError: null, cutContext: null })).toEqual({ suggestion_error: null, cut_context: null })
+  })
+})

@@ -31,7 +31,8 @@ def is_endpoint_configured() -> bool:
     return True
 
 
-def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = None, native: bool = False) -> Path:
+def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = None, native: bool = False,
+                                read_only: bool = False, name: Optional[str] = None) -> Path:
     """
     Generate an ephemeral MCP configuration file.
     For agy (Antigravity CLI), generates <workspace>/.agents/mcp_config.json for project-level
@@ -41,12 +42,15 @@ def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = Non
     Guarantees zero global settings pollution and zero permanent workspace pollution.
     `native` attaches the bridge without an endpoint: only its tools that never call a model
     (search, manifests, recording) are offered.
+    `read_only` keeps the same tools listed, but the ones that record or change issues refuse.
+    `name` gives the file its own name, for a call beside another one of the same session.
     """
     # Resolve the path to margin_mcp_server.py (located at project root)
     repo_root = Path(__file__).resolve().parents[2]
     server_script = (repo_root / "margin_mcp_server.py").resolve()
     
     safe_session = "".join(c for c in session_id if c.isalnum() or c in "-_") or "default"
+    safe_name = "".join(c for c in name or "" if c.isalnum() or c in "-_") or safe_session
     ws_path = str(storage.workspace_dir.resolve())
     cfg_data = {
         "mcpServers": {
@@ -61,6 +65,7 @@ def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = Non
                     "MARGIN_WORKSPACE_DIR": ws_path,
                     "MARGIN_SESSION_ID": session_id,
                     **({"MARGIN_BRIDGE_TOOLS": "native"} if native else {}),
+                    **({"MARGIN_BRIDGE_READONLY": "1"} if read_only else {}),
                 },
                 "timeout": 900,
                 "timeoutSeconds": 900,
@@ -89,7 +94,7 @@ def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = Non
     else:
         temp_dir = Path(tempfile.gettempdir()) / "margin_mcp"
         temp_dir.mkdir(parents=True, exist_ok=True)
-        cfg_path = temp_dir / f"margin_nsfw_bridge_{safe_session}.json"
+        cfg_path = temp_dir / f"margin_nsfw_bridge_{safe_name}.json"
     
     cfg_path.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
     return cfg_path

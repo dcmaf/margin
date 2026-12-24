@@ -1,15 +1,27 @@
-import type { Editor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
 import { useEditorStore } from '../stores/editorStore'
 import { useReviewIssueStore, type ReviewIssue } from '../stores/reviewIssueStore'
 import { toast } from '../stores/toastStore'
-import { resolveAnchorInContext } from './anchorResolver'
+import { resolveAnchorInContext, resolveIssueAnchor } from './anchorResolver'
 import { openWorkspaceFile } from './openFile'
-import { anchorRange, issueAnchors, pathsMatch } from './reviewIssueMigration'
+import { resolveCut } from './reviewCut'
+import { anchorRange, isCut, issueAnchors, pathsMatch } from './reviewIssueMigration'
 
 type Range = { from: number; to: number }
 
 /** Space kept above a location scrolled into view, so it is not under the toolbar. */
 const SCROLL_MARGIN_PX = 150
+
+/**
+ * Where the issue's own passage sits in the open file: its tracked range, else found by the words
+ * that are there now, or by the text around them once they have been cut.
+ */
+export function resolvePrimaryRange(editor: Editor, issue: ReviewIssue): Range | null {
+  if (issue.range) return issue.range
+  const applied = issue.status === 'applied'
+  if (applied && isCut(issue)) return resolveCut(editor.state.doc, issue)
+  return resolveIssueAnchor(editor, issue.prefix, applied ? issue.suggested_replacement : issue.exact_quote, issue.suffix)
+}
 
 /**
  * Where one of the issue's locations sits in the open file: its tracked range, else found by its
@@ -20,6 +32,7 @@ export function resolveLocationRange(editor: Editor, issue: ReviewIssue, index: 
   if (!anchor || !currentPath || !pathsMatch(anchor.file || issue.chapter, currentPath)) return null
   const tracked = anchorRange(issue, index)
   if (tracked) return tracked
+  if (index === 0 && issue.status === 'applied' && isCut(issue)) return resolveCut(editor.state.doc, issue)
   const quote = index === 0 && issue.status === 'applied' ? issue.suggested_replacement : anchor.exactQuote
   // Only beside its own words: another occurrence of the same quote is a different location
   const found = resolveAnchorInContext(editor, anchor.prefix, quote, anchor.suffix)

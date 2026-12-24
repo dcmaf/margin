@@ -11,14 +11,18 @@ import type {
   IssueSpan,
   IssueStatus,
   ReviewIssue,
+  Restated,
   ReviewSourceRef,
+  SuggestionAction,
   SuggestionVersion,
 } from '../stores/reviewIssueStore'
+import type { CutContext } from './reviewCut'
 import {
   asRecord,
   isRecord,
   pick,
   readArray,
+  readBoolean,
   readEnum,
   readNumber,
   readOptionalEnum,
@@ -43,6 +47,7 @@ export const ISSUE_SEVERITIES: readonly IssueSeverity[] = ['minor', 'major', 'cr
 export const ISSUE_PLACEMENTS: readonly IssuePlacement[] = ['queue', 'held']
 export const ISSUE_ORIGINS: readonly IssueOrigin[] = ['review', 'mechanical', 'thread', 'author']
 export const ANCHOR_ROLES: readonly AnchorRole[] = ['primary', 'occurrence', 'evidence']
+export const SUGGESTION_ACTIONS: readonly SuggestionAction[] = ['replace', 'cut', 'discuss']
 const VERSION_SOURCES: readonly SuggestionVersion['source'][] = ['original', 'alternative', 'regenerate', 'refine']
 
 /** Forward slashes only, so Windows-style paths compare equal to POSIX ones. */
@@ -82,24 +87,36 @@ export function isSpanIssue(issue: Pick<ReviewIssue, 'kind'>): boolean {
   return !issue.kind || issue.kind === 'span'
 }
 
-/**
- * The one rule for Accept: an issue can be accepted only when it carries a non-blank suggested
- * replacement, whatever its kind. A span issue without one (Quick depth, unsent findings, held items
- * that were never written) would otherwise be "replaced" with nothing and the quoted text deleted.
- * Such issues offer "Write suggestion" instead.
- */
-/**
- * Whether the issue has a replacement written for it. Without one, its quote is shown plainly:
- * striking it through would read as "delete this", which is not what the finding says.
- */
+/** Whether the issue has a replacement written for it. */
 export function hasSuggestedReplacement(issue: Pick<ReviewIssue, 'suggested_replacement'>): boolean {
   return typeof issue.suggested_replacement === 'string' && issue.suggested_replacement.trim() !== ''
 }
 
-export function canAcceptIssue(issue: Pick<ReviewIssue, 'suggested_replacement'> & { anchors?: ReviewIssue['anchors'] }): boolean {
+/** Whether the suggestion is to cut the quoted words. A cut has no replacement text by design. */
+export function isCut(issue: Pick<ReviewIssue, 'suggestionAction'>): boolean {
+  return issue.suggestionAction === 'cut'
+}
+
+/**
+ * Whether the issue has a suggestion: a replacement or a cut. Without one, its quote is shown
+ * plainly: striking it through would read as "delete this", which is not what the finding says.
+ */
+export function hasSuggestion(issue: Pick<ReviewIssue, 'suggested_replacement' | 'suggestionAction'>): boolean {
+  return isCut(issue) || hasSuggestedReplacement(issue)
+}
+
+/**
+ * The one rule for Accept: an issue can be accepted only when it carries a non-blank suggested
+ * replacement or its suggestion is a cut. An issue with neither (Quick depth, unsent findings, held
+ * items that were never written) would otherwise be "replaced" with nothing and the quoted text
+ * deleted. Such issues offer "Write suggestion" instead.
+ */
+export function canAcceptIssue(
+  issue: Pick<ReviewIssue, 'suggested_replacement' | 'suggestionAction'> & { anchors?: ReviewIssue['anchors'] }
+): boolean {
   // The suggestion rewrites the first passage: not once the author said that passage is right
   if (issue.anchors?.[0]?.right) return false
-  return typeof issue.suggested_replacement === 'string' && issue.suggested_replacement.trim() !== ''
+  return hasSuggestion(issue)
 }
 
 /**
@@ -242,12 +259,30 @@ export function currentVersion(issue: ReviewIssue): SuggestionVersion {
     exact_quote: issue.exact_quote,
     suffix: issue.suffix,
     source: 'original',
+    ...(isCut(issue) ? { action: 'cut' as const } : {}),
+    ...(issue.suggestionReason ? { reason: issue.suggestionReason } : {}),
+  }
+}
+
+/** The issue showing one of its suggestions: its span, wording, action and reason. */
+export function withVersion(issue: ReviewIssue, version: SuggestionVersion): ReviewIssue {
+  return {
+    ...withPrimarySpan(issue, version),
+    suggested_replacement: version.suggested_replacement,
+    // Issues from before cuts existed have no action, and need none
+    suggestionAction: version.action ?? (issue.suggestionAction ? 'replace' : undefined),
+    suggestionReason: version.reason,
+    suggestionError: undefined,
   }
 }
 
 /** The versions a new suggestion is added to: none yet when the issue had no suggestion. */
 export function priorVersions(issue: ReviewIssue): SuggestionVersion[] {
-  return issue.history ?? (hasSuggestedReplacement(issue) ? [currentVersion(issue)] : [])
+  return issue.history ?? (hasSuggestion(issue) ? [currentVersion(issue)] : [])
+}
+
+function isVersionWritten(version: SuggestionVersion): boolean {
+  return version.action === 'cut' || hasSuggestedReplacement(version)
 }
 
 /**
@@ -256,12 +291,11 @@ export function priorVersions(issue: ReviewIssue): SuggestionVersion[] {
  */
 function withoutEmptyOriginal(issue: ReviewIssue): ReviewIssue {
   const [first, ...rest] = issue.history ?? []
-  if (!first || rest.length === 0 || first.source !== 'original' || hasSuggestedReplacement(first)) return issue
+  if (!first || rest.length === 0 || first.source !== 'original' || isVersionWritten(first)) return issue
   const index = issue.historyIndex ?? rest.length
   if (index > 0) return { ...issue, history: rest, historyIndex: index - 1 }
   return {
-    ...withPrimarySpan(issue, rest[0]),
-    suggested_replacement: rest[0].suggested_replacement,
+    ...withVersion(issue, rest[0]),
     range: null,
     history: rest,
     historyIndex: 0,
@@ -281,6 +315,9 @@ function versionFromUnknown(value: unknown, defaultSource: SuggestionVersion['so
   }
   const guidance = readOptionalString(value.guidance)
   if (guidance) version.guidance = guidance
+  if (value.action === 'cut') version.action = 'cut'
+  const reason = readOptionalString(value.reason)
+  if (reason) version.reason = reason
   return version
 }
 
@@ -348,6 +385,36 @@ function readLegacySpan(raw: JsonRecord, primary: IssueAnchor | undefined, fallb
     exact_quote: typeof raw.exact_quote === 'string' ? raw.exact_quote : primary?.exactQuote ?? '',
     suffix: typeof raw.suffix === 'string' ? raw.suffix : primary?.suffix ?? '',
   }
+}
+
+function restatesFromUnknown(value: unknown): Restated | null {
+  if (!isRecord(value)) return null
+  const exactQuote = readString(pick(value, 'exactQuote', 'exact_quote'))
+  if (!exactQuote) return null
+  return { file: readString(value.file), exactQuote, found: readBoolean(value.found, false) }
+}
+
+function cutContextFromUnknown(value: unknown): CutContext | null {
+  if (!isRecord(value)) return null
+  return { before: readString(value.before), after: readString(value.after), block: readBoolean(value.block, false) }
+}
+
+/** What was decided about the fix (step 1a); absent on older runs, which only ever had replacements. */
+function readDecisionFields(raw: JsonRecord): Partial<ReviewIssue> {
+  const out: Partial<ReviewIssue> = {}
+  const action = readOptionalEnum(pick(raw, 'suggestionAction', 'suggestion_action'), SUGGESTION_ACTIONS)
+  if (action) out.suggestionAction = action
+  const reason = readOptionalString(pick(raw, 'suggestionReason', 'suggestion_reason'))
+  if (reason) out.suggestionReason = reason
+  const error = readOptionalString(pick(raw, 'suggestionError', 'suggestion_error'))
+  if (error) out.suggestionError = error
+  const change = readOptionalString(raw.change)
+  if (change) out.change = change
+  const restates = restatesFromUnknown(raw.restates)
+  if (restates) out.restates = restates
+  const cutContext = cutContextFromUnknown(pick(raw, 'cutContext', 'cut_context'))
+  if (cutContext) out.cutContext = cutContext
+  return out
 }
 
 function readPhase3Fields(raw: JsonRecord): Partial<ReviewIssue> {
@@ -428,6 +495,7 @@ export function normalizeIssue(value: unknown, options: NormalizeIssueOptions = 
     placement: readEnum(raw.placement, ISSUE_PLACEMENTS, 'queue'),
     origin: readEnum(raw.origin, ISSUE_ORIGINS, 'review'),
     ...readPhase3Fields(raw),
+    ...readDecisionFields(raw),
     ...readLocalFields(raw),
   }
   return issue.history ? withoutEmptyOriginal(issue) : withReviewAlternatives(issue, raw.alternatives)

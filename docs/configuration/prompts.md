@@ -14,6 +14,8 @@ Agent instructions are editable from **Settings > Context** (top section). Chang
 | Plan Interview | `plan-interview.md` | What a harness asks when you choose **Interview me** in a planning conversation, and where your answers go in the plan. Keep the `margin-interview` block, which Margin turns into the form. |
 | Harness Chat | `harness-chat.md` | Added to Chat for agent harnesses: propose wording but leave story files to Edit mode. |
 | Harness Draft | `harness-draft.md` | How a harness writes new story from a plan. Used by **Draft** in the Plans tab, and in Edit mode when the workspace has plans. |
+| Review Suggest | `review-suggest.md` | How a harness writes the first suggestion for one review finding: new wording, a cut, or what you have to decide first. Used after a review, and by **Write suggestion** and **Promote**. Keep its answer format, which Margin reads. |
+| Review Regenerate | `review-regenerate.md` | Writes a different suggestion for one finding (**Regenerate** and **Refine**), on harnesses and endpoints. |
 | Draft Beat | `draft-beat.md` | Endpoint path only. Writes one beat of a plan's Outline when you draft a chapter. |
 
 To add your own rules without editing these templates, use [writing preferences](../ai-assist.md#user-preferences), a file in your workspace.

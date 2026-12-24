@@ -295,6 +295,11 @@ def issue_brief(issue: Dict[str, Any], compact: bool = False) -> Dict[str, Any]:
     }
     if issue.get("suggestion_note"):
         brief["suggestion_note"] = _clip(issue["suggestion_note"], 300 if compact else 800)
+    if issue.get("suggestion_action") in ("cut", "discuss"):
+        # Without this a thread sees no replacement and takes the issue to have no suggestion
+        brief["suggestion"] = "cut the quoted words" if issue["suggestion_action"] == "cut" else "discuss it first"
+    if issue.get("suggestion_reason") and not compact:
+        brief["suggestion_reason"] = _clip(issue["suggestion_reason"], 400)
     if issue.get("suggested_replacement") and not compact:
         brief["suggested_replacement"] = _clip(issue["suggested_replacement"], 800)
     return {k: v for k, v in brief.items() if v not in (None, "", [])}

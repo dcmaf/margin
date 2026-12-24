@@ -2171,6 +2171,17 @@ body {
   .dark .margin-review-badge.revising { border-color: rgba(165, 180, 252, 1); }
 }
 
+/* Where words were cut, while their issue is open */
+.margin-review-cut-point {
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  margin: 0 0.1em;
+  vertical-align: text-bottom;
+  border-left: 2px dashed var(--danger);
+  cursor: pointer;
+}
+
 /* ── Phase 3 anchors: passage washes and occurrence underlines ─── */
 /* Built from theme variables only, so every light and dark palette tints them with its own accent. */
 .margin-review-passage {

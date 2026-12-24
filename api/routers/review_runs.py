@@ -77,6 +77,10 @@ class IssuePatch(BaseModel):
     anchors: Optional[List[Dict[str, Any]]] = None
     history: Optional[List[Any]] = None
     history_index: Optional[int] = None
+    suggestion_action: Optional[str] = None
+    suggestion_reason: Optional[str] = None
+    suggestion_error: Optional[str] = None
+    cut_context: Optional[Dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------------------

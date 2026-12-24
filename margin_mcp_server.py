@@ -18,6 +18,7 @@ import hashlib
 import sqlite3
 from datetime import datetime, timezone
 import difflib
+import functools
 import threading
 import concurrent.futures
 import subprocess
@@ -5221,10 +5222,34 @@ def is_native_bridge() -> bool:
     return os.environ.get("MARGIN_BRIDGE_TOOLS", "").strip().lower() == "native"
 
 
+# Refused while a suggestion is being written (MARGIN_BRIDGE_READONLY). They stay listed: a conversation
+# that loses tools records them as removed, and the issue thread that continues it then won't use them.
+WRITING_BRIDGE_TOOLS = (
+    "margin_record_review_issues", "margin_record_review_summary",
+    "margin_add_issue", "margin_update_issue", "margin_resolve_issue",
+)
+
+
+def _refusing(fn: Any) -> Any:
+    @functools.wraps(fn)  # keeps the signature the MCP library builds the tool's schema from
+    def refuse(*_args: Any, **_kwargs: Any) -> str:
+        return json.dumps({"status": "refused", "detail": "Nothing was recorded: this turn only writes a "
+                                                          "suggestion. Give it in your reply."})
+    return refuse
+
+
+def _native_tools() -> Dict[str, Tuple[Any, str]]:
+    tools = {name: TOOL_REGISTRY[name] for name in NATIVE_BRIDGE_TOOLS}
+    if os.environ.get("MARGIN_BRIDGE_READONLY", "").strip() != "1":
+        return tools
+    return {name: (_refusing(fn), desc) if name in WRITING_BRIDGE_TOOLS else (fn, desc)
+            for name, (fn, desc) in tools.items()}
+
+
 def get_available_tools() -> Dict[str, Tuple[Any, str]]:
     """Return dictionary of active tools based on NSFW filtering / unmoderated endpoint settings."""
     if is_native_bridge():
-        return {name: TOOL_REGISTRY[name] for name in NATIVE_BRIDGE_TOOLS}
+        return _native_tools()
     if is_mcp_enabled():
         return dict(TOOL_REGISTRY)
     # When NSFW filter / uncensored endpoint is disabled, filter out tools that rely on the unmoderated model

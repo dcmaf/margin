@@ -2,18 +2,23 @@ import { create } from 'zustand'
 import type { Editor } from '@tiptap/core'
 import { rangeHoldsQuote, resolveAnchorInContext, resolveIssueAnchor } from '../lib/anchorResolver'
 import { hasSeveralLocations } from '../lib/reviewIssueDecorations'
+import { resolveCut, type CutContext } from '../lib/reviewCut'
 import { normalizeWorkspaceKey } from '../lib/sessionRestoration'
 import { adoptLegacyState, adoptLegacyThreads, legacyRunId, takeLegacyPatches } from '../lib/legacyReviewState'
 import { useSettingsStore } from './settingsStore'
 import {
   anchorRange,
+  hasSuggestion,
+  isCut,
   priorVersions,
   issueAnchors,
+  issueFromApi,
   issuesFromApi,
   migrateStoredIssues,
   pathsMatch,
   withPrimarySpan,
   withRenamedFile,
+  withVersion,
 } from '../lib/reviewIssueMigration'
 import {
   continueRun as continueRunApi,
@@ -21,6 +26,7 @@ import {
   funnelFromApi,
   getRun,
   patchIssue,
+  prioritizeSuggestion,
   promoteHeld as promoteHeldApi,
   ReviewApiError,
   ReviewNotImplementedError,
@@ -36,7 +42,7 @@ import {
 import { createPatchQueue, type QueuedPatch } from '../lib/reviewPatchQueue'
 import { sanitizeScopePrefsMap, type ScopePrefs } from '../lib/reviewScope'
 import { nextHeldToPromote, SHOW_MORE_COUNT } from '../lib/reviewQueue'
-import { asRecord, readBoolean, readOptionalString, readString } from '../lib/reviewJson'
+import { asRecord, readBoolean, readOptionalString, readString, readStringArray } from '../lib/reviewJson'
 import { useEditorStore } from './editorStore'
 
 export { withReviewAlternatives } from '../lib/reviewIssueMigration'
@@ -60,6 +66,8 @@ export type IssueStatus =
 export type IssueSeverity = 'minor' | 'major' | 'critical'
 export type IssuePlacement = 'queue' | 'held'
 export type IssueOrigin = 'review' | 'mechanical' | 'thread' | 'author'
+/** What a suggestion says to do: use new words, take the words out, or decide something first. */
+export type SuggestionAction = 'replace' | 'cut' | 'discuss'
 export type AnchorRole = 'primary' | 'occurrence' | 'evidence'
 
 export interface IssueAnchorScene {
@@ -104,6 +112,13 @@ export interface IssueMetric {
   threshold?: number
 }
 
+/** The words that already say what a passage restates, and whether Margin found them in that file. */
+export interface Restated {
+  file: string
+  exactQuote: string
+  found: boolean
+}
+
 export interface IssueResolution {
   note: string
   changesetIds: string[]
@@ -142,6 +157,17 @@ export interface ReviewIssue {
   anchors?: IssueAnchor[]
   /** Passage / chapter issues: prose describing the fix */
   suggestionNote?: string
+  /** Absent on older runs, where every suggestion is a replacement. */
+  suggestionAction?: SuggestionAction
+  /** Why the suggestion works or, for `discuss`, what has to be decided first. */
+  suggestionReason?: string
+  /** Why no suggestion could be written. */
+  suggestionError?: string
+  /** What kind of fix it is (`stock_phrase`, `restated`, …), as the suggestion's writer put it. */
+  change?: string
+  restates?: Restated
+  /** The text beside an applied cut: how its place is found after a reload. */
+  cutContext?: CutContext | null
   placement?: IssuePlacement
   origin?: IssueOrigin
   resolution?: IssueResolution | null
@@ -175,13 +201,17 @@ export interface SuggestionVersion extends IssueSpan {
   /** 'alternative' is another option the review kept, in the model's order after its pick. */
   source: 'original' | 'alternative' | 'regenerate' | 'refine'
   guidance?: string
+  /** Absent for a replacement. */
+  action?: 'cut'
+  reason?: string
 }
 
 /**
- * A Regenerate/Refine request still running for an issue, or 'ready' once its result arrived
+ * A Regenerate/Refine request still running for an issue, 'write' while the review writes its first
+ * suggestion, or 'ready' once its result arrived
  * while the issue's dialog was closed and the author has not looked at it yet.
  */
-export type RevisionStatus = 'regenerate' | 'refine' | 'ready'
+export type RevisionStatus = 'regenerate' | 'refine' | 'write' | 'ready'
 
 /** Oldest suggestions are dropped beyond this, but the original is always kept. */
 export const MAX_SUGGESTION_HISTORY = 20
@@ -296,6 +326,12 @@ export interface ReviewState {
   /** Stores (or with null clears) the suggestion written for one location. */
   setLocationSuggestion: (id: string, anchorIndex: number, suggestion: LocationSuggestion | null) => void
   setRevisionStatus: (id: string, status: RevisionStatus | null) => void
+  /** The review has started writing suggestions for these issues. */
+  startWriting: (ids: string[]) => void
+  /** One suggestion is finished: takes its result (null when nothing was saved for it). */
+  finishWriting: (id: string, incoming: ReviewIssue | null) => void
+  /** The review has ended: whatever it hadn't written offers "Write suggestion" instead. */
+  stopWriting: () => void
   setIssues: (issues: ReviewIssue[]) => void
   addIssues: (issues: ReviewIssue[]) => void
   resolveIssue: (id: string, status: IssueStatus) => void
@@ -323,6 +359,10 @@ export interface ReviewState {
   ) => void
   /** Makes an earlier (or later) suggestion from the history current again. */
   selectSuggestionVersion: (id: string, index: number) => void
+  /** Marks a cut applied at a point in the text, and saves how to find that point again. */
+  applyCut: (id: string, point: { from: number; to: number }, context: CutContext) => void
+  /** The cut words are back in the text (Revert or undo). */
+  restoreCut: (id: string, range: { from: number; to: number }) => void
   updateIssueRange: (id: string, range: { from: number; to: number } | null) => void
   /** Range of an anchor after the first; index 0 is the same as `updateIssueRange`. */
   updateAnchorRange: (id: string, index: number, range: { from: number; to: number } | null) => void
@@ -469,6 +509,33 @@ function spanPatch(issue: ReviewIssue): IssuePatch {
     anchors: issueAnchors(issue),
     ...(issue.history ? { history: issue.history } : {}),
     ...(issue.historyIndex !== undefined ? { historyIndex: issue.historyIndex } : {}),
+    ...(issue.suggestionAction
+      ? { suggestionAction: issue.suggestionAction, suggestionReason: issue.suggestionReason ?? null }
+      : {}),
+  }
+}
+
+/** A finished suggestion, taken from the backend's copy of the issue; the author's own changes stay. */
+function withServerSuggestion(existing: ReviewIssue, incoming: ReviewIssue): ReviewIssue {
+  const mine = existing.anchors ?? []
+  const anchors = incoming.anchors?.map((a, i) => ({
+    ...a,
+    ...(mine[i]?.range ? { range: mine[i].range } : {}),
+    ...(mine[i]?.kept ? { kept: true } : {}),
+    ...(mine[i]?.right ? { right: true } : {}),
+  }))
+  return {
+    ...withPrimarySpan(existing, incoming),
+    ...(anchors ? { anchors } : {}),
+    suggested_replacement: incoming.suggested_replacement,
+    history: incoming.history,
+    historyIndex: incoming.historyIndex,
+    suggestionAction: incoming.suggestionAction,
+    suggestionReason: incoming.suggestionReason,
+    suggestionError: incoming.suggestionError,
+    change: incoming.change,
+    restates: incoming.restates,
+    range: null,
   }
 }
 
@@ -592,9 +659,18 @@ function keepsRange(editor: Editor, range: { from: number; to: number } | null |
   return rangeHoldsQuote(editor, range, quote)
 }
 
+/** An applied cut has no words left to search for, only the place they were. */
+function reanchorAppliedCut(issue: ReviewIssue, editor: Editor): ReviewIssue | null {
+  const range = resolveCut(editor.state.doc, issue)
+  const before = issue.range ?? null
+  if (range?.from === before?.from && range?.to === before?.to) return null
+  return { ...issue, range }
+}
+
 /** Primary anchor (index 0) of an issue in the open file: the Phase 1 re-anchor logic. */
 function reanchorPrimary(issue: ReviewIssue, editor: Editor): ReviewIssue | null {
   const isApplied = issue.status === 'applied'
+  if (isApplied && isCut(issue)) return reanchorAppliedCut(issue, editor)
   const targetQuote = isApplied ? issue.suggested_replacement : issue.exact_quote
   // A repetition's locations share a quote: re-find each only beside its own words
   const resolve = hasSeveralLocations(issue) ? resolveAnchorInContext : resolveIssueAnchor
@@ -679,6 +755,12 @@ function applyContinueEvent(
     }
     case 'held':
       get().addHeld(stampRunId(issuesFromApi(data.held, opts), runId))
+      return
+    case 'suggestions':
+      get().startWriting(readStringArray(data.issue_ids))
+      return
+    case 'suggestion':
+      get().finishWriting(readString(data.issue_id), issueFromApi(data.issue, opts))
       return
     case 'funnel':
       set({ funnel: funnelFromApi(data.funnel) })
@@ -840,6 +922,10 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       selectedAnchorIndex: id === previous ? state.selectedAnchorIndex : 0,
       writeRequestId: state.writeRequestId === id ? id : null,
     }))
+    const runId = get().activeRunId
+    if (id && id !== previous && runId && revisions[id] === 'write') {
+      prioritizeSuggestion(runId, id).catch(err => console.warn('Could not move this suggestion to the front:', err))
+    }
     // Opening an issue whose new suggestion was waiting means it has now been seen
     if (id && revisions[id] === 'ready') {
       get().setRevisionStatus(id, null)
@@ -924,6 +1010,32 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     else delete next[id]
     set({ revisionStatus: next })
     // The highlights show this state, so redraw them
+    syncLiveDecorations()
+  },
+
+  startWriting: (ids: string[]) => {
+    if (ids.length === 0) return
+    const waiting = Object.fromEntries(ids.map(id => [id, 'write' as const]))
+    set(state => ({ revisionStatus: { ...state.revisionStatus, ...waiting } }))
+    syncLiveDecorations()
+  },
+
+  finishWriting: (id: string, incoming: ReviewIssue | null) => {
+    const existing = get().issues.find(i => i.id === id)
+    // The author may have written one meanwhile (Refine, or their own words): that one stays
+    if (existing && incoming && !hasSuggestion(existing)) {
+      const merged = withServerSuggestion(existing, incoming)
+      set(state => ({ issues: state.issues.map(iss => (iss.id === id ? merged : iss)) }))
+      persistState(get())
+      reanchorLiveEditor(get)
+    }
+    if (get().revisionStatus[id] === 'write') get().setRevisionStatus(id, null)
+  },
+
+  stopWriting: () => {
+    const left = Object.entries(get().revisionStatus).filter(([, status]) => status !== 'write')
+    if (left.length === Object.keys(get().revisionStatus).length) return
+    set({ revisionStatus: Object.fromEntries(left) })
     syncLiveDecorations()
   },
 
@@ -1067,6 +1179,10 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
         return {
           ...moved,
           suggested_replacement: newReplacement,
+          // The author's own words settle what was still to be decided
+          ...(iss.suggestionAction === 'discuss' && newReplacement.trim()
+            ? { suggestionAction: 'replace' as const, suggestionReason: undefined }
+            : {}),
           // A new span invalidates the stored range until it is re-anchored
           ...(span ? { range: null } : {}),
           ...(telemetryLog !== undefined ? { lastTelemetryLog: telemetryLog } : {}),
@@ -1092,8 +1208,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
           version.exact_quote !== iss.exact_quote ||
           version.suffix !== iss.suffix
         return {
-          ...withPrimarySpan(iss, version),
-          suggested_replacement: version.suggested_replacement,
+          ...withVersion(iss, version),
           range: spanChanged ? null : iss.range,
           history,
           historyIndex: history.length - 1,
@@ -1112,8 +1227,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
         const version = iss.id === id ? iss.history?.[index] : undefined
         if (!version) return iss
         return {
-          ...withPrimarySpan(iss, version),
-          suggested_replacement: version.suggested_replacement,
+          ...withVersion(iss, version),
           range: null,
           historyIndex: index,
         }
@@ -1122,6 +1236,22 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     const updated = get().issues.find(i => i.id === id)
     if (updated && updated.historyIndex === index) queuePatch(updated, spanPatch(updated))
     persistState(get())
+  },
+
+  applyCut: (id: string, point: { from: number; to: number }, context: CutContext) => {
+    set(state => ({
+      issues: state.issues.map(iss => (iss.id === id ? { ...iss, range: point, cutContext: context } : iss)),
+    }))
+    queuePatch(get().issues.find(i => i.id === id), { cutContext: context })
+    get().resolveIssue(id, 'applied')
+  },
+
+  restoreCut: (id: string, range: { from: number; to: number }) => {
+    set(state => ({
+      issues: state.issues.map(iss => (iss.id === id ? { ...iss, range, cutContext: null } : iss)),
+    }))
+    queuePatch(get().issues.find(i => i.id === id), { cutContext: null })
+    get().resolveIssue(id, 'pending')
   },
 
   updateIssueRange: (id: string, range: { from: number; to: number } | null) => {
@@ -1310,6 +1440,8 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
           runMeta: detail.run,
           runNotes: detail.run.notes.length > 0 ? detail.run.notes : state.runNotes,
         }))
+        // A suggestion saved just as the review was stopped may not have reached this window
+        for (const issue of detail.issues) if (hasSuggestion(issue)) get().finishWriting(issue.id, issue)
       }
     } catch (err) {
       // Only a definite "not found" means the backend never saved it; a timeout proves nothing
@@ -1333,6 +1465,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     } catch (err) {
       return { status: 'failed', message: err instanceof Error ? err.message : 'Continue failed' }
     } finally {
+      get().stopWriting()
       set({ continuingRunId: null })
     }
   },

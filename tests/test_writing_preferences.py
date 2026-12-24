@@ -92,6 +92,14 @@ def test_review_prompts_that_write_suggestions(st, name):
         assert RULE in review._load_writing_prompt(name)
 
 
+def test_a_suggestion_prompt_carries_the_preferences_through_the_thread_briefing(st):
+    from api.services import review_runs, review_threads as threads
+    with patch("api.services.review_threads.storage", st), patch("api.services.review_runs.storage", st):
+        review_runs.create_run({"run_id": "rev_pref", "target": "chapters/chapter-1.md"})
+        review_runs.save_issues("rev_pref", [{"id": "issue_1", "exact_quote": "She went in."}], [])
+        assert threads.harness_briefing("rev_pref", review_runs.get_run("rev_pref"), "issue_1").count(RULE) == 1
+
+
 def test_review_thread_prompts(st):
     with patch("api.routers.review_threads.storage", st):
         assert RULE in review_threads._with_preferences("Revise the passage.")

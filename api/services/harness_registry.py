@@ -27,6 +27,8 @@ class HarnessDescriptor(TypedDict, total=False):
     agent_flag: str
     mode_agents: dict
     extra_args: List[str]
+    # Used instead of extra_args for a call that only replies, so that the CLI itself refuses file edits
+    read_only_args: List[str]
     # Resume: continue a previous conversation instead of starting cold.
     # Most CLIs take a flag (opencode --session, claude --resume,
     # agy --conversation); codex takes a subcommand (exec resume <id>).
@@ -112,6 +114,7 @@ HARNESS_DESCRIPTORS: Dict[str, HarnessDescriptor] = {
         # Headless default permission mode denies Edit/Write outright;
         # acceptEdits auto-approves file edits under the run cwd.
         "extra_args": ["--permission-mode", "acceptEdits"],
+        "read_only_args": ["--permission-mode", "default"],
         # session_id arrives in init + result frames; -p --resume <id>
         # continues with full history including tool calls/results.
         "resume_flag": "--resume",
@@ -148,6 +151,7 @@ HARNESS_DESCRIPTORS: Dict[str, HarnessDescriptor] = {
         # exec's default sandbox is read-only; workspace-write is the
         # documented non-interactive mode that allows file edits.
         "extra_args": ["-s", "workspace-write"],
+        "read_only_args": ["-s", "read-only"],
         # A "-" prompt makes exec (and exec resume) read it from stdin, per the docs
         # (not verified live, codex was not installed 2026-11-12).
         "prompt_args": ["-"],

@@ -256,7 +256,8 @@ export function mapCharOffsetToDocRange(
 /** Characters of an anchor's prefix or suffix that must still sit next to the quote. */
 const CONTEXT_CHECK_CHARS = 6
 
-function canonicalContext(str: string): string {
+/** Text with Markdown marks, quote styles, dashes and runs of spaces made comparable. */
+export function canonicalText(str: string): string {
   return normalizeQuotesAndDashes(stripMarkdownFormatting(normalizeNewlines(str))).replace(/\s+/g, ' ')
 }
 
@@ -272,7 +273,7 @@ function wordy(context: string): string {
 export function rangeHoldsQuote(editor: Editor, range: { from: number; to: number }, quote: string): boolean {
   const doc = editor.state.doc
   if (range.from < 0 || range.from > range.to || range.to > doc.content.size) return false
-  return canonicalContext(doc.textBetween(range.from, range.to, ' ')).trim() === canonicalContext(quote).trim()
+  return canonicalText(doc.textBetween(range.from, range.to, ' ')).trim() === canonicalText(quote).trim()
 }
 
 /**
@@ -290,13 +291,13 @@ export function resolveAnchorInContext(
   const match = resolveIssueAnchor(editor, prefix, quote, suffix)
   if (!match) return null
   // Context with no letter or digit (a lone quote mark, a space) sits beside many occurrences
-  const pTail = wordy(canonicalContext(prefix).trimStart().slice(-CONTEXT_CHECK_CHARS))
-  const sHead = wordy(canonicalContext(suffix).trimEnd().slice(0, CONTEXT_CHECK_CHARS))
+  const pTail = wordy(canonicalText(prefix).trimStart().slice(-CONTEXT_CHECK_CHARS))
+  const sHead = wordy(canonicalText(suffix).trimEnd().slice(0, CONTEXT_CHECK_CHARS))
   if (!pTail.trim() && !sHead.trim()) return match
   const doc = editor.state.doc
   const reach = CONTEXT_CHECK_CHARS * 4
-  const before = canonicalContext(doc.textBetween(Math.max(0, match.from - reach), match.from, '\n'))
-  const after = canonicalContext(doc.textBetween(match.to, Math.min(doc.content.size, match.to + reach), '\n'))
+  const before = canonicalText(doc.textBetween(Math.max(0, match.from - reach), match.from, '\n'))
+  const after = canonicalText(doc.textBetween(match.to, Math.min(doc.content.size, match.to + reach), '\n'))
   if (pTail.trim() && before.endsWith(pTail)) return match
   if (sHead.trim() && after.startsWith(sHead)) return match
   return null

@@ -1,11 +1,24 @@
-import { Extension } from '@tiptap/core'
+import { Extension, type Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { useReviewIssueStore, type RevisionStatus } from '../../stores/reviewIssueStore'
+import { useReviewIssueStore, type ReviewIssue, type RevisionStatus } from '../../stores/reviewIssueStore'
 import { useEditorStore } from '../../stores/editorStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
-import { canAcceptIssue } from '../../lib/reviewIssueMigration'
+import { canAcceptIssue, isCut } from '../../lib/reviewIssueMigration'
+import {
+  deletesExactly,
+  innerTextRange,
+  isQuoteText,
+  locateCut,
+  planCut,
+  rememberCut,
+  resolveCut,
+  sliceForRevert,
+  type CutContext,
+  type PlannedCut,
+  type Range,
+} from '../../lib/reviewCut'
 import {
   collectTrackedAnchors,
   computeDecorationSpecs,
@@ -26,6 +39,13 @@ interface AnchorRef {
   index: number
 }
 
+/** A cut that was made (`plan`) or whose words came back (null), through whatever edit did it. */
+interface CutChange {
+  id: string
+  range: Range
+  plan: PlannedCut | null
+}
+
 interface ReviewPluginState {
   decorations: DecorationSet
   anchors: TrackedAnchor[]
@@ -33,6 +53,7 @@ interface ReviewPluginState {
   invalidatedIssueIds: string[]
   /** Secondary anchors (occurrences, passage ends) whose text was edited: only they drop out. */
   droppedAnchors: AnchorRef[]
+  cutChanges: CutChange[]
 }
 
 type ReviewMeta =
@@ -63,10 +84,24 @@ function revisionBadge(issueId: string, revision: RevisionStatus, title: string)
   }
 }
 
+function cutPoint(issueId: string, title: string) {
+  return () => {
+    const el = document.createElement('span')
+    el.className = 'margin-review-cut-point'
+    el.dataset.reviewId = issueId
+    el.title = title
+    el.contentEditable = 'false'
+    return el
+  }
+}
+
 function toDecoration(spec: ReviewDecorationSpec): Decoration {
   if (spec.type === 'inline') {
     const anchor: ReviewAnchorSpec = { reviewId: spec.attrs['data-review-id'], anchorIndex: Number(spec.attrs['data-anchor-index']) }
     return Decoration.inline(spec.from, spec.to, spec.attrs, anchor)
+  }
+  if (spec.type === 'cut-point') {
+    return Decoration.widget(spec.pos, cutPoint(spec.issueId, spec.title), { side: 1, key: spec.key, ignoreSelection: true })
   }
   return Decoration.widget(spec.pos, revisionBadge(spec.issueId, spec.revision, spec.title), {
     side: 1,
@@ -107,7 +142,7 @@ function readTrackedAnchors(doc: ProseMirrorNode): TrackedAnchor[] {
 
 function freshState(doc: ProseMirrorNode): ReviewPluginState {
   const anchors = readTrackedAnchors(doc)
-  return { decorations: buildDecorations(doc, anchors), anchors, invalidatedIssueIds: [], droppedAnchors: [] }
+  return { decorations: buildDecorations(doc, anchors), anchors, invalidatedIssueIds: [], droppedAnchors: [], cutChanges: [] }
 }
 
 function isFullDocReplacement(tr: Transaction, oldDocSize: number): boolean {
@@ -148,11 +183,51 @@ interface MappedAnchors {
   anchors: TrackedAnchor[]
   invalidated: string[]
   dropped: AnchorRef[]
+  cutChanges: CutChange[]
+}
+
+interface CutStep {
+  anchor: TrackedAnchor
+  change?: CutChange
+}
+
+/** An applied cut through an edit: its point moves, or its words came back (Revert, undo). */
+function mapCutPoint(tr: Transaction, anchor: TrackedAnchor, quote: string, context: CutContext | null): CutStep {
+  const from = tr.mapping.map(anchor.from, -1)
+  const to = tr.mapping.map(anchor.to, 1)
+  if (from === to) return { anchor: { ...anchor, from, to } }
+  if (isQuoteText(tr.doc.textBetween(from, to, ' ', '\ufffc'), quote)) {
+    const range = innerTextRange(tr.doc, { from, to })
+    const status = anchor.closed ? anchor.status : 'pending'
+    return { anchor: { ...anchor, ...range, status }, change: { id: anchor.id, range, plan: null } }
+  }
+  // Other text went in there: stay beside the words the cut was between
+  return { anchor: { ...anchor, ...(locateCut(tr.doc, context) ?? { from, to: from }) } }
+}
+
+/** A suggested cut whose passage alone was just deleted: that is the cut being made (Cut, redo, Delete). */
+function mapMadeCut(tr: Transaction, before: ProseMirrorNode, anchor: TrackedAnchor): CutStep | null {
+  if (anchor.closed || !deletesExactly(tr, before, anchor)) return null
+  const at = tr.mapping.map(anchor.from)
+  const range = { from: at, to: at }
+  return { anchor: { ...anchor, ...range, status: 'applied' }, change: { id: anchor.id, range, plan: planCut(before, anchor) } }
+}
+
+function mapCut(tr: Transaction, before: ProseMirrorNode, anchor: TrackedAnchor): CutStep | null {
+  if (!anchor.cut) return null
+  if (anchor.from === anchor.to) return mapCutPoint(tr, anchor, anchor.cut.quote, anchor.cut.context)
+  return mapMadeCut(tr, before, anchor)
 }
 
 /** Maps each tracked anchor through an edit; edited anchors are invalidated (primary) or dropped. */
-function mapAnchors(tr: Transaction, old: TrackedAnchor[], meta: ReviewMeta | undefined, docSize: number): MappedAnchors {
-  const result: MappedAnchors = { anchors: [], invalidated: [], dropped: [] }
+function mapAnchors(
+  tr: Transaction,
+  old: TrackedAnchor[],
+  before: ProseMirrorNode,
+  meta: ReviewMeta | undefined,
+  docSize: number
+): MappedAnchors {
+  const result: MappedAnchors = { anchors: [], invalidated: [], dropped: [], cutChanges: [] }
   const lose = (a: TrackedAnchor) => {
     // A multi-location issue survives edits to any one location: that location just drops out.
     // So does a resolved or dismissed issue: there is nothing left to go stale.
@@ -168,6 +243,12 @@ function mapAnchors(tr: Transaction, old: TrackedAnchor[], meta: ReviewMeta | un
       if (extent && anchor.from < extent.to && extent.to <= docSize) {
         result.anchors.push({ ...anchor, to: extent.to, status: extent.status })
       }
+      continue
+    }
+    const cut = mapCut(tr, before, anchor)
+    if (cut) {
+      result.anchors.push(cut.anchor)
+      if (cut.change) result.cutChanges.push(cut.change)
       continue
     }
     if (touchesAnchor(tr, anchor)) {
@@ -214,19 +295,19 @@ function applyReviewTransaction(
 
   if (meta?.type === 'DISMISSING') {
     const anchors = old.anchors.map(a => (a.id === meta.issueId ? { ...a, status: 'dismissed' as const } : a))
-    return { anchors, decorations: buildDecorations(doc, anchors), invalidatedIssueIds: [], droppedAnchors: [] }
+    return { anchors, decorations: buildDecorations(doc, anchors), invalidatedIssueIds: [], droppedAnchors: [], cutChanges: [] }
   }
 
   // Selection change only: redraw for the selected issue
   if (!tr.docChanged) {
-    return { ...old, decorations: buildDecorations(doc, old.anchors), invalidatedIssueIds: [], droppedAnchors: [] }
+    return { ...old, decorations: buildDecorations(doc, old.anchors), invalidatedIssueIds: [], droppedAnchors: [], cutChanges: [] }
   }
 
   // A full document reload/replacement (setContent, doc switch) re-reads anchors from the store
   if (isFullDocReplacement(tr, oldDoc.content.size)) return freshState(doc)
 
   const docSize = doc.content.size
-  const mapped = mapAnchors(tr, old.anchors, meta, docSize)
+  const mapped = mapAnchors(tr, old.anchors, oldDoc, meta, docSize)
   const fromStore = commandAnchorFromStore(meta, mapped.anchors, docSize)
   const anchors = fromStore ? [...mapped.anchors, fromStore] : mapped.anchors
   return {
@@ -234,10 +315,39 @@ function applyReviewTransaction(
     anchors,
     invalidatedIssueIds: mapped.invalidated,
     droppedAnchors: mapped.dropped,
+    cutChanges: mapped.cutChanges,
   }
 }
 
 let staleTimeout: ReturnType<typeof setTimeout> | null = null
+
+/** Records a cut made or undone by an edit the store hasn't heard of (undo, redo, the Delete key). */
+function storeCutChange(change: CutChange) {
+  const store = useReviewIssueStore.getState()
+  const status = store.issues.find(i => i.id === change.id)?.status
+  if (!change.plan) {
+    if (status === 'applied') store.restoreCut(change.id, change.range)
+  } else if (status === 'pending' || status === 'in_discussion' || status === 'affected') {
+    rememberCut(change.id, change.plan.slice)
+    store.applyCut(change.id, change.range, change.plan.context)
+  }
+}
+
+/** A cut's range from before its latest change: a point while its words are there, or the other way round. */
+function isOutdatedCut(a: TrackedAnchor): boolean {
+  if (!a.cut) return false
+  const status = useReviewIssueStore.getState().issues.find(i => i.id === a.id)?.status
+  const isPoint = a.from === a.to
+  return isPoint ? status !== 'applied' && status !== 'resolved' : status === 'applied'
+}
+
+/** Writes the tracked positions to the store. Before any other store change: that redraws from them. */
+function storeRanges(anchors: TrackedAnchor[]) {
+  const store = useReviewIssueStore.getState()
+  for (const a of anchors) {
+    if (!isOutdatedCut(a)) store.updateAnchorRange(a.id, a.index, { from: a.from, to: a.to })
+  }
+}
 
 /** Store updates happen outside `apply`, after the transaction (GEMINI 5.3). */
 function syncStoreFromPlugin(pluginState: ReviewPluginState) {
@@ -266,8 +376,53 @@ function syncStoreFromPlugin(pluginState: ReviewPluginState) {
       store.updateAnchorRange(ref.id, ref.index, null)
       pendingDrops.delete(`${ref.id}:${ref.index}`)
     }
-    for (const a of anchors) store.updateAnchorRange(a.id, a.index, { from: a.from, to: a.to })
+    storeRanges(anchors)
+    pluginState.cutChanges.forEach(storeCutChange)
   }, 0)
+}
+
+/**
+ * Applies a command's transaction now rather than when the command returns, so that the store and
+ * the highlights are updated against the text as changed. Every issue's new position goes to the
+ * store at once, because recording the cut redraws the highlights from there.
+ */
+function dispatchNow(editor: Editor, tr: Transaction) {
+  tr.setMeta('preventDispatch', true)
+  editor.view.dispatch(tr)
+  storeRanges(reviewPluginKey.getState(editor.state)?.anchors ?? [])
+}
+
+/** Where the words an issue wants cut are now: its tracked range while it still holds them, else found by its quote. */
+function passageToCut(editor: Editor, doc: ProseMirrorNode, issue: ReviewIssue): Range | null {
+  const { range } = issue
+  const isTracked = range && range.from < range.to && range.to <= doc.content.size
+  if (isTracked && isQuoteText(doc.textBetween(range.from, range.to, ' ', '\ufffc'), issue.exact_quote)) return range
+  return resolveIssueAnchor(editor, issue.prefix, issue.exact_quote, issue.suffix)
+}
+
+/** Cuts the passage. `mapAnchors` sees the same deletion, so a redo is tracked the same way. */
+function cutPassage(editor: Editor, tr: Transaction, run: boolean, issue: ReviewIssue): boolean {
+  if (issue.status === 'applied') return false
+  const passage = passageToCut(editor, tr.doc, issue)
+  if (!passage) return false
+  if (!run) return true
+  const plan = planCut(tr.doc, passage)
+  dispatchNow(editor, tr.delete(plan.range.from, plan.range.to))
+  rememberCut(issue.id, plan.slice)
+  useReviewIssueStore.getState().applyCut(issue.id, { from: plan.range.from, to: plan.range.from }, plan.context)
+  return true
+}
+
+/** Puts the cut words back where they were; false when that place can't be found. */
+function restorePassage(editor: Editor, tr: Transaction, run: boolean, issue: ReviewIssue): boolean {
+  const point = resolveCut(tr.doc, issue)
+  if (!point || !run) return point !== null
+  const between = !tr.doc.resolve(point.from).parent.isTextblock
+  tr.replace(point.from, point.to, sliceForRevert(editor, issue.id, issue.exact_quote, between))
+  const range = innerTextRange(tr.doc, { from: tr.mapping.map(point.from, -1), to: tr.mapping.map(point.to, 1) })
+  dispatchNow(editor, tr)
+  useReviewIssueStore.getState().restoreCut(issue.id, range)
+  return true
 }
 
 export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
@@ -302,6 +457,7 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
         if (!issue) return false
         // Never apply an empty replacement: it would delete the quoted text (any issue kind)
         if (!canAcceptIssue(issue)) return false
+        if (isCut(issue)) return cutPassage(editor, tr, Boolean(dispatch), issue)
 
         let range = issue.range
         if (!range || range.from > range.to || range.to > tr.doc.content.size) {
@@ -333,6 +489,7 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
       revertReviewIssue: (issueId: string) => ({ tr, dispatch, editor }) => {
         const issue = useReviewIssueStore.getState().issues.find(i => i.id === issueId)
         if (!issue) return false
+        if (isCut(issue)) return restorePassage(editor, tr, Boolean(dispatch), issue)
 
         let range = issue.range
         if (!range || range.from > range.to || range.to > tr.doc.content.size) {
@@ -361,11 +518,13 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
         return true
       },
 
-      dismissReviewIssue: (issueId: string) => ({ tr, dispatch }) => {
+      dismissReviewIssue: (issueId: string) => ({ tr, dispatch, editor }) => {
         const issue = useReviewIssueStore.getState().issues.find(i => i.id === issueId)
         if (!issue) return false
 
-        if (issue.status === 'applied' && issue.range) {
+        if (issue.status === 'applied' && isCut(issue)) {
+          restorePassage(editor, tr, Boolean(dispatch), issue)
+        } else if (issue.status === 'applied' && issue.range) {
           const { from, to } = issue.range
           if (from <= to && to <= tr.doc.content.size) {
             const originalText = issue.exact_quote

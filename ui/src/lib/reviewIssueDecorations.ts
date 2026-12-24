@@ -1,5 +1,6 @@
 import type { IssueKind, IssueStatus, AnchorRole, ReviewIssue, RevisionStatus } from '../stores/reviewIssueStore'
-import { anchorRange, issueAnchors, pathsMatch } from './reviewIssueMigration'
+import { anchorRange, isCut, issueAnchors, pathsMatch } from './reviewIssueMigration'
+import type { CutContext } from './reviewCut'
 
 /**
  * Pure part of the review highlights (design 5.2): which anchors of which issues are drawn in the
@@ -10,7 +11,8 @@ import { anchorRange, issueAnchors, pathsMatch } from './reviewIssueMigration'
  * - occurrence / evidence anchors: a dotted underline (`margin-review-occurrence`)
  * Selecting an issue marks every one of its anchors `active`. Held and stale issues draw nothing.
  * Applied, resolved and dismissed issues are tracked but drawn only while open, so finished
- * work does not stay marked in the text.
+ * work does not stay marked in the text. An applied cut has no text to mark: it is a point, drawn
+ * as a small marker.
  */
 
 export type AnchorDisplayStatus = 'pending' | 'applied' | 'dismissed'
@@ -33,6 +35,8 @@ export interface TrackedAnchor {
   closed?: boolean
   /** The issue has a location navigator (several places to step through), so the current one is drawn stronger */
   navigable?: boolean
+  /** The suggestion is to cut these words. Once cut, the anchor is a point (`from === to`). */
+  cut?: { quote: string; context: CutContext | null }
 }
 
 export interface InlineDecorationSpec {
@@ -51,7 +55,16 @@ export interface BadgeDecorationSpec {
   key: string
 }
 
-export type ReviewDecorationSpec = InlineDecorationSpec | BadgeDecorationSpec
+/** Where words were cut, shown while the issue is open. */
+export interface CutPointDecorationSpec {
+  type: 'cut-point'
+  pos: number
+  issueId: string
+  title: string
+  key: string
+}
+
+export type ReviewDecorationSpec = InlineDecorationSpec | BadgeDecorationSpec | CutPointDecorationSpec
 
 export const STYLE_CLASS: Record<AnchorStyle, string> = {
   span: 'margin-review-highlight',
@@ -61,7 +74,7 @@ export const STYLE_CLASS: Record<AnchorStyle, string> = {
 
 /** Every class that marks a clickable review anchor in the editor. */
 export const REVIEW_ANCHOR_SELECTOR =
-  '.margin-review-highlight, .margin-review-passage, .margin-review-occurrence, .margin-review-badge'
+  '.margin-review-highlight, .margin-review-passage, .margin-review-occurrence, .margin-review-badge, .margin-review-cut-point'
 
 export function anchorStyleFor(kind: IssueKind | undefined, role: AnchorRole | undefined): AnchorStyle {
   if (role === 'occurrence' || role === 'evidence') return 'occurrence'
@@ -77,6 +90,11 @@ export function displayStatus(status: IssueStatus): AnchorDisplayStatus {
 
 function validRange(range: { from: number; to: number } | null, docSize: number): range is { from: number; to: number } {
   return range !== null && range.from < range.to && range.to <= docSize
+}
+
+/** An applied cut's place: nothing is left there to span. */
+function isCutPoint(range: { from: number; to: number } | null, docSize: number): range is { from: number; to: number } {
+  return range !== null && range.from === range.to && range.to <= docSize
 }
 
 /** Occurrence or evidence anchors make an issue multi-location; a passage's end anchor does not. */
@@ -108,7 +126,9 @@ function trackedAnchorsOf(issue: ReviewIssue, currentPath: string, docSize: numb
   issueAnchors(issue).forEach((anchor, index) => {
     if (!pathsMatch(anchor.file || issue.chapter, currentPath)) return
     const range = anchorRange(issue, index)
-    if (!validRange(range, docSize)) return
+    const cut = index === 0 && isCut(issue)
+    const isPoint = cut && displayStatus(issue.status) === 'applied' && isCutPoint(range, docSize)
+    if (!range || (!isPoint && !validRange(range, docSize))) return
     out.push({
       id: issue.id,
       index,
@@ -121,6 +141,7 @@ function trackedAnchorsOf(issue: ReviewIssue, currentPath: string, docSize: numb
       ...(navigable ? { navigable: true } : {}),
       ...(anchor.kept ? { kept: true } : {}),
       ...(closed ? { closed: true } : {}),
+      ...(cut ? { cut: { quote: issue.exact_quote, context: issue.cutContext ?? null } } : {}),
     })
   })
   return out
@@ -136,6 +157,7 @@ export function collectTrackedAnchors(issues: ReviewIssue[], currentPath: string
 
 export function anchorTitle(category: string, status: AnchorDisplayStatus, revision: RevisionStatus | undefined): string {
   if (revision === 'ready') return 'New suggestion ready — click to view'
+  if (revision === 'write') return 'Writing suggestion…'
   if (revision) return `${revision === 'refine' ? 'Refining' : 'Regenerating'} suggestion…`
   if (status === 'applied') return 'Applied review suggestion — click to view or revert'
   if (status === 'dismissed') return 'Dismissed review issue — click to reopen'
@@ -205,6 +227,18 @@ function badgeSpecs(anchors: TrackedAnchor[], selectedId: string | null, revisio
   return badges
 }
 
+function cutPointSpecs(anchors: TrackedAnchor[], selectedId: string | null, docSize: number): CutPointDecorationSpec[] {
+  return anchors
+    .filter(a => a.cut && a.id === selectedId && isCutPoint(a, docSize))
+    .map(a => ({
+      type: 'cut-point',
+      pos: a.from,
+      issueId: a.id,
+      title: 'Words were cut here. Revert puts them back.',
+      key: `review-cut-${a.id}`,
+    }))
+}
+
 /**
  * Decoration specs for the tracked anchors. The open issue's revision badge is hidden (its
  * dialog shows its own progress), as before Phase 3.
@@ -225,5 +259,5 @@ export function computeDecorationSpecs(
   for (const p of passageSpans(valid)) {
     specs.push(inlineSpec(p.anchor, p.from, p.to, selectedId, revisionOf(p.anchor), selectedIndex))
   }
-  return [...specs, ...badgeSpecs(valid, selectedId, revisions)]
+  return [...specs, ...badgeSpecs(valid, selectedId, revisions), ...cutPointSpecs(anchors, selectedId, docSize)]
 }

@@ -74,3 +74,12 @@ describe('issue telemetry selection', () => {
     expect(immediateIssueLog(issue(), own, CURRENT_RUN_LOG)?.id).toBe('own')
   })
 })
+
+describe('the log of the call that wrote a suggestion', () => {
+  it('is matched by issue id, whatever words the suggestion ended up covering', () => {
+    const issue = { id: 'i1', exact_quote: 'new words', chapter: 'c.md', diagnosis: '', runId: 'rev_1', title: '', category: 'style' }
+    const log = (issue_id: string) => ({ id: `log-${issue_id}`, mode: 'review_suggest', run_id: 'rev_1', issue_id, selected_text: 'old words' })
+    const logs = [log('i1'), log('i2')] as unknown as Parameters<typeof findRevisionLog>[1]
+    expect(findRevisionLog(issue, logs)?.id).toBe('log-i1')
+  })
+})

@@ -250,6 +250,7 @@ const PROMPT_ENTRIES = [
   { id: 'planner', file: 'simple-planner.md', label: 'Planner', description: 'Picks context files and refines the instruction for the Writer — endpoint path only.' },
   { id: 'review-planner', file: 'review-planner.md', label: 'Review Planner', description: 'Stage 1: Discovers which chapters, character sheets, lore, and writing styles to inject into the review prompt — endpoint path only.' },
   { id: 'review-writer', file: 'review-writer.md', label: 'Review Writer', description: 'Stage 2: Generates editorial feedback, verbatim quote anchors, and suggested replacements strictly in JSON Schema format — endpoint path only.' },
+  { id: 'review-suggest', file: 'review-suggest.md', label: 'Review Suggest', description: 'Writes the first suggestion for one review finding: new wording, a cut, or what to decide first — harness reviews only.' },
   { id: 'review-regenerate', file: 'review-regenerate.md', label: 'Review Regenerate', description: 'Targeted single-issue revision prompt for generating alternative replacements in the hover popover.' },
   { id: 'chat', file: 'simple-chat.md', label: 'Chat', description: 'Converses and answers — makes no edits, for endpoints and harnesses.' },
   { id: 'image-prompt', file: 'image-prompt.md', label: 'Image Prompt', description: 'Drafts the Imagine prompt from the scene before the insertion point, the characters and other reference files it mentions, and the selected look — runs on the active endpoint.' },
