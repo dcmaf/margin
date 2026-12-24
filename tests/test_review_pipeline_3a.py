@@ -946,3 +946,36 @@ def test_promote_and_continue_fail_with_http_errors_before_the_stream(env):
     cont = env.client.post("/api/assist/review/runs/rev_gone/continue")
     for res in (promote, cont):
         assert res.status_code in (400, 404, 409) and "/tmp" not in res.text and res.text.strip()
+
+
+def test_the_suggestion_turn_keeps_the_bridge_the_review_had(env):
+    """Resuming the review's session without the bridge makes Claude Code record its tools as removed,
+    and issue threads forked from that session then say they cannot mark an issue resolved."""
+    seen = []
+
+    async def fake(argv, cwd, stop_event, queue, extra_env=None):
+        args = [str(a) for a in argv]
+        config = args[args.index("--mcp-config") + 1] if "--mcp-config" in args else None
+        seen.append({"resumed": "--resume" in args, "config": config, "env": extra_env or {},
+                     "attached": bool(config and Path(config).exists()),
+                     "allowed": "--allowedTools=mcp__margin-nsfw-bridge" in args})
+        if "--resume" not in args:
+            record_issue(env, "rev_bridge", "Mara counted the rings")
+            await queue.put(("chunk", json.dumps({"type": "system", "session_id": "sess-b"}) + "\n"))
+        await queue.put(("done", 0))
+
+    run_harness_review(env, fake, session_id="rev_bridge", template_id="line-edit", depth="full")
+    review, suggestions = seen
+    assert suggestions["resumed"] and suggestions["attached"] and suggestions["allowed"]
+    assert suggestions["config"] == review["config"]
+    assert suggestions["env"]["MARGIN_SESSION_ID"] == "rev_bridge"
+    assert suggestions["env"]["ENABLE_TOOL_SEARCH"] == "false"
+    assert not Path(review["config"]).exists()  # still cleaned up when the run ends
+
+
+@pytest.mark.parametrize("mode", ["discuss", "propose", "apply"])
+@pytest.mark.parametrize("endpoint", [True, False])
+def test_threads_say_the_issue_tools_are_connected(mode, endpoint):
+    """Conversations from before the fix still carry the notice that the tools were removed."""
+    from api.routers.review_threads import _bridge_directive
+    assert "Ignore any earlier notice in this conversation that they were removed" in _bridge_directive(mode, endpoint)

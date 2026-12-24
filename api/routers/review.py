@@ -1724,7 +1724,8 @@ def _harness_compose_call(st: _HarnessRun, chapter: NumberedChapter, findings: L
     chapter_view, _ = compose_story_context(chapter, findings, "", max(0, story_budget))
     user_prompt = build_compose_user_prompt(st.ctx.goal, "", chapter, findings, chapter_text=chapter_view)
     _run_harness_call(st.harness_id, system_prompt, user_prompt, result,
-                      timeout_s=HARNESS_SUGGESTIONS_TIMEOUT_S, resume_id=st.session_id)
+                      timeout_s=HARNESS_SUGGESTIONS_TIMEOUT_S, resume_id=st.session_id,
+                      mcp_config_path=str(st.mcp_cfg_path) if st.mcp_cfg_path else None, bridge_session=st.ctx.run_id)
     return system_prompt, user_prompt
 
 
@@ -2445,16 +2446,23 @@ def _parse_harness_line(stream: str, line: str, state: dict) -> list:
 
 
 def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, result: CallResult,
-                      timeout_s: float = HARNESS_REVISION_TIMEOUT_S, resume_id: Optional[str] = None) -> None:
+                      timeout_s: float = HARNESS_REVISION_TIMEOUT_S, resume_id: Optional[str] = None,
+                      mcp_config_path: Optional[str] = None, bridge_session: str = "") -> None:
     """One harness turn for a single-shot task, with its reply, thinking and usage in `result`.
 
-    Runs in chat mode (opencode's read-only plan agent) without the MCP bridge; `resume_id`
-    continues that harness session (a review's own session, for its suggestions). Raises
-    RuntimeError when the CLI exits non-zero, with what it printed.
+    Runs in chat mode (opencode's read-only plan agent); `resume_id` continues that harness session
+    (a review's own session, for its suggestions). A resumed session that had the MCP bridge must
+    get it again through `mcp_config_path`: Claude Code otherwise records its tools as removed, and
+    the issue threads forked from that session then believe they cannot mark an issue resolved.
+    Raises RuntimeError when the CLI exits non-zero, with what it printed.
     """
     workspace = str(storage.workspace_dir.resolve())
     argv = _resolve_harness_argv(harness_id, f"{system_prompt}\n\n{user_prompt}", workspace, mode="chat",
-                                 resume_id=resume_id)
+                                 resume_id=resume_id, mcp_config_path=mcp_config_path)
+    extra_env = {
+        "MARGIN_SESSION_ID": bridge_session, "MARGIN_WORKSPACE_DIR": workspace,
+        **harness_mcp_env(harness_id, mcp_config_path),
+    } if mcp_config_path else None
     stream = HARNESS_DESCRIPTORS[harness_id].get("stream")
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     started = time.time()
@@ -2473,7 +2481,7 @@ def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, res
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         stop = threading.Event()
-        task = loop.create_task(run_harness(argv, workspace, stop, queue))
+        task = loop.create_task(run_harness(argv, workspace, stop, queue, extra_env=extra_env))
         deadline = loop.time() + timeout_s
         raw, buf, state, returncode = "", "", {}, 0
         try:
