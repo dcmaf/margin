@@ -141,6 +141,7 @@ async def stream_harness_turn(
     state: dict = {}
     line_buf = ""
     interval = watchdog.limits.poll_interval() if watchdog else 1.0
+    exited = False
     try:
         while True:
             if stop_event.is_set() or (is_disconnected and await is_disconnected()):
@@ -174,6 +175,7 @@ async def stream_harness_turn(
                         yield payload
             elif msg_type in ("done", "exit"):
                 result.returncode = val if isinstance(val, int) else 0
+                exited = True
                 break
             elif msg_type == "error":
                 raise val
@@ -182,11 +184,13 @@ async def stream_harness_turn(
                 yield payload
     finally:
         if not task.done():
-            stop_event.set()
+            if not exited:           # the caller may go on after a normal exit, so its event stays clear
+                stop_event.set()
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
             except (asyncio.TimeoutError, Exception):
                 if not task.done():
+                    stop_event.set()
                     task.cancel()
 
 

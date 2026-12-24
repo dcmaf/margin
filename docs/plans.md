@@ -115,10 +115,19 @@ Deleting a conversation never deletes a plan. Conversations are kept in `outputs
 
 When a conversation's plan names a chapter that has no text yet, a **Draft** button appears under the message box. It writes the chapter file from the plan and shows it as a change card, so you can accept or reject it. Anything in the message box goes along as a note.
 
-- **With an agent harness**, the AI reads the plan, the story arc, the fitting style guides, the sheets of everyone who speaks and the chapter before. It writes the chapter in one go, checks it once, and reports any facts it made up and open questions it worked around. Margin adds the chapter's real word count to the reply.
+- **With an agent harness**, the AI reads the plan, the story arc, the fitting style guides, the sheets of everyone who speaks and the chapter before. It writes the chapter in one go and reports any facts it made up and open questions it worked around. Margin adds the chapter's real word count to the reply.
 - **With an endpoint**, Margin writes one beat of the **Outline** at a time, so it works on a small local model. Each beat gets the outline, the end of the text so far, the plan's other sections, and the character sheets and styles the plan mentions by name, as far as they fit. (A workspace's only style guide is always included.) The reply lists anything that was left out. Thinking is turned off for these calls.
 
 To steer how long the chapter is, fill in the plan's **Length** line. A harness gives the important beats more of it. An endpoint gets an even share for each beat, adjusted as it goes, and ignores any note on the line. Without a Length, the number of beats matters most: each one is written out as a scene.
+
+#### The check against the plan
+
+A finished draft is compared with its plan before you read it: each beat of the **Outline**, every line under **Must stay true**, **Ruled out**, **Facts** and **Knowledge**, whether something from **Background** ended up on the page, and clear breaches of your style guides and writing preferences. Margin counts the chapter's length, and any limit you set on some of its beats, itself.
+
+- **With an agent harness**, a new conversation does the check. The one that wrote the draft then fixes what is broken, once, and those points are checked again. It all lands in one change card, and the reply lists what was fixed, what wasn't and what the plan leaves unclear. This adds a few minutes to a draft.
+- **With an endpoint**, the reply lists what to look at, and the draft stays as it was written. A draft that doesn't fit the context window together with its plan isn't checked.
+
+A chapter that is too long as a whole is reported but not shortened. The check is about the plan, not about how good the prose is, and it can be wrong: use a [review](./review-mode.md) for the rest. If it fails, runs out of time or you stop it, the draft is kept and the reply says that it wasn't checked. With the content filter on, points and passages it hides are listed as *not checked*.
 
 The Outline needs at least one beat for an endpoint, and up to 40. If you stop an endpoint draft, the finished beats are kept.
 
@@ -172,5 +181,5 @@ Keep your originals until you're happy with the plans. After that, update the pl
 ## Plans elsewhere in Margin
 
 - **Export**: plans are listed under **Plans** but never ticked for you, because they can give away what happens next. See [Exporting](./export.md).
-- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Plan Interview* holds the interview's questions. *Harness Draft* and *Draft Beat* cover drafting. See [Prompts](./configuration/prompts.md).
+- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Plan Interview* holds the interview's questions. *Harness Draft* and *Draft Beat* cover drafting, and *Plan Check* the check of a new draft. See [Prompts](./configuration/prompts.md).
 - **Index**: `plans/PLANS.md` lists every plan, like the other folder manifests. Margin adds a line when it creates a plan; add your own line if you create a plan file by hand.

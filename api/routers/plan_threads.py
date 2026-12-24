@@ -33,6 +33,7 @@ from api.services.agent_turn import (
 )
 from api.services.error_text import safe_error
 from api.services.harness_registry import HARNESS_DESCRIPTORS
+from api.services.plan_check_turn import harness_check
 from api.services.plan_docs import Plan
 from api.services.plan_draft_turn import prepare, run_endpoint_draft
 
@@ -159,6 +160,7 @@ def _agent_turn(meta: Dict[str, Any], req: PlanTurnRequest, plan: Optional[Plan]
             meta, req.mode, req.message, req.selected_text, req.active_file, ctx, instructions),
         finish=lambda record: plan_threads.finish_turn(
             thread_id, plan_draft.with_word_count(record, chapter, plan) if plan else record),
+        follow_up=harness_check(chapter, plan) if plan else None,
         writes=plan_threads.writes(req.mode, meta["keep_updated"]),
         check_changes=lambda manifest, written: plan_threads.check_changes(manifest, written, chapter),
         **limits,

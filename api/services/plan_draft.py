@@ -52,6 +52,15 @@ def read_file(rel: str) -> Optional[str]:
         raise DraftError(f"{rel} could not be read.")
 
 
+def restore(rel: str, text: str) -> None:
+    """Put back a draft that a later step deleted or broke."""
+    if read_file(rel) is None:
+        path = Path(rel)
+        storage.create_input_file("" if path.parent.as_posix() == "." else path.parent.as_posix(), path.name, text)
+    else:
+        storage.update_input_file(rel, text)
+
+
 def draft_plan(docs: Sequence[str], plans: Sequence[Plan], chapter: str) -> Plan:
     """The conversation's plan for `chapter`, checked as a file a draft may write (DraftError otherwise)."""
     matching = plans_for_chapter([p for p in plans if p.path in docs], chapter)
@@ -115,6 +124,57 @@ def outline_beats(outline: str) -> List[str]:
     return beats
 
 
+def _is_label(paragraph: str) -> bool:
+    """A line that only introduces what follows it: a sub-heading, "**Mara**" or "What Mara knows:"."""
+    return bool(re.fullmatch(r"#{1,6}\s.*|\*\*[^*]+\*\*:?|.*:\**", paragraph))
+
+
+def section_items(body: str) -> List[str]:
+    """Everything a section says, one item per list entry or paragraph. A label goes in front of what it introduces."""
+    items: List[str] = []
+    paragraph: List[str] = []
+    label, indent, in_item = "", 0, False
+
+    def end_paragraph() -> None:
+        nonlocal label
+        if paragraph:
+            text = " ".join(paragraph)
+            paragraph.clear()
+            label = text if _is_label(text) else ""
+            if not label:
+                items.append(text)
+
+    after_blank = True
+    for line in body.splitlines():
+        text, match = line.strip(), _ITEM.match(line)
+        if not text:
+            end_paragraph()
+        elif match and not (in_item and len(match.group(1)) > indent + 1):
+            end_paragraph()
+            indent, in_item = len(match.group(1)), True
+            items.append(f"{label} {match.group(2)}".strip())
+        elif text.startswith("#"):
+            end_paragraph()
+            paragraph.append(text)
+            end_paragraph()
+            in_item = False
+        elif in_item and (match or line[0].isspace() or not after_blank):
+            items[-1] += "\n" + text
+        else:
+            in_item = False
+            paragraph.append(text)
+        after_blank = not text
+    end_paragraph()
+    return items
+
+
+def words_of(text: str) -> List[str]:
+    """The text's words without headings, punctuation or case, so that scene breaks and dashes don't count."""
+    story = " ".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    story = re.sub(r"[—–…]|-{2,}|\.{2,}", " ", story)
+    return [w for w in (re.sub(r"[\W_]+", "", raw).lower() for raw in story.split()) if w]
+
+
 def beat_length(plan: Plan, beats: int, written: Sequence[str]) -> int:
     """Words to aim for in the next beat: an even share of what is left of the plan's Length, or 0 without one.
 
@@ -157,8 +217,7 @@ def with_word_count(record: Dict[str, Any], chapter: str, plan: Plan) -> Dict[st
         return record
     if not has_story_text(text):
         return record
-    story = " ".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    words = sum(1 for word in story.split() if re.search(r"\w", word))  # not scene breaks or lone dashes
+    words = len(words_of(text))
     target = f"; the plan's Length is about {plan.length:,}" if plan.length else ""
     count = f"**Counted by Margin:** {words:,} words{target}."
     return {**record, "reply": f"{record.get('reply') or ''}\n\n{count}".strip()}
@@ -227,7 +286,7 @@ def _tail(text: str, limit: int) -> str:
     return cut[start + 2:] if 0 <= start < limit // 2 else cut
 
 
-def _fit(offers: Sequence[Tuple[str, str, str]], room: int) -> Tuple[List[str], List[str]]:
+def fit(offers: Sequence[Tuple[str, str, str]], room: int) -> Tuple[List[str], List[str]]:
     """(blocks that fit in `room`, names of those that don't), in the order offered."""
     blocks: List[str] = []
     left_out: List[str] = []
@@ -262,7 +321,7 @@ def beat_prompt(plan_text: str, beats: Sequence[str], index: int, story: str, au
     plan_notes = sections(plan_text)
     offers = [("PLAN NOTES", name, plan_notes[name]) for name in NOTE_SECTIONS if name in plan_notes]
     offers += [("REFERENCE", rel, text) for rel, text in references]
-    blocks, left_out = _fit(offers, int(room * (1 - STORY_SHARE)))
+    blocks, left_out = fit(offers, int(room * (1 - STORY_SHARE)))
     free = room - sum(len(b) + 2 for b in blocks)
     so_far = _tail(story, free) if story else "(nothing yet: this beat opens the chapter)"
     user = "\n\n".join([*blocks, outline, f"STORY SO FAR:\n{so_far}", closing])

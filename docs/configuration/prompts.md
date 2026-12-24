@@ -18,6 +18,7 @@ Agent instructions are editable from **Settings > Context** (top section). Chang
 | Review Suggest (endpoint) | `review-suggest-endpoint.md` | The same for an endpoint, which is given the story and can't look anything up. Also used beside a harness, for explicit passages. Keep its answer format too. |
 | Review Regenerate | `review-regenerate.md` | Writes a different suggestion for one finding (**Regenerate** and **Refine**), on harnesses and endpoints. |
 | Draft Beat | `draft-beat.md` | Endpoint path only. Writes one beat of a plan's Outline when you draft a chapter. |
+| Plan Check | `plan-check.md` | Checks a new draft against its plan, on harnesses and endpoints. Keep its answer format, which Margin reads. |
 
 `review-compose.md` is no longer used: `review-suggest-endpoint.md` replaces it. If you kept your own copy, it does no harm, but its changes have no effect until you move them over.
 
