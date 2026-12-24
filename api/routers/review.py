@@ -6,7 +6,6 @@ import time
 import uuid
 import threading
 from collections import Counter
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -35,6 +34,13 @@ from api.routers.assist import (
 from api.routers.review_runs import harness_directive, scoped_text
 from api.services import review_runs
 from api.services.endpoint_queue import endpoint_key, endpoint_queue, queued_message, wait_for_turn
+from api.services.harness_privacy import (
+    IsPrivate,
+    fail_closed,
+    public_facts,
+    public_values,
+    redact_private_paragraphs,
+)
 from api.services.harness_registry import HARNESS_DESCRIPTORS
 from api.services.harness_mcp import (
     clear_shared_session_marker,
@@ -72,7 +78,6 @@ from api.services.review_pipeline import (
     init_review_session,
     is_composable,
     mechanical_findings,
-    merge_composed,
     read_session_issues,
     read_session_summary,
     review_limits,
@@ -85,8 +90,20 @@ from api.services.review_pipeline import (
     triage_issue,
 )
 from api.services.review_rank import rank_findings
-from api.services.review_suggest import without_replacement
-from api.services.suggestion_writer import Outcome, SuggestionPool, SuggestionWriter, prioritize
+from api.services.review_suggest import StoryContext, without_replacement
+from api.services.suggestion_endpoint import AUTO_SUGGESTIONS, EndpointSuggestionWriter
+from api.services.suggestion_writer import (
+    ENDPOINT,
+    HARNESS,
+    Outcome,
+    SuggestionPool,
+    SuggestionWriter,
+    UnavailableWriter,
+    WriterBase,
+    choose_side,
+    prioritize,
+    run_pools,
+)
 from api.services.error_text import safe_error, scrub_paths
 from pydantic import ValidationError
 from api.services.review_service import (
@@ -111,18 +128,14 @@ from api.services.review_service import (
     check_chapter_review_context,
     check_review_context,
     compose_allowance,
-    compose_plan,
     findings_text,
     estimate_tokens,
-    compose_think_tokens,
     fit_reference_chapters,
     fit_triage_chunks,
     is_context_length_error,
-    locate_refine_target,
     planner_budget,
     story_windows,
     triage_allowance,
-    build_compose_user_prompt,
     build_refine_target,
     build_refine_user_prompt,
     parse_refine_output,
@@ -134,7 +147,6 @@ from api.services.review_service import (
     completion_headroom,
     goal_needs_whole_chapter,
     number_sentences,
-    parse_compose_output,
     parse_triage_lines,
     render_numbered,
     stream_model_call,
@@ -555,6 +567,7 @@ class _EndpointRun:
                  stop_event: threading.Event, request: Optional[Request] = None):
         self.ctx = ctx
         self.client = client
+        self.settings = settings
         self.recorder = recorder
         self.stop_event = stop_event
         self.request = request
@@ -567,7 +580,6 @@ class _EndpointRun:
         self.planner: Dict[str, Any] = {"sys": "", "user": "", "raw": "", "thinking": "", "dur": 0.0,
                                         "tokens": None, "plan": None, "reasoning": ""}
         self.triage_sys = ""
-        self.compose_sys = ""
         self.letter_sys = ""
         self.chapter: Optional[NumberedChapter] = None
         self.context_text = ""
@@ -577,9 +589,10 @@ class _EndpointRun:
         self.findings: List[TriageFinding] = []
         self.triage_ran_out = False
         self.found_so_far = 0
-        self.issues_sent = 0
-        self.composed_chars = 0
-        self.compose_error = ""
+        self.queue: List[Dict[str, Any]] = []
+        self.held: List[Dict[str, Any]] = []
+        self.funnel: Optional[Dict[str, Any]] = None
+        self.saved = False
         self.letter_md = ""
         self.timeline_facts: List[Tuple[str, str]] = []
         self.timeline_cached = 0
@@ -700,15 +713,19 @@ def _load_planned_files(st: _EndpointRun, plan: Dict[str, Any]) -> None:
 def _template_context(st: _EndpointRun) -> None:
     """With a review type other than Freeform and no planned files, the template's own
     (tier-sized) characters and reference values are the context."""
-    values = st.ctx.values
-    if st.context_text or st.ctx.tpl.id == "freeform":
-        return
-    parts = []
+    if not st.context_text:
+        st.context_text = _template_reference(st.ctx)
+
+
+def _template_reference(ctx: RunContext) -> str:
+    values, parts = ctx.values, []
+    if ctx.tpl.id == "freeform":
+        return ""
     if values.get("characters"):
         parts.append(f"--- CHARACTERS ---\n{values['characters']}")
     if values.get("reference"):
         parts.append(f"--- REFERENCE ---\n{values['reference']}")
-    st.context_text = "\n\n".join(parts)
+    return "\n\n".join(parts)
 
 
 def _triage_inputs(st: _EndpointRun) -> Tuple[List[str], str]:
@@ -876,131 +893,6 @@ def _triage_bullets(st: _EndpointRun, lines: List[str], where: str) -> List[Dict
     return events
 
 
-async def _compose_stage(st: _EndpointRun, pairs: List[Tuple[Dict[str, Any], TriageFinding]], on_issue):
-    """Stage 3: diagnosis and suggestion for presented findings only, in batches (existing guards)."""
-    findings = [f for _, f in pairs]
-    by_ref = {f.ref: issue for issue, f in pairs}
-    batch_size, options = compose_plan(st.window, len(st.compose_sys), st.ctx.goal, st.context_text, st.chapter, findings)
-    batches = [findings[i: i + batch_size] for i in range(0, len(findings), batch_size)]
-    for b_idx, batch in enumerate(batches):
-        yield _sse({"status": "progress", "message": f"Stage 3: Writing suggestions ({st.issues_sent}/{len(findings)} ready)..."})
-        yield _sse({"status": "thinking_chunk", "chunk": f"\n\n#### Batch {b_idx + 1} of {len(batches)}: "
-                    + ", ".join(f"{f.ref} ({f.sid})" for f in batch) + "\n\n"})
-        async for event in _compose_batch(st, batch, b_idx, len(batches), len(findings), options, by_ref, on_issue):
-            yield event
-        if st.stop_event.is_set():
-            return
-
-
-def _compose_prompt(st: _EndpointRun, pending, options, earlier_notes, thinking_on):
-    """(user_prompt, max_tokens, think_tokens, thinking_on): output, then thinking, notes, story."""
-    ctx, chapter, window = st.ctx, st.chapter, st.window
-    base = build_compose_user_prompt(ctx.goal, st.context_text, chapter, pending, max_options=options)
-    min_story = len(story_windows(chapter, pending, COMPOSE_WINDOW_STEPS[-1]))
-    out_tokens, think_tokens, _, story_chars = compose_allowance(
-        window, len(st.compose_sys) + len(base), len(pending), min_story, thinking=thinking_on,
-        think_tokens=compose_think_tokens(len(pending), options), options=options,
-    )
-    if thinking_on and think_tokens < COMPOSE_MIN_THINK_TOKENS:
-        thinking_on = False
-        out_tokens, think_tokens, _, story_chars = compose_allowance(
-            window, len(st.compose_sys) + len(base), len(pending), min_story, thinking=False, options=options,
-        )
-    notes_max = story_chars - min_story
-    bare = build_compose_user_prompt(ctx.goal, st.context_text, chapter, pending, earlier_notes=earlier_notes,
-                                     notes_max_chars=notes_max, max_options=options)
-    chapter_view, reference_view = compose_story_context(chapter, pending, st.reference_text,
-                                                         max(0, story_chars - (len(bare) - len(base))))
-    user_prompt = build_compose_user_prompt(
-        ctx.goal, st.context_text, chapter, pending, chapter_text=chapter_view, reference_chapters_text=reference_view,
-        earlier_notes=earlier_notes, notes_max_chars=notes_max, max_options=options,
-    )
-    max_tokens = min(completion_headroom(window, len(st.compose_sys) + len(user_prompt)), out_tokens + think_tokens)
-    return user_prompt, max_tokens, think_tokens, thinking_on
-
-
-async def _compose_batch(st, batch, b_idx, n_batches, total, options, by_ref, on_issue):
-    chapter = st.chapter
-    detector = RepetitionDetector(
-        target_chapter_text=chapter.text, echo_limit=COMPOSE_ECHO_RATIO_LIMIT,
-        quoted_sentences=[chapter.text[slice(*passage_bounds(chapter, f))] for f in batch],
-        cycle_limit=2 * len(batch) + 3, list_limit=len(batch) + 3, input_text=findings_text(chapter, batch),
-    )
-    pending, earlier_notes, attempt = batch, "", 0
-    while attempt < 2:
-        user_prompt, max_tokens, think_tokens, thinking_on = _compose_prompt(st, pending, options, earlier_notes, attempt == 0)
-        think_seconds = max(150.0, think_tokens / 40)
-        guard = ThinkingGuard(detector, max_chars=int(think_tokens * CHARS_PER_TOKEN), max_seconds=think_seconds)
-        result = CallResult()
-        label = f"Compose batch {b_idx + 1}/{n_batches}{' (retry)' if attempt else ''}"
-        st.calls.begin(label, user_prompt, result)
-        started = time.time()
-        try:
-            async for kind, text in _with_heartbeat(stream_model_call(
-                st.client, st.compose_sys, user_prompt, result, max_tokens=max_tokens, temperature=0.4,
-                reasoning="low" if thinking_on else "off", stop_event=st.stop_event, guard=guard,
-                timeout_s=think_seconds + 150.0,
-            )):
-                if await st.cancelled():
-                    return
-                event = _compose_event(st, kind, text, result, started, b_idx, n_batches, total, thinking_on)
-                if event:
-                    yield event
-        except Exception as e:
-            if st.stop_event.is_set():
-                return
-            result.tripped = result.tripped or f"call failed: {safe_error(e)}"
-            st.finish_call("compose", label, result, st.compose_sys, user_prompt, retried=attempt == 0)
-            if st.step_down(e):
-                yield _sse({"status": "thinking_chunk", "chunk": f"\n\n[{st.notes[-1]}]\n\n"})
-                attempt += 1
-                continue
-            st.compose_error = safe_error(e, log=False)
-            yield _sse({"status": "thinking_chunk", "chunk": f"\n\n[{label} failed: {safe_error(e, log=False)}. Skipping "
-                        + ", ".join(f.ref for f in pending) + ".]\n\n"})
-            return
-        st.finish_call("compose", label, result, st.compose_sys, user_prompt, retried=attempt == 0 and result.ran_out)
-        composed = parse_compose_output(result.content)
-        for ref, entry in (parse_compose_output(result.thinking) if result.thinking else {}).items():
-            composed.setdefault(ref, entry)
-        written = []
-        for f in pending:
-            built = build_issue(chapter, f, composed[f.ref]) if f.ref in composed else None
-            if built:
-                written.append(on_issue(merge_composed(by_ref[f.ref], built)))
-        if written:
-            st.issues_sent += len(written)
-            yield _sse({"status": "issues", "issues": written})
-            yield _sse({"status": "thinking_chunk", "chunk": f"\n\n✓ {len(written)} suggestion"
-                        f"{'' if len(written) == 1 else 's'} added to the queue.\n"})
-        # Findings the model chose to drop are fine; only retry when the call broke
-        broken = result.ran_out or not composed
-        pending = [f for f in pending if f.ref not in composed]
-        if not pending or not broken:
-            return
-        # The retry answers without thinking, so hand it the analysis already done
-        earlier_notes = result.thinking
-        attempt += 1
-
-
-def _compose_event(st, kind, text, result, started, b_idx, n_batches, total, thinking_on) -> Optional[Dict[str, str]]:
-    if kind == "heartbeat":
-        elapsed = _elapsed(time.time() - started)
-        state = (f"model is working, {elapsed}" if result.content or result.thinking
-                 else f"waiting for the model to read the prompt, {elapsed}")
-        return _sse({"status": "progress", "message": f"Stage 3: Writing suggestions ({st.issues_sent}/{total} ready)"
-                     f" · batch {b_idx + 1} of {n_batches}, {state}..."})
-    if kind == "thinking":
-        return _sse({"status": "thinking_chunk", "chunk": text})
-    if kind == "tripped":
-        retry = " Retrying without thinking, from these notes..." if thinking_on else ""
-        return _sse({"status": "thinking_chunk", "chunk": f"\n\n[Thinking cut off: {text}.{retry}]\n\n"})
-    if kind == "chunk":
-        st.composed_chars += len(text)
-        return _sse({"status": "chunk", "chunk": text, "char_count": st.composed_chars})
-    return None
-
-
 async def _letter_stage(st: _EndpointRun, presented: List[Dict[str, Any]]):
     """Letter: one short call over the findings and facts; Margin fills its own sections (10.2)."""
     ctx = st.ctx
@@ -1028,9 +920,9 @@ async def _letter_stage(st: _EndpointRun, presented: List[Dict[str, Any]]):
     yield _sse({"status": "letter", "markdown": st.letter_md})
 
 
-def _load_writing_prompt(filename: str) -> str:
+def _load_writing_prompt(filename: str, is_private: IsPrivate = None) -> str:
     """A prompt that writes or judges prose, followed by the author's writing preferences."""
-    return with_preferences(load_simple_prompt(filename), storage.workspace_dir, storage.get_settings())
+    return with_preferences(load_simple_prompt(filename), storage.workspace_dir, storage.get_settings(), is_private)
 
 
 def _letter_system_prompt(ctx: RunContext) -> str:
@@ -1071,27 +963,8 @@ async def _letter_call(st: _EndpointRun, sections, presented, result: CallResult
     st.finish_call("letter", "Letter", result, st.letter_sys, user_prompt)
 
 
-def _issue_sink(st: _EndpointRun):
-    """Finalizes each presented issue as it is written and keeps it for run storage."""
-    def sink(issue: Dict[str, Any]) -> Dict[str, Any]:
-        final = finalize_issue(issue, st.ctx, "queue")
-        st.queue.append(final)
-        return final
-    return sink
-
-
-def _move_to_held(st: _EndpointRun, issues: List[Dict[str, Any]], reason: str) -> List[Dict[str, Any]]:
-    moved = []
-    for issue in issues:
-        held = finalize_issue(dict(issue, held_reason=reason), st.ctx, "held")
-        held.pop("priority", None)
-        st.held.append(held)
-        moved.append(held)
-    return moved
-
-
 async def _present_stage(st: _EndpointRun, mechanical: List[Dict[str, Any]]):
-    """Rank in code, send the held list, then write suggestions for the presented findings only."""
+    """Rank in code and show the presented and held findings; their suggestions come later."""
     ctx, findings = st.ctx, st.findings
     for i, f in enumerate(findings):
         f.ref = f"F{i + 1}"
@@ -1103,44 +976,21 @@ async def _present_stage(st: _EndpointRun, mechanical: List[Dict[str, Any]]):
             "Try requesting fewer issues, a narrower goal, or an endpoint with reasoning disabled."
         )
     triaged = [triage_issue(f, st.chapter, ctx.tpl, ctx.focus_sections) for f in findings]
-    by_id = {issue["id"]: f for issue, f in zip(triaged, findings)}
     ranked = _rank(ctx, st.recorder, triaged + mechanical)
     st.funnel = ranked.funnel
     _add_set_aside_note(st.notes, ranked.funnel)
     yield _sse({"status": "funnel", "funnel": ranked.funnel})
-    pairs = [(i, by_id[i["id"]]) for i in ranked.presented
-             if ctx.writes_suggestions and i["id"] in by_id and is_composable(i)]
-    composing = {i["id"] for i, _ in pairs}
-    direct = [i for i in ranked.presented if i["id"] not in composing]
-    # Lets the queue show how many suggestions are still being written
-    yield _sse({"status": "findings", "total": len(pairs) if pairs else len(ranked.presented)})
-    sink = _issue_sink(st)
-    if direct:
-        sent = [sink(i) for i in direct]
-        st.issues_sent += len(sent)
-        yield _sse({"status": "issues", "issues": sent})
+    if ranked.presented:
+        st.queue = [finalize_issue(i, ctx, "queue") for i in ranked.presented]
+        yield _sse({"status": "issues", "issues": st.queue})
     if ranked.held:
-        st.held.extend(finalize_issue(i, ctx, "held") for i in ranked.held)
+        st.held = [finalize_issue(i, ctx, "held") for i in ranked.held]
         yield _sse({"status": "held", "held": st.held})
-    if not pairs:
-        return
-    async for event in _compose_stage(st, pairs, sink):
-        yield event
-    if st.stop_event.is_set():
-        return
-    written = {i["id"] for i in st.queue}
-    unwritten = [i for i, _ in pairs if i["id"] not in written]
-    if unwritten and st.issues_sent:
-        yield _sse({"status": "held", "held": _move_to_held(st, unwritten, "not_written")})
-    if st.issues_sent == 0:
-        raise RuntimeError(
-            f"Review found {len(pairs)} passages but the model failed to write suggestions for them."
-            + (f" Last error: {st.compose_error}" if st.compose_error else "")
-        )
 
 
 def _log_endpoint_run(st: _EndpointRun, success: bool, response: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
-    """The run-level telemetry entry: every triage, compose and letter call, plus the run fields."""
+    """The run-level telemetry entry: every planning, triage and letter call, plus the run fields. Each
+    suggestion has its own entry."""
     p, calls, client = st.planner, st.calls, st.client
     if not success:
         p["thinking"] = p["thinking"] or getattr(client, "last_thinking_output", "") or ""
@@ -1149,7 +999,7 @@ def _log_endpoint_run(st: _EndpointRun, success: bool, response: str) -> Tuple[O
         stray = getattr(client, "last_thinking_output", "") or ""
         if not calls.thinking and stray and stray != p["thinking"]:
             calls.thinking.append(stray)
-    system = f"{st.triage_sys}\n\n=== COMPOSE ===\n\n{st.compose_sys}" if st.triage_sys else p["sys"]
+    system = st.triage_sys or p["sys"]
     if st.letter_sys:
         system += f"\n\n=== LETTER ===\n\n{st.letter_sys}"
     try:
@@ -1292,7 +1142,7 @@ def _timeline_note(st: _EndpointRun, fresh_calls: bool) -> str:
 
 
 async def _endpoint_stages(st: _EndpointRun):
-    """Plan → metrics → triage → rank → compose → letter, each sized to the window."""
+    """Plan → metrics → triage → rank → letter, each sized to the window."""
     ctx = st.ctx
     if ctx.tier != "minimal":
         async for event in _planner_stage(st):
@@ -1311,7 +1161,6 @@ async def _endpoint_stages(st: _EndpointRun):
     if not st.chapter.sentences:
         raise RuntimeError(f"Nothing to review: '{ctx.target}' is empty.")
     st.triage_sys = load_simple_prompt("review-triage.md")
-    st.compose_sys = _load_writing_prompt("review-compose.md")
     mechanical = _mechanical(ctx, st.recorder)
     async for event in _triage_stage(st):
         yield event
@@ -1347,6 +1196,37 @@ async def _with_endpoint_turn(settings: Dict[str, Any], stop_event: threading.Ev
         endpoint_queue.release(ticket)
 
 
+def _save_endpoint_results(st: _EndpointRun) -> None:
+    """As `_save_results`: once, because the issues on disk change from then on."""
+    if st.saved:
+        return
+    st.saved = True
+    st.recorder.save(_sorted_queue(st.queue), st.held)
+    st.recorder.summary(st.letter_md)
+
+
+async def _endpoint_suggestions(st: _EndpointRun):
+    """The first few findings get their suggestion now, one call at a time; the author asks for the rest."""
+    ctx = st.ctx
+    waiting = [i["id"] for i in _sorted_queue(st.queue) if ctx.writes_suggestions and is_composable(i)]
+    if not waiting:
+        return
+    if not st.recorder.ok:
+        st.notes.append("No suggestions were written, because the review could not be saved.")
+        return
+    now, later = waiting[:AUTO_SUGGESTIONS], len(waiting) - AUTO_SUGGESTIONS
+    if later > 0:
+        st.notes.append(f"On an endpoint, only the first {AUTO_SUGGESTIONS} findings get a suggestion by themselves. "
+                        f"Use Write suggestion on the other {later}.")
+    yield _sse({"status": "suggestions", "issue_ids": now})
+    writer = _endpoint_writer(ctx.run_id, st.client, st.settings, st.stop_event, st.window,
+                              StoryContext(ctx.goal, st.context_text, st.reference_text))
+    pool = SuggestionPool(writer, now, on_finished=lambda: None)
+    pool.explains_skipped = True
+    async for out in _run_suggestions(st, {ENDPOINT: pool}):
+        yield _suggestion_event(out)
+
+
 async def _endpoint_review(ctx: RunContext, client: Any, settings: Dict[str, Any], request: Request,
                            session_id: Optional[str]):
     stop_event = threading.Event()
@@ -1354,7 +1234,6 @@ async def _endpoint_review(ctx: RunContext, client: Any, settings: Dict[str, Any
     recorder = _RunRecorder(ctx)
     recorder.start()
     st = _EndpointRun(ctx, client, settings, recorder, stop_event, request)
-    st.queue, st.held, st.funnel = [], [], None
     logged = False
     try:
         yield _run_event(ctx, st.notes)
@@ -1362,13 +1241,16 @@ async def _endpoint_review(ctx: RunContext, client: Any, settings: Dict[str, Any
             yield event
         if st.stop_event.is_set():
             return
+        _save_endpoint_results(st)
+        async for event in _endpoint_suggestions(st):  # each call takes its own turn on the endpoint
+            yield event
+        if st.stop_event.is_set():
+            return
         log_id, entry = _log_endpoint_run(st, True, "\n\n".join(st.calls.outputs))
         logged = True
-        recorder.save(_sorted_queue(st.queue), st.held)
-        recorder.summary(st.letter_md)
         recorder.finish("complete", st.notes, st.funnel, log_id)
         yield _sse({
-            "status": "complete", "total_issues": st.issues_sent, "held": len(st.held),
+            "status": "complete", "total_issues": len(st.queue), "held": len(st.held),
             "prompt_tokens": st.calls.prompt_tokens, "log_id": log_id,
             "log": entry if isinstance(entry, dict) else None, "run_id": ctx.run_id, "notes": st.notes,
         })
@@ -1379,7 +1261,7 @@ async def _endpoint_review(ctx: RunContext, client: Any, settings: Dict[str, Any
         st.calls.close_open(f"call failed: {err_msg}")
         log_id, entry = _log_endpoint_run(st, False, f"Failure: {err_msg}")
         logged = True
-        recorder.save(_sorted_queue(st.queue), st.held)
+        _save_endpoint_results(st)
         recorder.finish("failed", st.notes + [f"Failed: {err_msg}"], st.funnel, log_id)
         yield _sse({"status": "error", "detail": err_msg, "log_id": log_id, "log": entry, "run_id": ctx.run_id})
     finally:
@@ -1387,11 +1269,12 @@ async def _endpoint_review(ctx: RunContext, client: Any, settings: Dict[str, Any
         # Stop button, closed tab or cancelled stream: log what the review had got through
         if not logged:
             reason = "stopped by user" if stop_event.is_set() else "stream closed before the review finished"
+            stop_event.set()  # ends a suggestion that is still being written
             st.calls.close_open(reason)
             log_id, _entry = _log_endpoint_run(st, False, (
                 f"Stopped: {reason} after {_elapsed(st.planner['dur'] + st.calls.duration)}"
                 f" ({len(st.calls.outputs)} call{'' if len(st.calls.outputs) == 1 else 's'} recorded)."))
-            recorder.save(_sorted_queue(st.queue), st.held)
+            _save_endpoint_results(st)
             recorder.finish("stopped", st.notes + [f"Stopped: {reason}."], st.funnel, log_id)
 
 
@@ -1414,6 +1297,8 @@ class _HarnessRun:
         self.watchdog_reason: Optional[str] = None
         self.workspace = storage.workspace_dir
         self.endpoint_active = False
+        self.is_private: IsPrivate = None  # the check for text this harness must not see
+        self.session_filtered = False      # whether its conversation has only ever read filtered chapters
         self.mcp_cfg_path: Optional[Path] = None
         self.prompt = ""
         self.output = ""
@@ -1462,27 +1347,39 @@ def _bridge_directive_text(native: bool = False) -> str:
 
 
 def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Path,
-                       endpoint_active: bool = False) -> Dict[str, Any]:
+                       is_private: IsPrivate = None) -> Dict[str, Any]:
     """The render context `harness_directive` expects (same header as Preview prompt shows)."""
     from api.services.review_templates import classify_workspace_folders, folder_roles_summary
     roles = classify_workspace_folders(workspace, set(settings.get("ignored_ref_files") or []))
     return {
-        "tpl": ctx.tpl, "values": ctx.values, "settings": settings, "tier": ctx.tier, "text": ctx.text,
+        "tpl": ctx.tpl, "values": ctx.values, "settings": settings, "tier": ctx.tier,
+        "text": redact_private_paragraphs(ctx.text, is_private, ctx.full_text),
         "scope_label": ctx.scope_label, "focus_sections": ctx.focus_sections, "show": ctx.show,
-        "min_severity": ctx.min_severity, "facts": ctx.facts, "roles_summary": folder_roles_summary(roles),
+        "min_severity": ctx.min_severity, "facts": public_facts(ctx.facts, is_private, ctx.text),
+        "roles_summary": folder_roles_summary(roles),
         "scope_note": scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope),
-        "settled": settled_note(ctx, is_private=harness_private_text(endpoint_active)),
+        "settled": settled_note(ctx, is_private=is_private),
     }
+
+
+def _harness_request(ctx: RunContext, is_private: IsPrivate) -> str:
+    """The review request, asking for problems only and without explicit text from the workspace. The
+    author's own words (their focus, or the prompt as they edited it) are kept as they are."""
+    text = ctx.request_text
+    if is_private is not None and not ctx.prompt_override:
+        text = render_template(ctx.tpl, public_values(ctx.values, is_private)).strip() or text
+    return _findings_only(text)
 
 
 def _harness_prompt(st: _HarnessRun) -> str:
     """Bridge note, run header (target, caps, computed facts), the review request, then the directive."""
     ctx = st.ctx
-    system_prompt = _load_writing_prompt("harness-review.md").strip()
+    system_prompt = _load_writing_prompt("harness-review.md", st.is_private).strip()
     native = st.mcp_cfg_path is not None and not st.endpoint_active
     if not st.endpoint_active:
         system_prompt = _suppress_nsfw_endpoint_directions(system_prompt, native_bridge=native)
-    request_text = ctx.request_text if st.endpoint_active else _findings_only(ctx.request_text)
+    system_prompt = _findings_only(system_prompt)
+    request_text = _harness_request(ctx, st.is_private)
     workspace = str(st.workspace.resolve())
     ws_index = _workspace_index_line()
     searches = review_search_check.requirement(ctx.target, st.required_searches) if st.required_searches else ""
@@ -1493,7 +1390,7 @@ def _harness_prompt(st: _HarnessRun) -> str:
         f"TARGET CHAPTER: {ctx.target}\n"
         f"WORKSPACE ROOT: {workspace}\n"
         + (f"{ws_index}\n\n" if ws_index else "\n")
-        + harness_directive(_directive_context(ctx, st.settings, st.workspace, st.endpoint_active))
+        + harness_directive(_directive_context(ctx, st.settings, st.workspace, st.is_private))
         + letter
         + searches
         + f"\nUSER REVIEW REQUEST:\n{request_text}\n\n"
@@ -1507,13 +1404,18 @@ def _harness_prompt(st: _HarnessRun) -> str:
 def _setup_bridge(st: _HarnessRun) -> None:
     """Attach the MCP bridge to every harness review. Without an endpoint it offers only the tools
     that never call a model (scene search, manifests, recording), so findings are still recorded
-    as they are found and capped."""
+    as they are found and capped. With one, the bridge is what keeps explicit text from the harness,
+    so there is no review without it."""
     st.endpoint_active = is_endpoint_configured()
+    st.is_private = _private_text(st.endpoint_active)
     try:
         st.mcp_cfg_path = create_ephemeral_mcp_config(st.ctx.run_id, harness_id=st.harness_id,
                                                       native=not st.endpoint_active)
     except OSError as e:
         print(f"[Review] Could not attach the MCP bridge: {type(e).__name__}")
+        if st.endpoint_active:
+            raise RuntimeError("the bridge that keeps explicit text from the harness could not be attached, "
+                               "so the harness was not started")
         st.mcp_cfg_path = None
     st.watchdog.bridge = st.mcp_cfg_path is not None
     st.required_searches = _required_searches(st)
@@ -1692,78 +1594,80 @@ def _recorded_findings(st: _HarnessRun) -> List[Dict[str, Any]]:
     stdout_issues = st.earlier_stdout_issues + parse_review_issues(st.output[st.turn_output_start:], ctx.found_cap)
     found = harness_issues(recorded + stdout_issues, ctx.target, resolve_file_with_path, ctx.tpl,
                            ctx.focus_sections, limit=ctx.found_cap)
-    return found if st.endpoint_active else [without_replacement(i) for i in found]
+    return [without_replacement(i) for i in found]
 
 
-def _findings_for(chapter: NumberedChapter, issues: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], TriageFinding]]:
-    """Presented span issues as compose findings (located again in the saved chapter)."""
-    pairs = []
-    for n, issue in enumerate(issues, start=1):
-        anchor = (issue.get("anchors") or [{}])[0]
-        span = locate_refine_target(chapter.text, anchor.get("exact_quote") or "", anchor.get("prefix") or "",
-                                    anchor.get("suffix") or "")
-        sentence = next((s for s in reversed(chapter.sentences) if span and s.start <= span[0]), None)
-        if span is None or sentence is None:
-            continue
-        pairs.append((issue, TriageFinding(
-            ref=f"F{n}", sid=sentence.sid, category=str(issue.get("category") or "style"),
-            quote=chapter.text[span[0]:span[1]], note=str(issue.get("diagnosis") or ""), start=span[0], end=span[1],
-            severity=str(issue.get("severity") or "minor"),
-        )))
-    return pairs
+def _private_text(endpoint_active: bool) -> IsPrivate:
+    return fail_closed(harness_private_text(endpoint_active))
 
 
-async def _bridge_suggestions(st: _HarnessRun, pairs, sink):
-    """Bridge active: wording goes through the endpoint, as review revisions do (design 8.5)."""
+def _suggestion_bridge(harness_id: str, run_id: str, name: Optional[str] = None, native: bool = True) -> Optional[Path]:
+    """The bridge for suggestion turns: the same tools the review had, with those that record issues or
+    write files refusing."""
     try:
-        client = resolve_simple_assist_client()
-    except HTTPException as e:
-        st.notes.append(f"Suggestions were not written: {e.detail}")
-        return
-    est = _EndpointRun(st.ctx, client, st.settings, st.recorder, st.stop_event, st.request)
-    est.chapter, est.compose_sys = number_sentences(st.ctx.target, st.ctx.full_text), _load_writing_prompt("review-compose.md")
-    _template_context(est)
-    async for event in _with_endpoint_turn(st.settings, st.stop_event, st.request, _compose_stage(est, pairs, sink)):
-        yield event
-
-
-def _suggestion_bridge(harness_id: str, run_id: str, name: Optional[str] = None) -> Optional[Path]:
-    """The bridge for suggestion turns: the same tools, with those that record or change issues refusing."""
-    try:
-        return create_ephemeral_mcp_config(run_id, harness_id=harness_id, native=True, read_only=True, name=name)
+        return create_ephemeral_mcp_config(run_id, harness_id=harness_id, native=native, read_only=True, name=name)
     except OSError as e:
         print(f"[Review] Could not attach the MCP bridge: {type(e).__name__}")
         return None
 
 
 def _suggestion_writer(run_id: str, harness_id: str, review_session: Optional[str], stop: threading.Event,
-                       cfg: Optional[Path]) -> SuggestionWriter:
+                       cfg: Optional[Path], is_private: IsPrivate = None,
+                       private_writer: Optional[WriterBase] = None) -> SuggestionWriter:
     def call(prompt: str, result: CallResult, session: Optional[str], fork: bool) -> None:
         _run_harness_call(harness_id, "", prompt, result, timeout_s=HARNESS_SUGGESTIONS_TIMEOUT_S,
                           resume_id=session, fork=fork, stop_event=stop,
                           mcp_config_path=str(cfg) if cfg else None, bridge_session=run_id)
 
-    return SuggestionWriter(run_id, harness_id, call, stop, storage, bridge=cfg is not None, review_session=review_session)
+    return SuggestionWriter(run_id, harness_id, call, stop, storage, bridge=cfg is not None, review_session=review_session,
+                            model=_harness_model_label(storage.get_settings(), harness_id),
+                            is_private=is_private, private_writer=private_writer)
 
 
-def _log_suggestion(run_id: str, harness_id: str, out: Outcome) -> Optional[Dict[str, Any]]:
+def _endpoint_writer(run_id: str, client: Any, settings: Dict[str, Any], stop: threading.Event, window: int,
+                     context: StoryContext) -> EndpointSuggestionWriter:
+    return EndpointSuggestionWriter(run_id, client, _load_writing_prompt("review-suggest-endpoint.md"), context, window,
+                                    endpoint_key(settings), stop)
+
+
+def _run_endpoint_writer(meta: Dict[str, Any], settings: Dict[str, Any], stop: threading.Event) -> EndpointSuggestionWriter:
+    """The endpoint for one saved run's findings, with the context the run's settings give an endpoint.
+    HTTPException when there is no endpoint to ask."""
+    client = resolve_simple_assist_client()
+    try:
+        ctx = _context_for_run(meta, settings, None)
+        context = StoryContext(ctx.goal, _template_reference(ctx))
+    except HTTPException:  # the review type or its settings are gone; the finding and the chapter are not
+        context = StoryContext(str(meta.get("author_focus") or ""))
+    return _endpoint_writer(meta["run_id"], client, settings, stop, get_active_context_window(settings), context)
+
+
+def _private_writer(meta: Dict[str, Any], settings: Dict[str, Any], stop: threading.Event) -> WriterBase:
+    """Who writes what a harness must not see: the endpoint, or a stand-in that says why it can't."""
+    try:
+        return _run_endpoint_writer(meta, settings, stop)
+    except HTTPException as e:
+        return UnavailableWriter(meta["run_id"], stop, f"the endpoint can't be used ({e.detail}).")
+
+
+def _log_suggestion(run_id: str, out: Outcome) -> Optional[Dict[str, Any]]:
     """One telemetry entry per suggestion, with every attempt it took."""
     results = [r for _, r in out.calls]
     if not results:
         return None
     issue = out.issue or {}
-    tokens = [_usage_tokens(r, "", prompt) for prompt, r in out.calls]
+    tokens = [_usage_tokens(r, out.system_prompt, prompt) for prompt, r in out.calls]
     prompt_tokens, completion_tokens = sum(t[0] for t in tokens), sum(t[1] for t in tokens)
     answers = "\n\n".join(r.content for r in results if r.content)
     try:
         entry = _log_simple_assist(
             mode="review_suggest", session_id=run_id, run_id=run_id, issue_id=out.issue_id, stage="suggest",
-            system_prompt="", user_prompt="\n\n--- RETRY ---\n".join(prompt for prompt, _ in out.calls),
+            system_prompt=out.system_prompt, user_prompt="\n\n--- RETRY ---\n".join(prompt for prompt, _ in out.calls),
             response=answers if out.written else f"No suggestion written: {out.reason}\n\n{answers}",
             instruction="Write a suggestion", selected_text=issue.get("exact_quote") or None,
             duration_s=round(sum(r.duration for r in results), 2),
             thinking_output="\n\n".join(r.thinking for r in results if r.thinking) or None,
-            model_used=_harness_model_label(storage.get_settings(), harness_id),
+            model_used=out.model or None,
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens, success=out.written,
         )
@@ -1773,56 +1677,105 @@ def _log_suggestion(run_id: str, harness_id: str, out: Outcome) -> Optional[Dict
     return entry if isinstance(entry, dict) else None
 
 
-def _record_suggestion(recorder: _RunRecorder, harness_id: str, out: Outcome) -> None:
+def _record_suggestion(recorder: _RunRecorder, out: Outcome) -> None:
     for n, (prompt, result) in enumerate(out.calls):
-        recorder.add_call("suggest", result, "", prompt, retried=n > 0)
-    entry = _log_suggestion(recorder.run_id, harness_id, out)
+        recorder.add_call("suggest", result, out.system_prompt, prompt, retried=n > 0)
+    entry = _log_suggestion(recorder.run_id, out)
     if entry and entry.get("id") is not None:
         recorder.log_ids.append(str(entry["id"]))
 
 
-def _unwritten_note(outcomes: List[Outcome], total: int, stopped: bool, gave_up: str) -> str:
+def _unwritten_note(outcomes: List[Outcome], total: int, stopped: bool, gave_up: str, source: str = "") -> str:
     left = total - sum(1 for o in outcomes if o.written or not o.reason)
     if left <= 0:
         return ""
     why = "the review was stopped" if stopped else gave_up.rstrip(".") if gave_up else "the issue says why"
-    return (f"{left} of {total} suggestions {'was' if left == 1 else 'were'} not written ({why}); "
+    return (f"{left} of {total} suggestions{source} {'was' if left == 1 else 'were'} not written ({why}); "
             "Write suggestion on an issue tries again.")
 
 
-async def _written_suggestions(st: _HarnessRun, issue_ids: List[str]):
-    """One prompt per finding, several at a time. The findings are saved and shown before this starts."""
-    yield _sse({"status": "suggestions", "issue_ids": issue_ids})  # first: a stream closed here leaves no file behind
-    # The same file, so a resumed conversation finds the bridge it had; the last worker removes it
-    cfg = _suggestion_bridge(st.harness_id, st.ctx.run_id)
+def _suggestion_event(out: Outcome) -> Dict[str, str]:
+    return _sse({"status": "suggestion", "issue_id": out.issue_id, "issue": out.issue})
+
+
+_SOURCES = {HARNESS: " from the harness", ENDPOINT: " from your endpoint"}
+
+
+async def _run_suggestions(st: Any, pools: Dict[str, SuggestionPool]) -> AsyncIterator[Outcome]:
+    """Every side's outcomes as they finish, recorded; then a note for each side that left some unwritten."""
+    totals = {side: len(pool.queue) for side, pool in pools.items()}
+    side_of = {issue_id: side for side, pool in pools.items() for issue_id in pool.queue}
+    outcomes: Dict[str, List[Outcome]] = {side: [] for side in pools}
+    async for out in run_pools(list(pools.values()), lambda: _disconnected(st.request)):
+        outcomes[side_of[out.issue_id]].append(out)
+        _record_suggestion(st.recorder, out)
+        yield out
+    used = [side for side in pools if totals[side]]
+    for side in used:
+        note = _unwritten_note(outcomes[side], totals[side], st.stop_event.is_set(), pools[side].gave_up,
+                               _SOURCES[side] if len(used) > 1 else "")
+        st.notes.extend([note] if note else [])
+        st.notes.extend(getattr(pools[side].writer, "notes", []))
+
+
+def _split_sides(st: _HarnessRun, issue_ids: List[str]) -> Dict[str, List[str]]:
+    """The findings each side writes now. All of the harness's, and as many for the endpoint as an endpoint
+    review would write by itself."""
+    if st.is_private is None:
+        return {HARNESS: issue_ids, ENDPOINT: []}
+    run = review_runs.get_run(st.ctx.run_id)
+    by_id = {i["id"]: i for i in run["issues"]}
+    sides: Dict[str, List[str]] = {HARNESS: [], ENDPOINT: []}
+    for issue_id in issue_ids:
+        sides[choose_side(st.ctx.run_id, run, by_id.get(issue_id, {}), st.harness_id, st.is_private)].append(issue_id)
+    later = len(sides[ENDPOINT]) - AUTO_SUGGESTIONS
+    if later > 0:
+        st.notes.append(f"Findings in explicit passages are written on your endpoint, and only the first {AUTO_SUGGESTIONS} "
+                        f"by themselves. Use Write suggestion on the other {later}.")
+        sides[ENDPOINT] = sides[ENDPOINT][:AUTO_SUGGESTIONS]
+    return sides
+
+
+def _harness_side(st: _HarnessRun, issue_ids: List[str], private_writer: Optional[WriterBase]) -> SuggestionPool:
+    """The harness's pool. The bridge config has the review's own file name, so that a resumed conversation
+    finds the bridge it had; the last worker removes it."""
+    run_id, filtered = st.ctx.run_id, st.is_private is not None
+    cfg = _suggestion_bridge(st.harness_id, run_id, native=not filtered) if issue_ids else None
     if cfg:
         st.mcp_cfg_path = None
-    writer = _suggestion_writer(st.ctx.run_id, st.harness_id, st.session_id, st.stop_event, cfg)
-    pool = SuggestionPool(writer, issue_ids, on_finished=lambda: cleanup_ephemeral_mcp_config(cfg))
-    outcomes: List[Outcome] = []
-    async for out in pool.run(lambda: _disconnected(st.request)):
-        outcomes.append(out)
-        _record_suggestion(st.recorder, st.harness_id, out)
+    if filtered and cfg is None:
+        writer: WriterBase = UnavailableWriter(
+            run_id, st.stop_event, "the bridge that keeps explicit text from the harness could not be attached.")
+    else:
+        session = st.session_id if st.session_filtered or not filtered else None
+        writer = _suggestion_writer(run_id, st.harness_id, session, st.stop_event, cfg, st.is_private, private_writer)
+    return SuggestionPool(writer, issue_ids, on_finished=lambda: cleanup_ephemeral_mcp_config(cfg))
+
+
+async def _written_suggestions(st: _HarnessRun, waiting: List[str]):
+    """One prompt per finding, several at a time, the harness and the endpoint side by side. The findings
+    are saved and shown before this starts."""
+    sides = _split_sides(st, waiting)
+    chosen = set(sides[HARNESS] + sides[ENDPOINT])
+    # First: a stream closed here leaves no file behind
+    yield _sse({"status": "suggestions", "issue_ids": [i for i in waiting if i in chosen]})
+    pools: Dict[str, SuggestionPool] = {}
+    private_writer = None
+    if st.is_private is not None:
+        meta = review_runs.get_run(st.ctx.run_id)["run"]
+        private_writer = _private_writer(meta, st.settings, st.stop_event)
+        pools[ENDPOINT] = SuggestionPool(private_writer, sides[ENDPOINT], on_finished=lambda: None)
+    pools[HARNESS] = _harness_side(st, sides[HARNESS], private_writer)
+    for pool in pools.values():
+        pool.explains_skipped = st.is_private is not None
+    async for out in _run_suggestions(st, pools):
         if out.issue:
             st.queue = [out.issue if q["id"] == out.issue_id else q for q in st.queue]
-        yield _sse({"status": "suggestion", "issue_id": out.issue_id, "issue": out.issue})
-    note = _unwritten_note(outcomes, len(issue_ids), st.stop_event.is_set(), pool.gave_up)
-    if note:
-        st.notes.append(note)
+        yield _suggestion_event(out)
 
 
 def _wants_suggestion(st: _HarnessRun, issue: Dict[str, Any]) -> bool:
     return st.ctx.writes_suggestions and is_composable(issue)
-
-
-async def _harness_suggestions(st: _HarnessRun, presented: List[Dict[str, Any]], sink):
-    """Depth Full with an endpoint: write suggestions for presented findings recorded without one (design 9.2 step 3)."""
-    if not st.ctx.writes_suggestions or st.stop_event.is_set():
-        return
-    pairs = _findings_for(number_sentences(st.ctx.target, st.ctx.full_text), [i for i in presented if is_composable(i)])
-    if pairs:
-        async for event in _bridge_suggestions(st, pairs, sink):
-            yield event
 
 
 def _harness_letter(st: _HarnessRun, presented: List[Dict[str, Any]]) -> str:
@@ -1850,8 +1803,7 @@ async def _harness_results(st: _HarnessRun, mechanical: List[Dict[str, Any]]):
     st.funnel = ranked.funnel
     _add_set_aside_note(st.notes, ranked.funnel)
     yield _sse({"status": "funnel", "funnel": ranked.funnel})
-    present = _bridge_presented if st.endpoint_active else _saved_presented
-    async for event in present(st, ranked):
+    async for event in _saved_presented(st, ranked):
         yield event
 
 
@@ -1865,28 +1817,8 @@ def _letter_event(st: _HarnessRun) -> Dict[str, str]:
     return _sse({"status": "letter", "markdown": st.letter_md})
 
 
-async def _bridge_presented(st: _HarnessRun, ranked):
-    """Endpoint active: a finding is shown once the endpoint has written its suggestion."""
-    ctx, sink = st.ctx, _harness_sink(st)
-    ready = [i for i in ranked.presented if not (ctx.writes_suggestions and is_composable(i))]
-    if ready:
-        yield _sse({"status": "issues", "issues": [sink(i) for i in ready]})
-    if ranked.held:
-        yield _held_event(st, ranked.held)
-    pending = [i for i in ranked.presented if i not in ready]
-    async for event in _harness_suggestions(st, pending, sink):
-        yield event
-    sent = {i["id"] for i in st.queue}
-    unsent = [i for i in pending if i["id"] not in sent]
-    if unsent:
-        # Findings still without a suggestion stay in the queue; Regenerate writes one on demand
-        yield _sse({"status": "issues", "issues": [sink(i) for i in unsent]})
-    if ctx.is_letter:
-        yield _letter_event(st)
-
-
 async def _saved_presented(st: _HarnessRun, ranked):
-    """No endpoint: everything is shown and saved first, then the suggestions fill in."""
+    """Everything is shown and saved first, then the suggestions fill in."""
     sink = _harness_sink(st)
     if ranked.presented:
         yield _sse({"status": "issues", "issues": [sink(i) for i in ranked.presented]})
@@ -2156,6 +2088,9 @@ async def _harness_review(ctx: RunContext, harness_id: str, settings: Dict[str, 
     try:
         yield _run_event(ctx, st.notes)
         _setup_bridge(st)
+        st.session_filtered = st.endpoint_active
+        if st.session_filtered:
+            recorder.update(harness_filtered=True)
         mechanical = _mechanical(ctx, recorder)
         async for event in _run_harness_turn(st, _harness_prompt(st), None, keep_issues=False):
             yield event
@@ -2286,90 +2221,66 @@ def _context_for_run(meta: Dict[str, Any], settings: Dict[str, Any], harness_id:
     return ctx
 
 
-PROMOTE_QUOTE_MISSING = "the quoted text is no longer in the chapter as the review saw it."
 PROMOTE_UNUSABLE = "the model did not return a usable one. Try Write suggestion on the issue."
 
 
-@dataclass
-class _PromoteResult:
-    """The finding with its suggestion, or why there is none."""
-    issue: Optional[Dict[str, Any]] = None
-    reason: str = PROMOTE_UNUSABLE
-
-    @property
-    def note(self) -> Optional[str]:
-        return None if has_suggestion(self.issue or {}) else f"No suggestion written: {self.reason}"
-
-
-async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request, out: _PromoteResult):
-    """One compose call for the promoted finding, with the regular compose guards."""
-    st = _EndpointRun(ctx, client, settings, recorder, threading.Event(), request)
-    st.chapter = number_sentences(ctx.target, ctx.full_text)
-    st.compose_sys = _load_writing_prompt("review-compose.md")
-    st.queue = []
-    _template_context(st)
-    pairs = _findings_for(st.chapter, [issue])
-    if not pairs:
-        out.reason = PROMOTE_QUOTE_MISSING
-        return
-    async for event in _with_endpoint_turn(settings, st.stop_event, request, _compose_stage(st, pairs, _issue_sink(st))):
-        if json.loads(event["data"]).get("status") != "issues":
-            yield event
-    out.issue = st.queue[0] if st.queue else None
-    if st.compose_error:
-        out.reason = f"the model call failed ({st.compose_error})."
-
-
-def _write_one_suggestion(meta: Dict[str, Any], harness_id: str, issue_id: str) -> Outcome:
-    """One suggestion outside a run: Promote and Write suggestion."""
-    run_id = meta["run_id"]
-    cfg = _suggestion_bridge(harness_id, run_id, name=f"{run_id}-{uuid.uuid4().hex[:8]}")
-    session = meta.get("harness_session_id") if meta.get("harness") == harness_id else None
+def _write_one_suggestion(run: Dict[str, Any], issue: Dict[str, Any], harness_id: Optional[str], settings: Dict[str, Any],
+                          stop: threading.Event) -> Outcome:
+    """One suggestion outside a run (Promote and Write suggestion), on the side `choose_side` says.
+    HTTPException when that is the endpoint and there is none."""
+    meta, run_id = run["run"], run["run"]["run_id"]
+    is_private = _private_text(harness_id is not None and is_endpoint_configured())
+    if choose_side(run_id, run, issue, harness_id, is_private) == ENDPOINT:
+        return _run_endpoint_writer(meta, settings, stop).write(issue["id"])
+    filtered = is_private is not None
+    private_writer = _private_writer(meta, settings, stop) if filtered else None
+    cfg = _suggestion_bridge(harness_id, run_id, name=f"{run_id}-{uuid.uuid4().hex[:8]}", native=not filtered)
+    if filtered and cfg is None:  # nothing would keep explicit text from the harness
+        return private_writer.write(issue["id"])
+    own_session = meta.get("harness") == harness_id and (meta.get("harness_filtered") or not filtered)
+    session = meta.get("harness_session_id") if own_session else None
     try:
-        return _suggestion_writer(run_id, harness_id, session, threading.Event(), cfg).write(issue_id)
+        return _suggestion_writer(run_id, harness_id, session, stop, cfg, is_private, private_writer).write(issue["id"])
     finally:
         cleanup_ephemeral_mcp_config(cfg)
 
 
-async def _promote_with_harness(meta, harness_id, recorder, issue) -> _PromoteResult:
-    out = await asyncio.to_thread(_write_one_suggestion, meta, harness_id, issue["id"])
-    _record_suggestion(recorder, harness_id, out)
-    return _PromoteResult(issue=out.issue, reason=out.reason or PROMOTE_UNUSABLE)
+async def _promoted_suggestion(run: Dict[str, Any], issue: Dict[str, Any], harness_id: Optional[str],
+                               settings: Dict[str, Any]) -> Outcome:
+    stop = threading.Event()
+    try:
+        return await asyncio.to_thread(_write_one_suggestion, run, issue, harness_id, settings, stop)
+    except asyncio.CancelledError:  # the client went away; don't keep the endpoint busy for nobody
+        if harness_id is None or is_endpoint_configured():
+            stop.set()
+        raise
 
 
 def _promote_harness_id(meta: Dict[str, Any]) -> Optional[str]:
     return meta.get("harness") if meta.get("harness") in HARNESS_DESCRIPTORS else None
 
 
-async def _promote_stream(run: Dict[str, Any], issue: Dict[str, Any], settings: Dict[str, Any], request: Request,
-                          ctx: RunContext):
+async def _promote_stream(run: Dict[str, Any], issue: Dict[str, Any], settings: Dict[str, Any], ctx: RunContext):
     """Promote after validation (the context is built before the response starts); any failure inside
     the stream is an `error` event with a short message, never an empty stream."""
     try:
-        async for event in _promote_events(run, issue, settings, request, ctx):
+        async for event in _promote_events(run, issue, settings, ctx):
             yield event
     except Exception as e:
         yield _sse({"status": "error", "detail": safe_error(e), "run_id": ctx.run_id})
 
 
-async def _promote_events(run: Dict[str, Any], issue: Dict[str, Any], settings: Dict[str, Any], request: Request,
-                          ctx: RunContext):
-    harness_id = _promote_harness_id(run["run"])
-    use_harness = harness_id is not None and not is_endpoint_configured()
+async def _promote_events(run: Dict[str, Any], issue: Dict[str, Any], settings: Dict[str, Any], ctx: RunContext):
     recorder = _RunRecorder(ctx)
     recorder.ok = True
     written, note = None, None
     try:
         if is_composable(issue) and ctx.tpl.output != "letter":
             yield _sse({"status": "progress", "message": "Writing a suggestion for the promoted finding..."})
-            if use_harness:
-                out = await _promote_with_harness(run["run"], harness_id, recorder, issue)
-            else:
-                out = _PromoteResult()
-                async for event in _promote_with_endpoint(ctx, resolve_simple_assist_client(), settings,
-                                                          recorder, issue, request, out):
-                    yield event
-            written, note = out.issue, out.note
+            out = await _promoted_suggestion(run, issue, _promote_harness_id(run["run"]), settings)
+            _record_suggestion(recorder, out)
+            written = out.issue
+            note = None if has_suggestion(written or {}) else f"No suggestion written: {out.reason or PROMOTE_UNUSABLE}"
     except HTTPException as e:
         note = f"No suggestion written: {e.detail}"
     except Exception as e:
@@ -2430,7 +2341,7 @@ async def _continue_results(st: _HarnessRun, run: Dict[str, Any]):
             st.recorder.summary(letter)
             yield _sse({"status": "letter", "markdown": letter})
     waiting = [i["id"] for i in st.queue if _wants_suggestion(st, i)]
-    if waiting and not st.endpoint_active and not st.stop_event.is_set():
+    if waiting and not st.stop_event.is_set():
         async for event in _written_suggestions(st, waiting):
             yield event
 
@@ -2465,6 +2376,9 @@ async def _continue_stream(run: Dict[str, Any], settings: Dict[str, Any], reques
         recorder.update(status="running")
         yield _run_event(ctx, st.notes)
         _setup_bridge(st)
+        st.session_filtered = bool(meta.get("harness_filtered")) and st.endpoint_active
+        if meta.get("harness_filtered") and not st.session_filtered:
+            recorder.update(harness_filtered=False)  # from here on it reads the chapters as they are
         async for event in _run_harness_turn(st, CONTINUE_PROMPT, st.session_id, keep_issues=True):
             yield event
         async for event in _continue_results(st, run):
@@ -2496,7 +2410,7 @@ async def _continue_stream(run: Dict[str, Any], settings: Dict[str, Any], reques
 
 
 @router.post("/review/runs/{run_id}/held/{issue_id}/promote")
-async def promote_held_issue(run_id: str, issue_id: str, request: Request):
+async def promote_held_issue(run_id: str, issue_id: str):
     """Move a held finding into the queue and write its suggestion (SSE: `issues`, then `complete`)."""
     run = _load_run(run_id)
     issue = next((i for i in run["held"] if i.get("id") == issue_id), None)
@@ -2507,7 +2421,7 @@ async def promote_held_issue(run_id: str, issue_id: str, request: Request):
     if not (harness_id in HARNESS_DESCRIPTORS and not is_endpoint_configured()):
         resolve_simple_assist_client()  # 400 before the stream when no endpoint is configured
     ctx = _context_for_run(run["run"], settings, _promote_harness_id(run["run"]))  # 400/404 before the stream
-    return EventSourceResponse(_promote_stream(run, issue, settings, request, ctx))
+    return EventSourceResponse(_promote_stream(run, issue, settings, ctx))
 
 
 @router.post("/review/runs/{run_id}/continue")
@@ -2642,13 +2556,26 @@ def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, res
         raise RuntimeError(f"{name} exited with code {returncode}: " + ("\n".join(printed[-5:])[:800] or "no output"))
 
 
-def _write_suggestion(run_id: str, issue_id: str, harness_id: str):
+def _require_review_window(settings: Dict[str, Any]) -> int:
+    """The endpoint's context window; HTTPException 400 when it is too small for a review's revisions."""
+    window = get_active_context_window(settings)
+    try:
+        check_review_context(window, settings.get("active_endpoint") or "active")
+    except ReviewContextError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return window
+
+
+def _write_suggestion(run_id: str, issue_id: str, harness_id: Optional[str], settings: Dict[str, Any]):
     """Write suggestion on a saved issue: the review's own suggestion prompt and checks."""
     run = _load_run(run_id)
-    if all(i.get("id") != issue_id for i in run["issues"] + run["held"]):
+    issue = next((i for i in run["issues"] + run["held"] if i.get("id") == issue_id), None)
+    if issue is None:
         raise HTTPException(status_code=404, detail="Review run or issue not found.")
-    out = _write_one_suggestion(run["run"], harness_id, issue_id)
-    log = _log_suggestion(run_id, harness_id, out)
+    if harness_id is None:
+        _require_review_window(settings)
+    out = _write_one_suggestion(run, issue, harness_id, settings, threading.Event())
+    log = _log_suggestion(run_id, out)
     log_id = str(log["id"]) if log and log.get("id") is not None else None
     if out.written:
         return {"issue": out.issue, "log_id": log_id, "log": log}
@@ -2668,7 +2595,8 @@ def review_regenerate_endpoint(payload: ReviewRegenerateRequest):
     """Revise one review suggestion again from the in-editor popover.
 
     Regenerate (no guidance) asks for a different fix; refine carries out the author's guidance.
-    The call sees the same story as Stage 3 compose (the whole chapter or windows around the
+    A saved finding's first suggestion (`run_id` and `issue_id`) is written as the review's own are.
+    Any other call sees the story (the whole chapter or windows around the
     passage, the context files, reference chapters that fit), weighs a few options in its thinking
     and picks one. Thinking that is cut off is retried without thinking, from its notes. The
     revision may change neighbouring words, so the response carries the new span to anchor.
@@ -2680,16 +2608,12 @@ def review_regenerate_endpoint(payload: ReviewRegenerateRequest):
     use_harness = harness_id is not None and not is_endpoint_configured()
     client = None
     first_suggestion = not payload.user_guidance.strip() and not payload.previous_replacement.strip()
-    if use_harness and first_suggestion and payload.run_id and payload.issue_id:
-        return _write_suggestion(payload.run_id, payload.issue_id, harness_id)
+    if first_suggestion and payload.run_id and payload.issue_id:
+        return _write_suggestion(payload.run_id, payload.issue_id, harness_id, settings)
     if use_harness:
         context_window = _harness_context_window(settings, harness_id)
     else:
-        context_window = get_active_context_window(settings)
-        try:
-            check_review_context(context_window, settings.get("active_endpoint") or "active")
-        except ReviewContextError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        context_window = _require_review_window(settings)
         client = resolve_simple_assist_client()
     system_prompt = _load_writing_prompt("review-regenerate.md")
     guidance = payload.user_guidance.strip()

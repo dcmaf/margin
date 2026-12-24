@@ -18,12 +18,13 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from api.services import review_runs
 from api.services.thread_homes import home_dir
 from api.services.file_storage import storage
 from api.services.folder_rules import NON_STORY_FOLDERS, NOT_ESTABLISHED_FOLDERS
+from api.services.harness_privacy import IsPrivate, drop_private_lines
 
 GENERAL = "general"
 TURN_STATUSES = ("ok", "stopped", "cut_short", "watchdog", "failed")
@@ -315,8 +316,10 @@ def _issue_title(issue: Dict[str, Any]) -> str:
 
 
 def decisions_from_other_threads(run_id: str, run: Dict[str, Any], key: str,
-                                 limit: int = DECISIONS_MAX_CHARS, one_line: bool = False) -> str:
-    """Resolutions and agreed decisions from other issues' threads, latest first, within `limit`."""
+                                 limit: int = DECISIONS_MAX_CHARS, one_line: bool = False,
+                                 keep: Optional[Callable[[Dict[str, Any], str], bool]] = None) -> str:
+    """Resolutions and agreed decisions from other issues' threads, latest first, within `limit`.
+    `keep(issue, line)` can leave some out."""
     entries: List[Tuple[str, str]] = []
     for issue in list(run.get("issues") or []) + list(run.get("held") or []):
         iid = issue.get("id")
@@ -331,6 +334,8 @@ def decisions_from_other_threads(run_id: str, run: Dict[str, Any], key: str,
             continue
         detail = note or (decided if decided.lower() != "none" else "")
         line = f'- "{_issue_title(issue)}": {status}{", " + _clip(detail, 90 if one_line else 240) if detail else ""}'
+        if keep is not None and not keep(issue, line):
+            continue
         when = str(resolution.get("at") or summary.get("at") or "")
         entries.append((when, line))
     entries.sort(key=lambda e: e[0], reverse=True)
@@ -363,14 +368,18 @@ def blocked_paths() -> str:
     return ", ".join(str(p) for p in ignored[:30] if isinstance(p, str))
 
 
-def harness_briefing(run_id: str, run: Dict[str, Any], key: str) -> str:
-    """The first-turn briefing for a harness thread (prompts/harness-review-thread.md)."""
+def harness_briefing(run_id: str, run: Dict[str, Any], key: str, is_private: IsPrivate = None,
+                     keep_decision: Optional[Callable[[Dict[str, Any], str], bool]] = None) -> str:
+    """The first-turn briefing for a harness thread (prompts/harness-review-thread.md).
+
+    With `is_private` (a suggestion prompt while an endpoint is on for explicit text) the briefing leaves
+    out decisions and preferences a harness must not see, and the letter, which can quote them."""
     from api.services.assist_helpers import load_simple_prompt
     from api.services.review_templates import render_template
     from api.services.writing_preferences import with_preferences
     meta = run.get("run") or {}
     issue = find_issue(run, key)
-    has_summary = (review_runs.run_dir(run_id) / "summary.md").is_file()
+    has_summary = is_private is None and (review_runs.run_dir(run_id) / "summary.md").is_file()
     values = {
         "run_id": run_id,
         "template_name": meta.get("template_name") or meta.get("template_id") or "Review",
@@ -379,11 +388,11 @@ def harness_briefing(run_id: str, run: Dict[str, Any], key: str) -> str:
         "issue_json": issue_json(issue) if issue else "",
         "general": "yes" if issue is None else "",
         "open_issues": open_issues_list(run) if issue is None else "",
-        "decisions": decisions_from_other_threads(run_id, run, key),
+        "decisions": drop_private_lines(decisions_from_other_threads(run_id, run, key, keep=keep_decision), is_private),
         "blocked": blocked_paths(),
     }
     briefing = render_template(load_simple_prompt("harness-review-thread.md"), values).strip()
-    return with_preferences(briefing, storage.workspace_dir, storage.get_settings())
+    return with_preferences(briefing, storage.workspace_dir, storage.get_settings(), is_private)
 
 
 # Sent with every writing turn: the briefing goes out once, and later turns drift from it.

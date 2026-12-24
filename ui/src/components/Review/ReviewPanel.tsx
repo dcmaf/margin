@@ -57,8 +57,6 @@ export interface ReviewPanelProps {
   thinkingText?: string
   isWorking?: boolean
   elapsedSeconds?: number
-  /** While a review is still writing suggestions: how many have arrived out of those identified */
-  suggestionProgress?: { ready: number; total: number } | null
 }
 
 /** `original` is text a suggestion replaces (struck through); `quote` is a quote with no suggestion. */
@@ -102,7 +100,7 @@ const SEVERITY_CLASS: Record<string, string> = {
   minor: 'text-[var(--text-muted)]',
 }
 
-export function ReviewPanel({ latestReviewLog, onOpenTelemetry, onOpenRunTelemetry, thinkingText: propThinkingText, isWorking = false, elapsedSeconds, suggestionProgress }: ReviewPanelProps) {
+export function ReviewPanel({ latestReviewLog, onOpenTelemetry, onOpenRunTelemetry, thinkingText: propThinkingText, isWorking = false, elapsedSeconds }: ReviewPanelProps) {
   const {
     issues,
     selectedIssueId,
@@ -649,21 +647,6 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
               )}
             </div>
           </div>
-
-          {/* Partial queue: the review is still writing suggestions for issues it has identified */}
-          {isWorking && suggestionProgress && suggestionProgress.ready < suggestionProgress.total && (
-            <div
-              data-testid="review-partial-queue-indicator"
-              className="flex items-center gap-1.5 mx-1 px-2 py-1 rounded-[6px] bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)]"
-            >
-              <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-brown)] shrink-0" />
-              <span>
-                {suggestionProgress.ready} of {suggestionProgress.total} suggestions ready ·{' '}
-                {suggestionProgress.total - suggestionProgress.ready} still being written
-              </span>
-            </div>
-          )}
-
 
           {writingCount > 0 && (
             <div

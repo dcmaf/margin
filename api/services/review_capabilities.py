@@ -14,10 +14,7 @@ from api.services.file_storage import storage
 from api.services.harness_registry import HARNESS_DESCRIPTORS
 from api.services.review_service import (
     CHARS_PER_TOKEN,
-    COMPOSE_BATCH_SIZE,
-    COMPOSE_OUT_PER_FINDING,
     MIN_REVIEW_CONTEXT_TOKENS,
-    compose_think_tokens,
     estimate_tokens,
 )
 
@@ -29,6 +26,9 @@ REFERENCE_RESERVE_TOKENS = 1500
 # Smallest budget a chunked triage call can work in (a ~250-word chunk plus its output)
 MIN_CHUNK_BUDGET_TOKENS = 1200
 WINDOW_MARGIN = 0.95
+# Kept free in a review call for the findings it returns and, on a thinking endpoint, for its thinking
+RESERVED_OUTPUT_TOKENS = 1600
+THINKING_RESERVE_TOKENS = 2800
 SUGGESTED_WINDOWS = (16384, 32768, 65536, 131072, 262144)
 
 FEATURES: Dict[str, Dict[str, Any]] = {
@@ -87,13 +87,12 @@ def system_prompt_tokens() -> int:
 
 
 def thinking_reserve(thinking: bool) -> int:
-    return compose_think_tokens(COMPOSE_BATCH_SIZE, 0) if thinking else 0
+    return THINKING_RESERVE_TOKENS if thinking else 0
 
 
 def review_budget(context_window: int, thinking: bool, system_tokens: Optional[int] = None) -> int:
     system = system_prompt_tokens() if system_tokens is None else system_tokens
-    reserved_output = COMPOSE_OUT_PER_FINDING * COMPOSE_BATCH_SIZE
-    return max(0, int(context_window * WINDOW_MARGIN) - system - reserved_output - thinking_reserve(thinking))
+    return max(0, int(context_window * WINDOW_MARGIN) - system - RESERVED_OUTPUT_TOKENS - thinking_reserve(thinking))
 
 
 def tier_for(budget_tokens: int, chapter_tokens: int, harness: bool, context_window: Optional[int] = None) -> str:

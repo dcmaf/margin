@@ -259,9 +259,8 @@ class TestHarnessMCPReview:
             assert "no output captured" not in body
 
     @pytest.mark.parametrize("bridge", [False, True])
-    def test_harness_review_issues_carry_alternatives(self, test_workspace, bridge):
-        """With an endpoint, alternatives reach the editor in the pipeline's span form. Without one the
-        review only finds problems: a fix it recorded anyway is kept as an idea for the suggestion prompt."""
+    def test_a_fix_the_harness_recorded_is_kept_as_an_idea(self, test_workspace, bridge):
+        """The review only finds problems: a fix it recorded anyway is kept as an idea for the suggestion prompt."""
         client = TestClient(app)
         issue = {
             "chapter": "chapters/01.md", "category": "continuity",
@@ -299,15 +298,8 @@ class TestHarnessMCPReview:
         events = [json.loads(line[len("data: "):]) for line in res.text.splitlines() if line.startswith("data: ")]
         issues = next(e["issues"] for e in events if e.get("status") == "issues")
         assert len(issues) == 1
-        if not bridge:
-            assert not issues[0].get("suggested_replacement") and "alternatives" not in issues[0]
-            assert issues[0]["suggestion_idea"] == "Marcus wore a green coat."
-            return
-        assert issues[0]["alternatives"] == [
-            {"prefix": "", "exact_quote": "Marcus wore a blue coat.", "suffix": "",
-             "suggested_replacement": "Marcus had on his green coat."},
-            {"prefix": "", "exact_quote": "blue coat", "suffix": "", "suggested_replacement": "green coat"},
-        ]
+        assert not issues[0].get("suggested_replacement") and "alternatives" not in issues[0]
+        assert issues[0]["suggestion_idea"] == "Marcus wore a green coat."
 
     def test_bridge_persists_alternatives_and_redacts_explicit_ones_for_the_harness(self, test_workspace):
         import margin_mcp_server

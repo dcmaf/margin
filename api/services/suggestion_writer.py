@@ -1,9 +1,10 @@
-"""Writes review suggestions with an agent harness: one prompt per finding, a few at a time
-(docs/design/review-automation.md, section 1).
+"""Writes review suggestions: one prompt per finding, a few at a time, with an agent harness or
+(`suggestion_endpoint`) the author's endpoint (docs/design/review-automation.md, section 1).
 
 `review_suggest` holds the prompt and the checks. The harness call is passed in, so this module
 starts no process itself. A run on disk is the only shared state: a worker reads its issue there
-before it starts and changes only that issue when it is done.
+before it starts and changes only that issue when it is done. `choose_side` says which of the two
+may write a finding.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from api.services import review_threads as threads
 from api.services.assist_helpers import load_simple_prompt
 from api.services.error_text import safe_error
 from api.services.file_storage import FileStorageService
+from api.services.harness_privacy import IsPrivate, any_private, private_paragraphs, quotes_private
 from api.services.harness_registry import HARNESS_DESCRIPTORS
 from api.services.review_pipeline import is_composable
 from api.services.review_service import CallResult, resolve_file_with_path
@@ -31,12 +33,33 @@ _POLL_S = 0.5
 QUOTE_MISSING = "the quoted text is no longer in the chapter as the review saw it."
 STOPPED = "stopped"
 
+HARNESS, ENDPOINT = "harness", "endpoint"
+#: What a retry says when naming the problem would quote words the harness must not see
+PRIVATE_PROBLEM = "the new wording repeats words the chapter already uses close by."
+
+# The harness threads' own wording (review_threads.DISCUSS_BRIDGE_DIRECTIVE), kept out of the
+# template so that an older customised copy of it can't send the harness to the raw files.
+FILTERED_BRIDGE_DIRECTIVE = (
+    "--- MARGIN MCP BRIDGE ---\n"
+    "The `margin-nsfw-bridge` MCP server is active. To read story files use `margin_get_manifests()`, "
+    "`margin_get_sanitized_document(relative_path)` and `margin_search(query)`, and nothing else: never open or "
+    "search chapter files with your own tools, whatever this message says about reading the chapter. Tags such as "
+    "`[REDACTED: ...]` in what they return stand for finished prose that is kept out of this conversation. They are "
+    "not placeholders, and never belong in your answer.\n"
+    "These tools are connected now and can be called directly.\n"
+    "-------------------------------"
+)
+
 #: (prompt, result, session to continue, whether to fork it). Raises RuntimeError or ValueError.
 HarnessCall = Callable[[str, CallResult, Optional[str], bool], None]
 
 
 class CutOff(RuntimeError):
     """The call was ended by Stop or its time limit, so asking again right away is no use."""
+
+
+class PrivateText(Exception):
+    """The prompt has text a harness must not see, so only the endpoint may write this suggestion."""
 
 
 @dataclass
@@ -48,18 +71,94 @@ class Outcome:
     reason: str = ""
     call_failed: bool = False
     calls: List[Tuple[str, CallResult]] = field(default_factory=list)
+    #: Who wrote it, for telemetry, and the system prompt of an endpoint call
+    model: str = ""
+    system_prompt: str = ""
 
 
-@dataclass
-class SuggestionWriter:
+def _public_issue(issue: Dict[str, Any], is_private: Callable[[str], bool]) -> Dict[str, Any]:
+    """The finding as a harness may see it, its context cut to its own paragraphs. PrivateText when any
+    place it cites is in an explicit paragraph or can't be found, or when its own record (title,
+    diagnosis, the reviewer's idea) has explicit words or quotes such a paragraph."""
+    anchors, private = [], []
+    for anchor in [a for a in issue.get("anchors") or [] if isinstance(a, dict)] or [issue]:
+        place = _locate({"anchors": [{**anchor, "file": anchor.get("file") or review_suggest.issue_file(issue)}]})
+        if place is None or is_private(place.block):
+            raise PrivateText("the passage has explicit text")
+        private += private_paragraphs(place.text, is_private)
+        anchors.append(place.anchor_within({k: anchor.get(k) for k in ("exact_quote", "prefix", "suffix", "role")}))
+    rest = {k: v for k, v in issue.items() if k not in ("anchors", "prefix", "suffix")}
+    if any_private([rest, anchors], is_private) or quotes_private(rest, private):
+        raise PrivateText("the finding has explicit text")
+    return {**rest, "anchors": anchors}
+
+
+def _public_decision(issue: Dict[str, Any], line: str, is_private: Callable[[str], bool]) -> bool:
+    """Whether a harness may read what was settled about another finding. Its words may be gone: then the
+    new wording has to be in the chapter, or there is nothing to tell by."""
+    file = review_suggest.issue_file(issue)
+    new = {"anchors": [{"file": file, "exact_quote": issue.get("suggested_replacement") or ""}]}
+    place = _locate(issue) or _locate(new)
+    return bool(place) and not is_private(place.block) and not is_private(line) and not quotes_private(
+        line, private_paragraphs(place.text, is_private))
+
+
+def harness_prompt(run_id: str, run: Dict[str, Any], issue: Dict[str, Any], target: review_suggest.Target,
+                   bridge: bool = False, is_private: IsPrivate = None) -> str:
+    """What a harness is asked for one finding. With `is_private` (an endpoint is on for explicit text)
+    PrivateText is raised instead of a prompt that has any."""
+    keep = None
+    if is_private is not None:
+        issue = _public_issue(issue, is_private)
+        run = {**run, "issues": [issue if i.get("id") == issue.get("id") else i for i in run["issues"]],
+               "held": [issue if i.get("id") == issue.get("id") else i for i in run["held"]]}
+
+        def keep(other: Dict[str, Any], line: str) -> bool:
+            return _public_decision(other, line, is_private)
+
+    others = review_suggest.others_in_paragraph(issue, run["issues"], target, is_private)
+    prompt = review_suggest.build_prompt(
+        load_simple_prompt("review-suggest.md"), threads.harness_briefing(run_id, run, issue["id"], is_private, keep),
+        issue, target, others, bridge and is_private is None)
+    if is_private is None:
+        return prompt
+    prompt = f"{FILTERED_BRIDGE_DIRECTIVE}\n\n{prompt}"
+    if is_private(prompt):
+        raise PrivateText("the prompt has explicit text")
+    return prompt
+
+
+def choose_side(run_id: str, run: Dict[str, Any], issue: Dict[str, Any], harness_id: Optional[str],
+                is_private: IsPrivate) -> str:
+    """HARNESS or ENDPOINT: who may write this finding's suggestion. Every caller asks here.
+
+    - no harness: the endpoint;
+    - a harness and no endpoint for explicit text (`is_private` is None): the harness;
+    - both: the harness, unless anything its prompt would say is explicit. A passage that can't be found,
+      read or classified goes to the endpoint too."""
+    if not harness_id:
+        return ENDPOINT
+    if is_private is None:
+        return HARNESS
+    try:
+        target = _locate(issue)
+        if target is None:
+            return ENDPOINT
+        harness_prompt(run_id, run, issue, target, is_private=is_private)
+    except PrivateText:
+        return ENDPOINT
+    except Exception as e:  # not cleared, whatever the reason
+        print(f"[Review] Could not classify a passage, so the endpoint writes its suggestion: {type(e).__name__}")
+        return ENDPOINT
+    return HARNESS
+
+
+class WriterBase:
+    """Takes a finding from the run on disk to a stored suggestion; subclasses do the asking."""
     run_id: str
-    harness_id: str
-    call: HarnessCall
     stop: threading.Event
-    storage: FileStorageService  # holds which harness conversation a thread goes on from
-    bridge: bool = False
-    #: The review's own conversation, when it ran on this harness
-    review_session: Optional[str] = None
+    call_name = "the harness call"
+    workers: Optional[int] = None  # None: SUGGESTION_WORKERS
 
     def write(self, issue_id: str) -> Outcome:
         """Ask for one suggestion, check it and store it on the issue."""
@@ -70,7 +169,7 @@ class SuggestionWriter:
         try:
             session, fields = self._ask(issue, run, out)
         except (RuntimeError, ValueError, OSError) as e:
-            out.call_failed, out.reason = True, f"the harness call failed ({safe_error(e)})."
+            out.call_failed, out.reason = True, f"{self.call_name} failed ({safe_error(e)})."
             session, fields = None, {}
         if self.stop.is_set() and not fields:
             out.reason = STOPPED
@@ -88,26 +187,95 @@ class SuggestionWriter:
 
     def _ask(self, issue: Dict[str, Any], run: Dict[str, Any], out: Outcome) -> Tuple[Optional[str], Dict[str, Any]]:
         """(harness conversation, checked fields); the fields are empty when there is a `reason`."""
-        target = self._locate(issue)
+        raise NotImplementedError
+
+    def _continue_in_thread(self, issue_id: str, session: str) -> None:
+        """Only a harness has a conversation to go on from."""
+
+    def _check(self, result: CallResult, issue: Dict[str, Any],
+               asked: review_suggest.Target, final: bool = False) -> Tuple[review_suggest.Checked, bool]:
+        """The answer checked against the chapter as it is now, and whether the passage moved from under it."""
+        now = _locate(issue)
+        if now is None:
+            return review_suggest.Checked(), True
+        checked = review_suggest.check(review_suggest.parse_decision(result.content), now, _read, final)
+        edited = now.text[slice(*now.paragraph)] != asked.text[slice(*asked.paragraph)]
+        return checked, edited and not checked.fields
+
+    def _store(self, out: Outcome, fields: Dict[str, Any]) -> None:
+        def change(issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            if not is_composable(issue) or issue.get("status") not in review_runs.OPEN_STATUSES:
+                return None  # the author dealt with it meanwhile
+            if fields:
+                return review_suggest.with_suggestion(issue, fields)
+            return review_suggest.without_suggestion(issue, out.reason)
+
+        out.issue = review_runs.change_issue(self.run_id, out.issue_id, change)
+        out.written = bool(fields and out.issue)
+
+    def skip(self, issue_id: str, reason: str) -> Outcome:
+        """Say on the issue why nothing was asked for it."""
+        out = Outcome(issue_id, reason=reason)
+        self._store(out, {})
+        return out
+
+
+@dataclass
+class UnavailableWriter(WriterBase):
+    """Stands in for a side that can't be asked at all: says why on each finding."""
+    run_id: str
+    stop: threading.Event
+    reason: str
+
+    def _ask(self, issue: Dict[str, Any], run: Dict[str, Any], out: Outcome) -> Tuple[Optional[str], Dict[str, Any]]:
+        out.reason = self.reason
+        return None, {}
+
+
+@dataclass
+class SuggestionWriter(WriterBase):
+    """Asks a harness."""
+    run_id: str
+    harness_id: str
+    call: HarnessCall
+    stop: threading.Event
+    storage: FileStorageService  # holds which harness conversation a thread goes on from
+    bridge: bool = False
+    #: The review's own conversation, when it ran on this harness
+    review_session: Optional[str] = None
+    model: str = ""
+    #: With an endpoint on for explicit text: the check, and who writes what turns out not to pass it
+    is_private: IsPrivate = None
+    private_writer: Optional[WriterBase] = None
+
+    def write(self, issue_id: str) -> Outcome:
+        try:
+            return super().write(issue_id)
+        except PrivateText as e:  # the passage was edited since the sides were chosen
+            return self.private_writer.write(issue_id) if self.private_writer else self.skip(issue_id, f"{e}.")
+
+    def _ask(self, issue: Dict[str, Any], run: Dict[str, Any], out: Outcome) -> Tuple[Optional[str], Dict[str, Any]]:
+        target = _locate(issue)
         if target is None:
             out.reason = QUOTE_MISSING
             return None, {}
-        others = review_suggest.others_in_paragraph(issue, run["issues"], target)
-        prompt = review_suggest.build_prompt(
-            load_simple_prompt("review-suggest.md"), threads.harness_briefing(self.run_id, run, issue["id"]),
-            issue, target, others, self.bridge)
+        out.model = self.model
+        prompt = harness_prompt(self.run_id, run, issue, target, self.bridge, self.is_private)
         first = self._first_call(prompt, out)
         checked, moved = self._check(first, issue, target)
         if checked.fields or moved or self.stop.is_set():
             out.reason = review_suggest.PASSAGE_CHANGED if moved else checked.problem
             return first.session_id, checked.fields
-        retry = review_suggest.retry_prompt(checked.problem)
+        private = self.is_private is not None and self.is_private(checked.problem)
+        retry = review_suggest.retry_prompt(PRIVATE_PROBLEM if private else checked.problem)
         second = self._call(retry if first.session_id else f"{prompt}\n\n{retry}", out, first.session_id)
         checked, moved = self._check(second, issue, target, final=True)
         out.reason = review_suggest.PASSAGE_CHANGED if moved else checked.problem
         return second.session_id or first.session_id, checked.fields
 
     def _call(self, prompt: str, out: Outcome, session: Optional[str] = None, fork: bool = False) -> CallResult:
+        if self.is_private is not None and self.is_private(prompt):
+            raise PrivateText("the prompt has explicit text")
         result = CallResult()
         out.calls.append((prompt, result))
         try:
@@ -132,33 +300,6 @@ class SuggestionWriter:
                     raise
         return self._call(prompt, out)
 
-    def _locate(self, issue: Dict[str, Any]) -> Optional[review_suggest.Target]:
-        resolved = resolve_file_with_path(review_suggest.issue_file(issue))
-        return review_suggest.locate(issue, resolved[0], _lf(resolved[1])) if resolved else None
-
-    def _check(self, result: CallResult, issue: Dict[str, Any],
-               asked: review_suggest.Target, final: bool = False) -> Tuple[review_suggest.Checked, bool]:
-        """The answer checked against the chapter as it is now, and whether the passage moved from under it."""
-        now = self._locate(issue)
-        if now is None:
-            return review_suggest.Checked(), True
-        checked = review_suggest.check(review_suggest.parse_decision(result.content), now, _read, final)
-        edited = now.text[slice(*now.paragraph)] != asked.text[slice(*asked.paragraph)]
-        return checked, edited and not checked.fields
-
-    # -- storing it ----------------------------------------------------------
-
-    def _store(self, out: Outcome, fields: Dict[str, Any]) -> None:
-        def change(issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-            if not is_composable(issue) or issue.get("status") not in review_runs.OPEN_STATUSES:
-                return None  # the author dealt with it meanwhile
-            if fields:
-                return review_suggest.with_suggestion(issue, fields)
-            return review_suggest.without_suggestion(issue, out.reason)
-
-        out.issue = review_runs.change_issue(self.run_id, out.issue_id, change)
-        out.written = bool(fields and out.issue)
-
     def _continue_in_thread(self, issue_id: str, session: str) -> None:
         """The issue's thread goes on from the conversation that wrote its suggestion, unless it has started."""
         thread_id = threads.thread_session_id(self.run_id, issue_id)
@@ -171,6 +312,11 @@ def _lf(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _locate(issue: Dict[str, Any]) -> Optional[review_suggest.Target]:
+    resolved = resolve_file_with_path(review_suggest.issue_file(issue))
+    return review_suggest.locate(issue, resolved[0], _lf(resolved[1])) if resolved else None
+
+
 def _read(path: str) -> Optional[str]:
     resolved = resolve_file_with_path(path)
     return _lf(resolved[1]) if resolved else None
@@ -180,34 +326,41 @@ def _read(path: str) -> Optional[str]:
 # Several at a time
 # ---------------------------------------------------------------------------
 
-_waiting: Dict[str, Deque[str]] = {}
+#: The queues of each run that is having suggestions written: one per side
+_waiting: Dict[str, List[Deque[str]]] = {}
 _waiting_lock = threading.Lock()
 
 
 def prioritize(run_id: str, issue_id: str) -> bool:
-    """Move an issue the author opened to the front of its run's queue; False when it isn't waiting."""
+    """Move an issue the author opened to the front of the queue it is in; False when it isn't waiting."""
     with _waiting_lock:
-        queue = _waiting.get(run_id)
-        if not queue or issue_id not in queue:
+        queue = next((q for q in _waiting.get(run_id, []) if issue_id in q), None)
+        if queue is None:
             return False
         queue.remove(issue_id)
         queue.appendleft(issue_id)
         return True
 
 
+Publish = Callable[[Optional[Outcome]], None]
+
+
 class SuggestionPool:
-    """Runs a writer over a list of issues on SUGGESTION_WORKERS threads.
+    """Runs a writer over a list of issues on a few threads (the writer's `workers`, else SUGGESTION_WORKERS).
 
     `on_finished` runs once, after the last worker has let go of its process, even when the
     stream that asked for the suggestions is gone by then.
     """
 
-    def __init__(self, writer: SuggestionWriter, issue_ids: Sequence[str], on_finished: Callable[[], None]):
+    #: Say on each issue left in the queue why the pool gave up, not only in the run's notes
+    explains_skipped = False
+
+    def __init__(self, writer: WriterBase, issue_ids: Sequence[str], on_finished: Callable[[], None]):
         self.writer = writer
         self.queue: Deque[str] = deque(issue_ids)
         self.on_finished = on_finished
         self.gave_up = ""
-        self._active = min(SUGGESTION_WORKERS, len(self.queue))
+        self._active = min(getattr(writer, "workers", None) or SUGGESTION_WORKERS, len(self.queue))
         self._failed = 0
         self._succeeded = False
 
@@ -215,62 +368,101 @@ class SuggestionPool:
         with _waiting_lock:
             return self.queue.popleft() if self.queue and not self.writer.stop.is_set() else None
 
-    def _count(self, out: Outcome) -> None:
+    def _count(self, out: Outcome) -> List[str]:
+        """Note how a call went; the issues given up on, when that was one failure too many."""
         with _waiting_lock:
             self._succeeded = self._succeeded or not out.call_failed
             self._failed += out.call_failed
-            if self._failed >= GIVE_UP_AFTER and not self._succeeded and self.queue:
-                self.gave_up = out.reason
-                self.queue.clear()
+            if self._failed < GIVE_UP_AFTER or self._succeeded or not self.queue:
+                return []
+            self.gave_up = out.reason
+            left = list(self.queue)
+            self.queue.clear()
+            return left
 
-    def _work(self, publish: Callable[[Optional[Outcome]], None]) -> None:
+    def _write(self, issue_id: str) -> Outcome:
+        try:
+            return self.writer.write(issue_id)
+        except Exception as e:  # one finding's failure must not end the others
+            return Outcome(issue_id, reason=f"it could not be saved ({safe_error(e)}).")
+
+    def _skip(self, issue_ids: List[str], publish: Publish) -> None:
+        for issue_id in issue_ids if self.explains_skipped else []:
+            try:
+                publish(self.writer.skip(issue_id, self.gave_up))
+            except (OSError, ValueError) as e:
+                print(f"[Review] Could not note a skipped suggestion: {type(e).__name__}")
+
+    def _work(self, publish: Publish) -> None:
         try:
             while (issue_id := self._next()) is not None:
-                try:
-                    out = self.writer.write(issue_id)
-                except Exception as e:  # one finding's failure must not end the others
-                    out = Outcome(issue_id, reason=f"it could not be saved ({safe_error(e)}).")
-                self._count(out)
+                out = self._write(issue_id)
+                left = self._count(out)
                 publish(out)
+                self._skip(left, publish)
         finally:
             with _waiting_lock:
                 self._active -= 1
                 last = self._active == 0
-                if last and _waiting.get(self.writer.run_id) is self.queue:
-                    del _waiting[self.writer.run_id]
+                if last:
+                    self._leave_line()
             if last:
                 self.on_finished()
             publish(None)
 
-    async def run(self, disconnected: Callable[[], Any]) -> AsyncIterator[Outcome]:
-        """Outcomes as they finish. Ends when every worker has; Stop ends them within a moment."""
-        loop, results = asyncio.get_running_loop(), asyncio.Queue()
+    def _leave_line(self) -> None:
+        run_id = self.writer.run_id
+        rest = [q for q in _waiting.get(run_id, []) if q is not self.queue]
+        if rest:
+            _waiting[run_id] = rest
+        else:
+            _waiting.pop(run_id, None)
 
-        def publish(item: Optional[Outcome]) -> None:
-            try:
-                loop.call_soon_threadsafe(results.put_nowait, item)
-            except RuntimeError:
-                pass  # the stream's loop has closed; the outcome is already on disk
-
-        with _waiting_lock:
-            _waiting[self.writer.run_id] = self.queue
+    def start(self, publish: Publish) -> int:
+        """Start the workers and return how many there are; each publishes None as its last item."""
         running = self._active
+        if not running:
+            self.on_finished()
+            return 0
+        with _waiting_lock:
+            _waiting.setdefault(self.writer.run_id, []).append(self.queue)
         executor = ThreadPoolExecutor(max_workers=running, thread_name_prefix="suggest")
         for _ in range(running):
             executor.submit(self._work, publish)
         executor.shutdown(wait=False)
+        return running
+
+    def run(self, disconnected: Callable[[], Any]) -> AsyncIterator[Outcome]:
+        return run_pools([self], disconnected)
+
+
+async def run_pools(pools: Sequence[SuggestionPool], disconnected: Callable[[], Any]) -> AsyncIterator[Outcome]:
+    """Outcomes of all pools as they finish. Ends when every worker has; Stop ends them within a moment."""
+    loop, results = asyncio.get_running_loop(), asyncio.Queue()
+
+    def publish(item: Optional[Outcome]) -> None:
         try:
-            while running:
-                try:
-                    item = await asyncio.wait_for(results.get(), timeout=_POLL_S)
-                except asyncio.TimeoutError:
-                    if await disconnected():
-                        self.writer.stop.set()
-                    continue
-                if item is None:
-                    running -= 1
-                else:
-                    yield item
-        finally:
-            if running:  # the stream was closed: nobody is left to show the rest to
-                self.writer.stop.set()
+            loop.call_soon_threadsafe(results.put_nowait, item)
+        except RuntimeError:
+            pass  # the stream's loop has closed; the outcome is already on disk
+
+    def stop_all() -> None:
+        for pool in pools:
+            pool.writer.stop.set()
+
+    running = sum(pool.start(publish) for pool in pools)
+    try:
+        while running:
+            try:
+                item = await asyncio.wait_for(results.get(), timeout=_POLL_S)
+            except asyncio.TimeoutError:
+                if await disconnected():
+                    stop_all()
+                continue
+            if item is None:
+                running -= 1
+            else:
+                yield item
+    finally:
+        if running:  # the stream was closed: nobody is left to show the rest to
+            stop_all()

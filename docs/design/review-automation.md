@@ -1,6 +1,6 @@
 # Faster, better reviews: design proposal
 
-Status: design agreed, 2026-12-24. Step 1a is built (see [Build order](#build-order)); the rest is not.
+Status: design agreed, 2026-12-24. Steps 1a and 1b are built (see [Build order](#build-order)); the rest is not.
 
 ## Summary
 
@@ -40,9 +40,9 @@ This is one chapter by one author, and some counts are approximate because they 
 
 ## 1. One prompt per suggestion
 
-### What happens today
+### What happened before
 
-Suggestions come from three places:
+This is how it worked until steps 1a and 1b. Suggestions came from three places:
 
 - **During the review.** The harness may record a replacement along with the finding, while it is still reading. With the endpoint on, the bridge's style audit writes some too. Margin doesn't ask for another one.
 - **In one batch afterwards.** Findings without a suggestion go back to the review's own conversation in a single prompt (`_resumed_suggestions`).
@@ -85,7 +85,7 @@ It gets what an issue thread gets, since that is what already works better: the 
 |---|---|
 | Claude Code | Forks the review's conversation, as an issue thread does, so it has already read the chapter |
 | OpenCode, Codex, Antigravity | A new conversation with the same briefing. These have no fork option in Margin, so each one reads the chapter itself |
-| Endpoint | One call per finding through the existing Regenerate path, with the chapter or a window around the passage |
+| Endpoint | One call per finding, with the chapter or a window around the passage. It has a prompt of its own, `review-suggest-endpoint.md`, because an endpoint can't look anything up |
 
 When the author opens the issue, its thread continues the conversation that wrote the suggestion, so "why not cut it?" needs no recap. The suggestion isn't stored as a thread message: that would mark the issue *In discussion* before the author has said anything.
 
@@ -104,6 +104,14 @@ A failed check gets one retry that names the problem. If that fails too, the fin
 With the endpoint on for explicit content, every suggestion the harness didn't record itself goes to the endpoint today, even for passages that aren't explicit. In one run the endpoint had about 17 of 21 suggestions to write and took 211 seconds, more than half of a five-minute review.
 
 Proposed: use the test that already keeps explicit text out of harness prompts (`harness_private_text`). Explicit passages still go only to the endpoint. The rest go to the harness, which reads the filtered chapter as it did during the review. If a passage can't be classified, it goes to the endpoint.
+
+As built in step 1b:
+
+- One function, `choose_side`, decides for reviews, **Continue**, **Write suggestion** and **Promote**. It builds the prompt the harness would get and allows it only if nothing in it is explicit.
+- A paragraph that is partly explicit counts as explicit, and so does a finding that cites one. The harmless-looking words of such a paragraph are kept back too: Margin cuts the context shown with a quote at the paragraph's end, and leaves out decisions and counted phrases that come from it.
+- The limit of five applies to the findings the endpoint has to write, so in a mixed chapter the harness's findings don't use it up.
+- A review that can't attach the filtering bridge stops. A bridge tool whose endpoint call fails no longer hands explicit text to a harness instead.
+- The check goes by words, so it can miss a passage that is only suggestive. Whether the harness keeps to the bridge for reading rests on its instructions, as in reviews and threads.
 
 ### Implementation
 
@@ -341,7 +349,7 @@ Each step can be its own pull request and is useful alone.
 | Step | Contents | Move on when |
 |---|---|---|
 | **1a** (built) | One prompt per finding, cuts, `discuss` and the code checks, for harnesses | Clearly more first suggestions are used on a real chapter |
-| **1b** | The endpoint path, and sending only explicit passages to it | A mixed chapter no longer waits on the endpoint for ordinary passages |
+| **1b** (built) | The endpoint path, and sending only explicit passages to it | A mixed chapter no longer waits on the endpoint for ordinary passages |
 | **2a** | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
 | **2b** | Batch apply and undo | |
 | **3** | The draft check | |

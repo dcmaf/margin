@@ -80,18 +80,14 @@ CHARS_PER_TOKEN = 3.5
 SINGLE_PASS_MAX_WORDS = 1800
 REVIEW_CHUNK_WORDS = 1200
 
-# Findings sent to each compose call
-COMPOSE_BATCH_SIZE = 5
-# Thinking allowance for a compose call (tokens): a base, plus per finding a part for reading its
+# Thinking allowance for a call that writes a suggestion (tokens): a base, plus per finding a part for reading its
 # scene and the pick, and a part per option drafted and judged
 COMPOSE_THINK_BASE_TOKENS = 800
 COMPOSE_THINK_PER_FINDING_TOKENS = 400
 COMPOSE_THINK_PER_OPTION_TOKENS = 250
-# Options per finding, most first. Extra options (above the last step) need full thinking, the
-# story floor, and a batch of at least COMPOSE_MIN_BATCH_FOR_OPTIONS, so they never make the
-# story narrower or the review much slower
+# Options weighed per finding, most first. Those above the last step need full thinking and the story
+# floor, so they never make the story narrower
 COMPOSE_OPTION_STEPS = (4, 3, 2)
-COMPOSE_MIN_BATCH_FOR_OPTIONS = 3
 # A compose call may quote the sentences it is revising this many times before it counts as a loop
 COMPOSE_QUOTE_REPEAT_LIMIT = 6
 # Most thinking from a cut-off compose call carried into its retry as notes
@@ -99,8 +95,6 @@ COMPOSE_NOTES_MAX_CHARS = 12000
 # Sentences either side of each finding when the whole chapter does not fit the compose prompt,
 # widest first; 0 leaves only the flagged sentences (their neighbours are in the finding blocks)
 COMPOSE_WINDOW_STEPS = (48, 24, 12, 6, 2, 0)
-# A compose batch shrinks until it gets at least this share of its full thinking allowance
-COMPOSE_MIN_THINK_SHARE = 0.75
 # Below this a compose call answers without thinking (tokens)
 COMPOSE_MIN_THINK_TOKENS = 300
 
@@ -610,7 +604,7 @@ def run_review_planner(
 
 
 # ---------------------------------------------------------------------------
-# Triage + compose pipeline helpers
+# Triage and suggestion helpers
 #
 # The writer used to read the whole chapter, think, and emit every issue as one
 # JSON blob. Reasoning models echoed the chapter into their thinking and ran out
@@ -619,8 +613,8 @@ def run_review_planner(
 #      model can cite sentences by id instead of copying them.
 #   2. Triage asks for one short pipe-delimited line per finding, as visible
 #      output, so every completed line survives a truncated response.
-#   3. Compose writes diagnosis + replacement for a few findings at a time,
-#      seeing only the cited sentence and its neighbours.
+#   3. Each finding shown gets its suggestion from a call of its own
+#      (suggestion_endpoint, suggestion_writer).
 #   4. exact_quote/prefix/suffix are taken from the source text by the server,
 #      so the model never has to reproduce or count surrounding words.
 # ---------------------------------------------------------------------------
@@ -1119,69 +1113,6 @@ def story_floor_chars(chapter: NumberedChapter, findings: List[TriageFinding]) -
     )
 
 
-def compose_plan(
-    context_window: int,
-    system_chars: int,
-    message: str,
-    context_text: str,
-    chapter: NumberedChapter,
-    findings: List[TriageFinding],
-) -> Tuple[int, int]:
-    """(batch_size, options per finding) for Stage 3.
-
-    With the fewest options, the batch is the largest (up to COMPOSE_BATCH_SIZE) whose thinking
-    keeps most of its full allowance. More options are used only when a batch of at least
-    COMPOSE_MIN_BATCH_FOR_OPTIONS still gets full thinking and the story floor.
-    """
-    min_batch = min(COMPOSE_MIN_BATCH_FOR_OPTIONS, len(findings))
-    for options in COMPOSE_OPTION_STEPS[:-1]:
-        for size in range(min(COMPOSE_BATCH_SIZE, len(findings)), max(min_batch, 1) - 1, -1):
-            sample = findings[:size]
-            prompt = build_compose_user_prompt(message, context_text, chapter, sample, max_options=options)
-            _, think, full_think, story_chars = compose_allowance(
-                context_window, system_chars + len(prompt), size,
-                len(story_windows(chapter, sample, COMPOSE_WINDOW_STEPS[-1])),
-                thinking=True, think_tokens=compose_think_tokens(size, options), options=options,
-            )
-            if think >= full_think and story_chars >= story_floor_chars(chapter, sample):
-                return size, options
-    options = COMPOSE_OPTION_STEPS[-1]
-    for size in range(min(COMPOSE_BATCH_SIZE, len(findings)), 1, -1):
-        sample = findings[:size]
-        prompt = build_compose_user_prompt(message, context_text, chapter, sample, max_options=options)
-        _, think, full_think, _ = compose_allowance(
-            context_window, system_chars + len(prompt), size,
-            len(story_windows(chapter, sample, COMPOSE_WINDOW_STEPS[-1])),
-            thinking=True, think_tokens=compose_think_tokens(size, options), options=options,
-        )
-        if think >= full_think * COMPOSE_MIN_THINK_SHARE:
-            return size, options
-    return 1, options
-
-
-def build_compose_user_prompt(
-    message: str,
-    context_text: str,
-    chapter: NumberedChapter,
-    findings: List[TriageFinding],
-    chapter_text: str = "",
-    reference_chapters_text: str = "",
-    earlier_notes: str = "",
-    notes_max_chars: int = COMPOSE_NOTES_MAX_CHARS,
-    max_options: int = COMPOSE_OPTION_STEPS[-1],
-) -> str:
-    """Show each finding with its sentence (target marked) and one neighbouring sentence each side,
-    after the story text the model needs to keep characters and events straight. `earlier_notes`
-    is the thinking of a cut-off attempt at the same findings, so a retry builds on it."""
-    parts = _story_prompt_parts(message, context_text, chapter, chapter_text, reference_chapters_text)
-    blocks = [_finding_block(chapter, f) for f in findings]
-    parts.append("FINDINGS:\n\n" + "\n\n".join(blocks) + "\n")
-    parts.append(f"MAX_OPTIONS (per finding):\n{max_options}\n")
-    parts.extend(_notes_part(earlier_notes, notes_max_chars))
-    parts.append("Return the JSON object now, one entry per finding you keep.")
-    return "\n".join(parts)
-
-
 def _story_prompt_parts(
     message: str, context_text: str, chapter: NumberedChapter, chapter_text: str, reference_chapters_text: str
 ) -> List[str]:
@@ -1569,43 +1500,6 @@ def parse_review_issues(raw_output: str, max_issues: int) -> List[Dict[str, Any]
 
     return parsed_issues
 
-
-
-def parse_compose_output(raw_output: str) -> Dict[str, Dict[str, Any]]:
-    """Map finding ref -> {diagnosis, revised_passage | suggested_replacement, alternatives?}."""
-    clean = re.sub(r"<think>[\s\S]*?</think>", "", raw_output or "", flags=re.IGNORECASE)
-    clean = re.sub(r"```(?:json)?\s*", "", clean, flags=re.IGNORECASE).replace("```", "")
-    entries: List[Dict[str, Any]] = []
-    start, end = clean.find("{"), clean.rfind("}")
-    if start != -1 and end > start:
-        try:
-            obj = json.loads(clean[start : end + 1])
-            if isinstance(obj, dict) and isinstance(obj.get("issues"), list):
-                entries = [e for e in obj["issues"] if isinstance(e, dict)]
-        except Exception:
-            pass
-    if not entries:
-        entries = _extract_json_objects(clean, "ref")
-
-    out: Dict[str, Dict[str, Any]] = {}
-    for e in entries:
-        ref = str(e.get("ref") or "").strip().strip("[]")
-        if not ref:
-            continue
-        entry = {"diagnosis": str(e.get("diagnosis") or "").strip()}
-        if isinstance(e.get("revised_passage"), str) and e["revised_passage"].strip():
-            entry["revised_passage"] = e["revised_passage"].strip().replace("⟦", "").replace("⟧", "")
-        elif e.get("suggested_replacement") is not None:
-            entry["suggested_replacement"] = str(e["suggested_replacement"]).strip()
-        else:
-            continue
-        alternatives = e.get("alternatives")
-        if isinstance(alternatives, list):
-            entry["alternatives"] = [
-                a.strip().replace("⟦", "").replace("⟧", "") for a in alternatives if isinstance(a, str) and a.strip()
-            ]
-        out[ref] = entry
-    return out
 
 
 def parse_refine_output(raw_output: str) -> Optional[str]:

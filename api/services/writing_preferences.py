@@ -5,7 +5,7 @@ Standard library only: `margin_mcp_server.py` imports it standalone.
 """
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping, Optional
 
 PREFERENCES_REL = "prompts/writing-preferences.md"
 
@@ -48,7 +48,11 @@ def load_preferences(workspace: Path, settings: Mapping[str, Any]) -> str:
     return _clip(text)
 
 
-def with_preferences(prompt: str, workspace: Path, settings: Mapping[str, Any]) -> str:
-    """`prompt` followed by the author's preferences; unchanged when there are none."""
+def with_preferences(prompt: str, workspace: Path, settings: Mapping[str, Any],
+                     is_private: Optional[Callable[[str], bool]] = None) -> str:
+    """`prompt` followed by the author's preferences; unchanged when there are none.
+    `is_private` leaves out the lines a harness must not see while an endpoint is on for explicit text."""
     text = load_preferences(workspace, settings)
+    if is_private is not None:
+        text = "\n".join(line for line in text.split("\n") if not is_private(line)).strip()
     return f"{prompt.rstrip()}\n\n{HEADER}\n{text}" if text else prompt

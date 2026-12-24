@@ -142,14 +142,16 @@ describe('scenes', () => {
 })
 
 describe('estimate', () => {
-  it('counts triage, compose batches and the letter on an endpoint', () => {
-    expect(estimateCalls(template, endpoint, defaultScopePrefs(template))).toBe(1 + 3 + 1)
+  it('counts triage, the suggestions written by themselves and the letter on an endpoint', () => {
+    expect(estimateCalls(template, endpoint, defaultScopePrefs(template))).toBe(1 + 5 + 1)
+    expect(estimateCalls(template, endpoint, { ...defaultScopePrefs(template), show: 2 })).toBe(1 + 2 + 1)
+    expect(estimateCalls({ ...template, output: 'letter' }, endpoint, defaultScopePrefs(template))).toBe(1 + 1)
     expect(estimateCalls(template, endpoint, { ...defaultScopePrefs(template), depth: 'quick' })).toBe(2)
   })
 
   it('adds chunks and a final pass on the chunked tier', () => {
     const chunked = { ...endpoint, tier: 'chunked' as const }
-    expect(estimateCalls(template, chunked, defaultScopePrefs(template))).toBe(3 + 1 + 3 + 1)
+    expect(estimateCalls(template, chunked, defaultScopePrefs(template))).toBe(3 + 1 + 5 + 1)
   })
 
   it('has no estimate for a harness', () => {

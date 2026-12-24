@@ -490,62 +490,6 @@ describe('ReviewPanel sorting', () => {
 })
 
 
-describe('ReviewPanel partial queue indicator', () => {
-  let container: HTMLDivElement
-  let root: Root
-
-  const issue: ReviewIssue = {
-    id: 'iss-1',
-    chapter: 'chapters/chapter-1.md',
-    category: 'style',
-    diagnosis: 'Flat',
-    prefix: 'The ',
-    exact_quote: 'beginning',
-    suffix: ' of',
-    suggested_replacement: 'start',
-    status: 'pending',
-    range: null,
-  }
-
-  beforeEach(() => {
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-    useEditorStore.setState({ currentFilePath: 'chapters/chapter-1.md', openedFiles: [] })
-    useReviewIssueStore.setState({ issues: [issue] })
-  })
-
-  afterEach(() => {
-    act(() => {
-      root.unmount()
-    })
-    container.remove()
-    useReviewIssueStore.setState({ issues: [] })
-  })
-
-  const indicator = () => container.querySelector('[data-testid="review-partial-queue-indicator"]')
-
-  it('shows how many suggestions are still being written while the review runs', () => {
-    act(() => {
-      root.render(<ReviewPanel isWorking suggestionProgress={{ ready: 5, total: 10 }} />)
-    })
-    expect(indicator()?.textContent).toContain('5 of 10 suggestions ready')
-    expect(indicator()?.textContent).toContain('5 still being written')
-  })
-
-  it('hides once every suggestion has arrived or the run has ended', () => {
-    act(() => {
-      root.render(<ReviewPanel isWorking suggestionProgress={{ ready: 10, total: 10 }} />)
-    })
-    expect(indicator()).toBeNull()
-
-    act(() => {
-      root.render(<ReviewPanel isWorking={false} suggestionProgress={null} />)
-    })
-    expect(indicator()).toBeNull()
-  })
-})
-
 describe('ReviewPanel Accept needs a replacement (B1)', () => {
   let container: HTMLDivElement
   let root: Root

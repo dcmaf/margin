@@ -503,7 +503,6 @@ export function SimpleAssist() {
   const [endpointFlyoutPos, setEndpointFlyoutPos] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
   const endpointFlyoutRef = useRef<HTMLDivElement>(null)
   const [showStartReviewModal, setShowStartReviewModal] = useState(false)
-  const [suggestionProgress, setSuggestionProgress] = useState<{ ready: number; total: number } | null>(null)
   const harnessMenuRef = useRef<HTMLDivElement>(null)
   interface ActiveToolRow {
     tool: string
@@ -1552,7 +1551,6 @@ export function SimpleAssist() {
     liveEditor?.commands.syncReviewDecorations?.()
     setSelectedTelemetryLog(null)
     setTelemetryRunId(null)
-    setSuggestionProgress(null)
 
     setReviewError(null)
     setIsWorking(true)
@@ -1693,15 +1691,8 @@ export function SimpleAssist() {
             appendStageHeader('Stage 2: Finding issues')
           } else if (status === 'progress') {
             if (data?.message) {
-              const message = String(data.message)
-              setReviewProgress(message)
-              if (message.startsWith('Stage 3')) {
-                appendStageHeader('Stage 3: Writing suggestions')
-              }
+              setReviewProgress(String(data.message))
             }
-          } else if (status === 'findings') {
-            const total = Number(data.total || 0)
-            setSuggestionProgress(total > 0 ? { ready: issuesReceived, total } : null)
           } else if (status === 'thinking_chunk') {
             const chunk = String(data.chunk || '')
             if (chunk) {
@@ -1744,19 +1735,17 @@ export function SimpleAssist() {
             const hundreds = Math.floor(approxTokens / 100) * 100
             const nextProgress =
               hundreds > 0
-                ? `Stage 3: Writing suggestions (~${hundreds.toLocaleString()} tokens)...`
-                : 'Stage 3: Writing suggestions...'
+                ? `Finding issues (~${hundreds.toLocaleString()} tokens)...`
+                : 'Finding issues...'
             if (useReviewIssueStore.getState().reviewProgress !== nextProgress) {
               setReviewProgress(nextProgress)
             }
           } else if (status === 'issues' && Array.isArray(data.issues)) {
             flushThinkingBuffer(true)
-            // Each compose batch lands in the queue as it arrives, so a later failure keeps it
-            // The other options the review kept become browsable suggestions, so no regenerate is needed
+            // Findings land in the queue before their suggestions are written, so a later failure keeps them
             // Issues carry their placement: held findings go to the Held list, not the queue
             const batch = reviewIssuesFromEvent(data.issues, currentFilePath)
             issuesReceived += batch.filter(i => i.placement !== 'held').length
-            setSuggestionProgress(prev => (prev ? { ...prev, ready: issuesReceived } : prev))
             addReviewIssues(batch)
             const batchEditor = useEditorStore.getState().editor || editor
             if (batchEditor && currentFilePath) {
@@ -1810,7 +1799,7 @@ export function SimpleAssist() {
       if (!streamFinished) {
         throw new Error(
           'The review stopped before finishing: the connection to the server closed (it may have restarted).' +
-            (issuesReceived > 0 ? ` The ${issuesReceived} suggestion(s) received so far are kept.` : '')
+            (issuesReceived > 0 ? ` The ${issuesReceived} issue(s) received so far are kept.` : '')
         )
       }
 
@@ -1849,7 +1838,6 @@ export function SimpleAssist() {
       setActiveInstruction('')
       setStreamingThinkingText('')
       setReviewProgress(null)
-      setSuggestionProgress(null)
     }
   }
 
@@ -2822,7 +2810,6 @@ export function SimpleAssist() {
             thinkingText={streamingThinkingText || reviewThinkingText}
             isWorking={isWorking}
             elapsedSeconds={elapsedSeconds}
-            suggestionProgress={suggestionProgress}
           />
         </div>
       ) : showPlans ? (

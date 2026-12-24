@@ -133,12 +133,12 @@ class FakeClient:
     last_model_used = "fake-model"
     last_thinking_output = ""
 
-    def __init__(self, triage=None, letter=LETTER_TEXT, letter_finish="stop", compose_fn=None):
+    def __init__(self, triage=None, letter=LETTER_TEXT, letter_finish="stop", suggest_fn=None):
         self.calls = []
         self.triage = TRIAGE_LINES if triage is None else triage
         self.letter = letter
         self.letter_finish = letter_finish
-        self.compose_fn = compose_fn
+        self.suggest_fn = suggest_fn
         self.last_usage = {}
         self.last_finish_reason = "stop"
 
@@ -149,7 +149,8 @@ class FakeClient:
             return "triage"
         if "SECTIONS (write each once" in user_prompt:
             return "letter"
-        return "compose"
+        assert "PARAGRAPH the issue is in" in user_prompt
+        return "suggest"
 
     def reply(self, stage: str, user_prompt: str) -> str:
         if stage == "plan":
@@ -161,15 +162,11 @@ class FakeClient:
             return "\n".join(lines[:quota]) + "\nEND"
         if stage == "letter":
             return self.letter
-        refs = re.findall(r"^\[(F\d+)\] sentence:", user_prompt, re.MULTILINE)
-        if self.compose_fn:
-            return self.compose_fn(refs, user_prompt)
-        issues = []
-        for ref in refs:
-            passage = re.search(rf"\[{ref}\] sentence: S\d+\n(?:.*\n)*?passage: (.*)", user_prompt).group(1)
-            revised = re.sub(r"⟦[^⟧]*⟧", "something plainer", passage)
-            issues.append({"ref": ref, "diagnosis": "Plainer.", "revised_passage": revised})
-        return json.dumps({"issues": issues})
+        flagged = re.search(r"<flagged>\n(.*?)\n</flagged>", user_prompt, re.DOTALL).group(1)
+        if self.suggest_fn:
+            return self.suggest_fn(flagged, user_prompt)
+        return json.dumps({"action": "replace", "passage": flagged, "revised": "something plainer", "alternatives": [],
+                           "reason": "Plainer.", "change": "voice", "restates": None})
 
     def generate(self, system_prompt, user_prompt, stream=True, temperature=0.1, max_tokens=None,
                  stop_event=None, reasoning=None, **kwargs):
@@ -212,7 +209,7 @@ def assert_calls_fit(client: FakeClient, window: int):
 # Endpoint pipeline
 # ---------------------------------------------------------------------------
 
-def test_line_edit_run_ranks_holds_composes_presented_and_writes_the_letter(env):
+def test_line_edit_run_ranks_holds_writes_the_letter_and_then_the_suggestions(env):
     client = FakeClient()
     res, events = post_review(env, client, template_id="line-edit", show=2, session_id="rev_test_one",
                               author_focus="the cliché")
@@ -225,9 +222,11 @@ def test_line_edit_run_ranks_holds_composes_presented_and_writes_the_letter(env)
     held = [i for e in of(events, "held") for i in e["held"]]
     assert len(issues) == 2 and all(i["placement"] == "queue" and i["run_id"] == "rev_test_one" for i in issues)
     assert all(h["placement"] == "held" for h in held)
-    # Only presented findings were composed, once, in one batch
-    compose = [c for c in client.calls if c["stage"] == "compose"]
-    assert len(compose) == 1 and len(re.findall(r"^\[F\d+\] sentence", compose[0]["user"], re.MULTILINE)) <= 2
+    # Shown without a suggestion first; then one call for each presented finding and none for the held ones
+    assert not any(i.get("suggested_replacement") for i in issues)
+    suggest = [c for c in client.calls if c["stage"] == "suggest"]
+    assert len(suggest) == len(of(events, "suggestions")[0]["issue_ids"]) == len(of(events, "suggestion")) <= 2
+    assert client.calls[-1]["stage"] == "suggest" and suggest[0]["reasoning"] == "low"
     triage = [c for c in client.calls if c["stage"] == "triage"][0]
     assert triage["reasoning"] == "off" and "MAX_FINDINGS:\n4" in triage["user"]
     assert "REVIEW_CRITERIA:" in triage["user"] and "[ai_patterns]" in triage["user"]
@@ -247,7 +246,7 @@ def test_line_edit_run_ranks_holds_composes_presented_and_writes_the_letter(env)
         tel = rr.get_telemetry("rev_test_one")
     assert run["run"]["status"] == "complete" and run["summary_markdown"].startswith("## Verdict")
     assert len(run["issues"]) == 2 and len(run["held"]) == len(held)
-    assert {s["stage"] for s in tel["stages"]} >= {"metrics", "triage", "rank", "compose", "letter"}
+    assert {s["stage"] for s in tel["stages"]} >= {"metrics", "triage", "rank", "suggest", "letter"}
     assert tel["funnel"] == funnel
 
 
@@ -267,7 +266,7 @@ def test_telemetry_entries_carry_run_fields(env):
 def test_quick_depth_triages_only_and_presents_findings_without_suggestions(env):
     client = FakeClient()
     _res, events = post_review(env, client, template_id="line-edit", show=3, depth="quick")
-    assert not [c for c in client.calls if c["stage"] == "compose"]
+    assert not [c for c in client.calls if c["stage"] == "suggest"]
     issues = [i for e in of(events, "issues") for i in e["issues"]]
     assert issues and all(not i.get("suggested_replacement") for i in issues)
     assert events[-1]["status"] == "complete"
@@ -283,7 +282,7 @@ def test_old_style_request_is_a_freeform_run(env):
     # Freeform keeps today's triage prompt: the request is the goal, no criteria or facts
     assert "AUTHOR_GOAL:\nReview" in triage["user"] and "REVIEW_CRITERIA" not in triage["user"]
     issues = [i for e in of(events, "issues") for i in e["issues"]]
-    assert len(issues) == 1 and issues[0]["suggested_replacement"]
+    assert len(issues) == 1 and of(events, "suggestion")[0]["issue"]["suggested_replacement"]
     assert not of(events, "letter")
     with patch("api.services.review_runs.storage", env.st):
         assert rr.get_run("old-style-1")["run"]["show"] == 3
@@ -401,12 +400,12 @@ def test_detector_trips_on_self_measurement_loops_but_not_one_mention():
     assert detector.check(once) == (False, "")
 
 
-def test_benign_word_count_mentions_do_not_trip_and_compose_never_checks_measures():
+def test_benign_word_count_mentions_do_not_trip_and_suggestions_never_check_measures():
     benign = FILLER + "\n".join(["The opening line, it's 12 words, works.", "The reply is about 14 words.",
                                   "Still 15 words in the middle paragraph.", "Now 16 words remain in the close."])
     assert RepetitionDetector(measure_limit=MEASURE_PHRASE_LIMIT).check(benign) == (False, "")
     loop = FILLER + "\n".join(["Let me recount."] * (MEASURE_PHRASE_LIMIT + 2))
-    assert RepetitionDetector().check(loop) == (False, "")                    # compose/triage: no measure check
+    assert RepetitionDetector().check(loop) == (False, "")                    # triage and suggestions: no measure check
     assert RepetitionDetector(measure_limit=MEASURE_PHRASE_LIMIT).check(loop)[0] is True
 
 
@@ -645,7 +644,7 @@ def test_promote_writes_a_suggestion_and_moves_the_finding_to_the_queue(env):
     issue = of(promoted, "issues")[0]["issues"][0]
     assert issue["id"] == target["id"] and issue["placement"] == "queue" and issue["suggested_replacement"]
     assert promoted[-1]["status"] == "complete" and promoted[-1]["written"] is True
-    assert [c["stage"] for c in client.calls] == ["compose"] and client.calls[0]["max_tokens"]
+    assert [c["stage"] for c in client.calls] == ["suggest"] and client.calls[0]["max_tokens"]
     with patch("api.services.review_runs.storage", env.st):
         run = rr.get_run("rev_promote")
     assert target["id"] in {i["id"] for i in run["issues"]} and target["id"] not in {i["id"] for i in run["held"]}
@@ -673,8 +672,8 @@ def test_promote_in_a_letter_template_moves_the_finding_without_a_suggestion_or_
 
 def test_promote_says_so_when_the_model_writes_no_suggestion(env):
     post_review(env, FakeClient(), template_id="line-edit", show=1, session_id="rev_blank")
-    last = promote_first_held(env, "rev_blank", FakeClient(compose_fn=lambda *a, **k: '{"issues": []}'))
-    assert last["written"] is False and "did not return a usable one" in last["note"]
+    last = promote_first_held(env, "rev_blank", FakeClient(suggest_fn=lambda *a, **k: '{"issues": []}'))
+    assert last["written"] is False and "no JSON object" in last["note"]
 
 
 def test_promote_reports_a_failed_model_call_as_a_failed_call(env):
@@ -683,7 +682,7 @@ def test_promote_reports_a_failed_model_call_as_a_failed_call(env):
     def refuse(*_a, **_k):
         raise RuntimeError("Connection refused by the model server")
 
-    client = FakeClient(compose_fn=refuse)
+    client = FakeClient(suggest_fn=refuse)
     client.generate_to_completion = refuse  # the blocking fallback reaches the same dead server
     last = promote_first_held(env, "rev_down", client)
     assert last["written"] is False and "Connection refused by the model server" in last["note"]
@@ -693,8 +692,8 @@ def test_promote_reports_a_failed_model_call_as_a_failed_call(env):
 def test_promote_says_the_quote_is_gone_and_calls_no_model(env):
     post_review(env, FakeClient(), template_id="line-edit", show=1, session_id="rev_moved")
     client = FakeClient()
-    with patch("api.routers.review.locate_refine_target", return_value=None):
-        last = promote_first_held(env, "rev_moved", client)
+    (env.st.workspace_dir / "chapters/01-call.md").write_text("# The Call\n\nAll new.\n", encoding="utf-8")
+    last = promote_first_held(env, "rev_moved", client)
     assert last["written"] is False and "no longer in the chapter" in last["note"]
     assert client.calls == []
 
@@ -820,30 +819,15 @@ def test_full_depth_harness_writes_each_suggestion_in_a_fork_of_the_review(env):
     assert events[-1]["status"] == "complete"
 
 
-def test_bridge_harness_writes_suggestions_on_the_endpoint(env):
+def test_a_review_does_not_start_a_harness_without_the_bridge_that_filters_the_chapter(env):
     async def fake(argv, cwd, stop_event, queue, extra_env=None):
-        record_issue(env, extra_env["MARGIN_SESSION_ID"], "counted the rings")
-        await queue.put(("done", 0))
+        raise AssertionError("the harness was started")
 
-    client = FakeClient()
-    patches = harness_env(env, {}) + [
-        patch("api.routers.review.run_harness", side_effect=fake),
-        patch("api.routers.review.is_endpoint_configured", return_value=True),
-        patch("api.routers.review.create_ephemeral_mcp_config", return_value=None),
-        patch("api.routers.review.resolve_simple_assist_client", return_value=client),
-    ]
-    for p in patches:
-        p.start()
-    try:
-        res = env.client.post("/api/assist/review", json={
-            "active_file": "chapters/01-call.md", "harness": "claude-code", "template_id": "line-edit", "show": 2})
-    finally:
-        for p in patches:
-            p.stop()
-    events = sse(res.text)
-    assert [c["stage"] for c in client.calls] == ["compose"] and client.calls[0]["max_tokens"]
-    issues = [i for e in of(events, "issues") for i in e["issues"]]
-    assert any(i.get("suggested_replacement") for i in issues)
+    with patch("api.routers.review.create_ephemeral_mcp_config", side_effect=OSError("disk full")):
+        events = run_harness_review(env, fake, bridge=True, session_id="rev_nobridge", template_id="line-edit")
+    assert events[-1]["status"] == "error" and "could not be attached" in events[-1]["detail"]
+    with patch("api.services.review_runs.storage", env.st):
+        assert rr.get_run("rev_nobridge")["run"]["status"] == "failed"
 
 
 # ---------------------------------------------------------------------------
