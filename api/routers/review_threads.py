@@ -153,11 +153,20 @@ def _finish(run_id: str, key: str, record: Dict[str, Any]) -> Dict[str, Any]:
 # Harness turns
 # ---------------------------------------------------------------------------
 
+# A conversation that once ran without the bridge carries a notice that its tools were removed, and
+# the agent believes it over the tools it now has
+BRIDGE_CONNECTED_NOTE = (
+    "These tools are connected now and can be called directly. Ignore any earlier notice in this conversation "
+    "that they were removed or are unavailable; it was about an earlier turn.\n"
+)
+
+
 DISCUSS_BRIDGE_DIRECTIVE = (
     "--- MARGIN MCP BRIDGE ---\n"
     "The `margin-nsfw-bridge` MCP server is active. To read story files use `margin_get_manifests()`, "
     "`margin_get_sanitized_document(relative_path)` and `margin_search(query)`. This is a Discuss turn: "
     "do NOT call `margin_edit_scene` or `margin_draft_scene`, and do not write files any other way.\n"
+    + BRIDGE_CONNECTED_NOTE +
     "-------------------------------\n\n"
 )
 
@@ -166,6 +175,7 @@ WRITE_BRIDGE_DIRECTIVE = (
     "The `margin-nsfw-bridge` MCP server is active. To read story files use `margin_get_manifests()`, "
     "`margin_get_sanitized_document(relative_path)` and `margin_search(query)`. For intimate or sensitive "
     "scene prose changes, use `margin_edit_scene`; for other files you may edit directly.\n"
+    + BRIDGE_CONNECTED_NOTE +
     "-------------------------------\n\n"
 )
 
@@ -175,6 +185,7 @@ NATIVE_BRIDGE_DIRECTIVE = (
     "The `margin-nsfw-bridge` MCP server is active with its search and issue tools only: `margin_get_manifests()`, "
     "`margin_search(query, up_to_chapter=...)`, `margin_add_issue`, `margin_update_issue` and `margin_resolve_issue`. "
     "Read and edit story files with your own tools.\n"
+    + BRIDGE_CONNECTED_NOTE +
     "-------------------------------------------\n\n"
 )
 
