@@ -45,6 +45,7 @@ from api.services.review_templates import (
 )
 from api.services.review_scenes import pick_scenes, review_scenes
 from api.services.suggestion_endpoint import AUTO_SUGGESTIONS
+from api.services.suggestion_writer import relabel, with_current_risks
 
 router = APIRouter(prefix="/api/assist/review", tags=["review-runs"])
 
@@ -82,6 +83,7 @@ class IssuePatch(BaseModel):
     suggestion_reason: Optional[str] = None
     suggestion_error: Optional[str] = None
     cut_context: Optional[Dict[str, Any]] = None
+    risk_override: Optional[str] = None     # the author's own level; null goes back to Margin's
 
 
 # ---------------------------------------------------------------------------
@@ -386,7 +388,8 @@ def list_review_runs():
 
 @router.get("/runs/{run_id}")
 def get_review_run(run_id: str):
-    return _run_call(review_runs.get_run, run_id)
+    run = _run_call(review_runs.get_run, run_id)
+    return {**run, "issues": _run_call(with_current_risks, run_id, run["issues"])}
 
 
 @router.patch("/runs/{run_id}/issues/{issue_id}")
@@ -394,7 +397,8 @@ def patch_review_issue(run_id: str, issue_id: str, payload: IssuePatch):
     patch = payload.model_dump(exclude_unset=True)
     if not patch:
         raise HTTPException(status_code=400, detail="Nothing to update.")
-    return _run_call(review_runs.update_issue, run_id, issue_id, patch)
+    return _run_call(review_runs.update_issue, run_id, issue_id, patch,
+                     lambda before, after: relabel(run_id, before, after, "risk_override" in patch))
 
 
 def _find_run_issue(run_id: str, issue_id: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:

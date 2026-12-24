@@ -31,11 +31,12 @@ OPEN_STATUSES = ("pending", "in_discussion", "stale", "affected")
 PLACEMENTS = ("queue", "held")
 RUN_STATUSES = ("running", "complete", "stopped", "failed")
 ISSUE_KINDS = ("span", "passage", "chapter", "cross_file")
+RISK_LEVELS = ("low", "medium", "high")
 SUGGESTION_ACTIONS = ("replace", "cut", "discuss")  # an issue without one (older runs) is a `replace`
 PATCHABLE_FIELDS = (
     "status", "placement", "resolution", "suggested_replacement", "anchors", "history", "history_index", "thread_id",
     "diagnosis", "title", "severity", "parent_issue_id", "affected_by_issue_id", "metric",
-    "suggestion_action", "suggestion_reason", "suggestion_error", "cut_context",
+    "suggestion_action", "suggestion_reason", "suggestion_error", "cut_context", "risk_override",
 )
 RUN_META_FIELDS = (
     "run_id", "template_id", "template_name", "template_source", "template_hash", "target", "scope",
@@ -378,6 +379,8 @@ def _validate_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Invalid metric")
     if clean.get("suggestion_action") is not None and clean["suggestion_action"] not in SUGGESTION_ACTIONS:
         raise ValueError("Invalid suggestion_action")
+    if clean.get("risk_override") is not None and clean["risk_override"] not in RISK_LEVELS:
+        raise ValueError("Invalid risk_override")
     if clean.get("cut_context") is not None and not isinstance(clean["cut_context"], dict):
         raise ValueError("Invalid cut_context")
     if "severity" in clean and clean["severity"] not in ("minor", "major", "critical"):
@@ -391,14 +394,17 @@ def _validate_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
-def update_issue(run_id: str, issue_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
-    """Apply an allowed patch to one issue; a placement change moves it between the lists."""
+def update_issue(run_id: str, issue_id: str, patch: Dict[str, Any],
+                 finish: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Apply an allowed patch to one issue; a placement change moves it between the lists.
+    `finish(before, after)` gives the issue to store, so what follows from a change is saved with it."""
     clean = _validate_patch(patch)
     with _lock:
         _load_meta(run_id)
         data = _load_issues(run_id)
         where, idx = _find_issue(data, issue_id)
-        issue = dict(data[where][idx])
+        before = data[where][idx]
+        issue = dict(before)
         issue.update(clean)
         if str(clean.get("suggested_replacement") or "").strip() and "suggestion_action" not in clean \
                 and issue.get("suggestion_action"):
@@ -407,6 +413,8 @@ def update_issue(run_id: str, issue_id: str, patch: Dict[str, Any]) -> Dict[str,
             _mirror_legacy(issue)
         target = issue.get("placement") if issue.get("placement") in PLACEMENTS else where
         issue["placement"] = target
+        if finish is not None:
+            issue = finish(before, issue)
         del data[where][idx]
         if target == where:
             data[where].insert(idx, issue)

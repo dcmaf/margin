@@ -50,5 +50,5 @@ ANSWER with this JSON object and nothing after it:
 - `revised`: an empty string for `cut` and `discuss`.
 - `alternatives`: up to two other wordings for the same `passage` that take a genuinely different approach. Use `[]` when there is only one sensible fix, and for `discuss`.
 - `reason`: one plain sentence for the author. For `discuss`, say what has to be decided first.
-- `change`: the kind of fix: `grammar`, `stock_phrase`, `filler`, `restated`, `rhythm`, `voice`, `image`, `dialogue`, `fact`, `motive` or `structure`.
+- `change`: the kind of fix: `grammar`, `stock_phrase`, `filler`, `restated`, `rhythm`, `voice`, `image`, `dialogue`, `fact`, `motive` or `structure`. When two fit, name the later one in this list. Use `restated` whenever the passage tells the reader something the story already says elsewhere. A word or phrase that is only used too often is not `restated`: name what the fix does, such as `filler` or `rhythm`.
 - `restates`: only when `change` is `restated`: `{"quote": "the words that already say it, copied exactly", "file": "the file they are in"}`. Otherwise `null`.

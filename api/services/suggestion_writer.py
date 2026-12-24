@@ -15,14 +15,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
-from api.services import review_runs, review_suggest
+from api.services import review_history, review_risk, review_runs, review_suggest
 from api.services import review_threads as threads
 from api.services.assist_helpers import load_simple_prompt
 from api.services.error_text import safe_error
 from api.services.file_storage import FileStorageService
-from api.services.harness_privacy import IsPrivate, any_private, private_paragraphs, quotes_private
+from api.services.harness_privacy import IsPrivate, any_private, fail_closed, private_paragraphs, quotes_private
 from api.services.harness_registry import HARNESS_DESCRIPTORS
-from api.services.review_pipeline import is_composable
+from api.services.review_pipeline import has_suggestion, harness_private_text, is_composable
 from api.services.review_service import CallResult, resolve_file_with_path
 
 SUGGESTION_WORKERS = 3
@@ -203,11 +203,15 @@ class WriterBase:
         return checked, edited and not checked.fields
 
     def _store(self, out: Outcome, fields: Dict[str, Any]) -> None:
+        target_file = str((review_runs.get_run(self.run_id)["run"] or {}).get("target") or "") if fields else ""
+        settled = review_history.load_settled(target_file) if target_file else []
+
         def change(issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if not is_composable(issue) or issue.get("status") not in review_runs.OPEN_STATUSES:
                 return None  # the author dealt with it meanwhile
             if fields:
-                return review_suggest.with_suggestion(issue, fields)
+                suggested = review_suggest.with_suggestion(issue, fields)
+                return {**suggested, **risk_of(suggested, target_file, settled)}
             return review_suggest.without_suggestion(issue, out.reason)
 
         out.issue = review_runs.change_issue(self.run_id, out.issue_id, change)
@@ -315,6 +319,49 @@ def _lf(text: str) -> str:
 def _locate(issue: Dict[str, Any]) -> Optional[review_suggest.Target]:
     resolved = resolve_file_with_path(review_suggest.issue_file(issue))
     return review_suggest.locate(issue, resolved[0], _lf(resolved[1])) if resolved else None
+
+
+def risk_of(issue: Dict[str, Any], target_file: str,
+            settled: Sequence[review_history.SettledIssue]) -> Dict[str, Any]:
+    """How risky the issue's suggestion is in its chapter as saved now. A failure to check is High."""
+    try:
+        place = _locate(issue)
+        if place is None:
+            return review_risk.unchecked()
+        fix = review_risk.Fix(issue, place.path, place.text, place.start, place.end, target_file)
+        return review_risk.assess(fix, fail_closed(harness_private_text(True)), settled)
+    except (OSError, ValueError) as e:
+        print(f"[Review] Could not check a suggestion's risk: {type(e).__name__}")
+        return review_risk.unchecked()
+
+
+def relabel(run_id: str, before: Dict[str, Any], after: Dict[str, Any], keep_own: bool = False) -> Dict[str, Any]:
+    """`after` with a fresh level when a patch changed the wording of a labelled suggestion.
+    A level the author chose was for the old wording, so it goes too, unless it came with the new (`keep_own`)."""
+    if not after.get("risk"):
+        return after
+    if review_risk.wording(before) == review_risk.wording(after):
+        return with_current_risks(run_id, [after])[0]
+    dropped = ("risk", "risk_reasons") if keep_own else ("risk", "risk_reasons", "risk_override")
+    bare = {k: v for k, v in after.items() if k not in dropped}
+    if not has_suggestion(after):
+        return bare
+    if after.get("status") not in review_runs.OPEN_STATUSES and _locate(after) is None:
+        return bare  # edited and accepted in one go: the chapter no longer has the words it replaced
+    target_file = str((review_runs.get_run(run_id)["run"] or {}).get("target") or "")
+    return {**bare, **risk_of(bare, target_file, review_history.load_settled(target_file) if target_file else [])}
+
+
+def with_current_risks(run_id: str, issues: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The issues with each open suggestion's level worked out again: the text around it may have changed."""
+    def is_labelled(issue: Dict[str, Any]) -> bool:
+        return bool(issue.get("risk")) and issue.get("status") in review_runs.OPEN_STATUSES
+
+    if not any(map(is_labelled, issues)):
+        return list(issues)
+    target_file = str((review_runs.get_run(run_id)["run"] or {}).get("target") or "")
+    settled = review_history.load_settled(target_file) if target_file else []
+    return [{**i, **risk_of(i, target_file, settled)} if is_labelled(i) else i for i in issues]
 
 
 def _read(path: str) -> Optional[str]:

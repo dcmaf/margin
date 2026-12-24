@@ -137,7 +137,8 @@ def update_run_issue(run_id: str, issue_id: str, patch: Dict[str, Any]) -> Dict[
     allowed = {k: v for k, v in (patch or {}).items() if k in ("status", "diagnosis", "anchors", "title", "severity")}
     if not allowed:
         raise ValueError("No valid patch fields provided.")
-    updated = review_runs.update_issue(run_id, issue_id, allowed)
+    from api.services.suggestion_writer import relabel  # imports this package's thread modules itself
+    updated = review_runs.update_issue(run_id, issue_id, allowed, lambda before, after: relabel(run_id, before, after))
     return {"status": "updated", "issue": updated}
 
 

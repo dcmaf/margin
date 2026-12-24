@@ -13,6 +13,7 @@ import type {
   ReviewIssue,
   Restated,
   ReviewSourceRef,
+  RiskLevel,
   SuggestionAction,
   SuggestionVersion,
 } from '../stores/reviewIssueStore'
@@ -48,6 +49,7 @@ export const ISSUE_PLACEMENTS: readonly IssuePlacement[] = ['queue', 'held']
 export const ISSUE_ORIGINS: readonly IssueOrigin[] = ['review', 'mechanical', 'thread', 'author']
 export const ANCHOR_ROLES: readonly AnchorRole[] = ['primary', 'occurrence', 'evidence']
 export const SUGGESTION_ACTIONS: readonly SuggestionAction[] = ['replace', 'cut', 'discuss']
+export const RISK_LEVELS: readonly RiskLevel[] = ['low', 'medium', 'high']
 const VERSION_SOURCES: readonly SuggestionVersion['source'][] = ['original', 'alternative', 'regenerate', 'refine']
 
 /** Forward slashes only, so Windows-style paths compare equal to POSIX ones. */
@@ -273,6 +275,7 @@ export function withVersion(issue: ReviewIssue, version: SuggestionVersion): Rev
     suggestionAction: version.action ?? (issue.suggestionAction ? 'replace' : undefined),
     suggestionReason: version.reason,
     suggestionError: undefined,
+    riskOverride: undefined, // was for the wording shown before
   }
 }
 
@@ -412,6 +415,13 @@ function readDecisionFields(raw: JsonRecord): Partial<ReviewIssue> {
   if (change) out.change = change
   const restates = restatesFromUnknown(raw.restates)
   if (restates) out.restates = restates
+  const risk = readOptionalEnum(raw.risk, RISK_LEVELS)
+  if (risk) {
+    out.risk = risk
+    out.riskReasons = readStringArray(pick(raw, 'riskReasons', 'risk_reasons'))
+    const own = readOptionalEnum(pick(raw, 'riskOverride', 'risk_override'), RISK_LEVELS)
+    if (own) out.riskOverride = own
+  }
   const cutContext = cutContextFromUnknown(pick(raw, 'cutContext', 'cut_context'))
   if (cutContext) out.cutContext = cutContext
   return out

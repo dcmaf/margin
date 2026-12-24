@@ -34,6 +34,7 @@ import { toast } from '../../stores/toastStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
 import { canAcceptIssue, hasSuggestedReplacement, hasSuggestion, isCut, issueFromApi } from '../../lib/reviewIssueMigration'
 import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
+import { RiskLabel } from './RiskLabel'
 import { getSurroundingSnippet } from './reviewContextExtractor'
 import { useThreadStore } from '../../stores/threadStore'
 
@@ -818,6 +819,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
           >
             {activeIssue.category || 'Review'}
           </span>
+          <RiskLabel issue={activeIssue} />
           {isStale && (
             <span className="px-1.5 py-0.2 rounded text-[9.5px] font-medium bg-[color-mix(in_srgb,var(--accent-brown)_10%,transparent)] text-[var(--accent-brown)] border border-[color-mix(in_srgb,var(--accent-brown)_20%,transparent)]">
               Stale

@@ -15,7 +15,7 @@ import {
   ExternalLink,
   MessagesSquare,
 } from 'lucide-react'
-import { useReviewIssueStore, type ReviewIssue, type ReviewSourceRef } from '../../stores/reviewIssueStore'
+import { useReviewIssueStore, type RiskLevel, type ReviewIssue, type ReviewSourceRef } from '../../stores/reviewIssueStore'
 import { useEditorStore, type FileEntry } from '../../stores/editorStore'
 import { caretPosition } from '../../lib/reviewCut'
 import { isClosedIssue, visibleQueueIssues } from '../../lib/queueView'
@@ -48,6 +48,8 @@ import { QueueCardLocations } from './IssueLocations'
 import { isMultiLocation, issueLocations } from '../../lib/issueLocations'
 import { goToIssueLocation, resolvePrimaryRange } from '../../lib/issueNavigation'
 import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
+import { RiskFilter, RiskLabel } from './RiskLabel'
+import { countRisks, withRisk } from '../../lib/reviewRisk'
 
 export interface ReviewPanelProps {
   latestReviewLog?: AssistLogEntry | null
@@ -229,6 +231,9 @@ export function ReviewPanel({ latestReviewLog, onOpenTelemetry, onOpenRunTelemet
 
   const [collapsedChapters, setCollapsedChapters] = useState<Record<string, boolean>>({})
   const [hideClosed, setHideClosed] = useHideClosedIssues()
+  // Kept with its run, so another review opens unfiltered
+  const [riskChoice, setRiskChoice] = useState<{ run: string | null; level: RiskLevel | null }>({ run: null, level: null })
+  const riskFilter = riskChoice.run === activeRunId ? riskChoice.level : null
   const { folded, toggle: toggleFolded, setAll: setFolded } = useFoldedIssues(activeRunId)
   const [hoveredSnippet, setHoveredSnippet] = useState<HoveredSnippet | null>(null)
   const [showClearModal, setShowClearModal] = useState(false)
@@ -299,12 +304,16 @@ export function ReviewPanel({ latestReviewLog, onOpenTelemetry, onOpenRunTelemet
   }, [shownIssues])
 
   // Filter issues by selected category
-  const filteredIssues = useMemo(() => {
+  const categoryIssues = useMemo(() => {
     if (!selectedCategory || selectedCategory === 'all') return shownIssues
     return shownIssues.filter(
       i => (i.category ? i.category.toLowerCase() : 'other') === selectedCategory.toLowerCase()
     )
   }, [shownIssues, selectedCategory])
+
+  // A level with nothing left in it stops filtering, so the queue never looks empty when it isn't
+  const activeRisk = riskFilter && countRisks(categoryIssues)[riskFilter] > 0 ? riskFilter : null
+  const filteredIssues = useMemo(() => withRisk(categoryIssues, activeRisk), [categoryIssues, activeRisk])
 
 function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number {
   if (issue.range && typeof issue.range.from === 'number') {
@@ -753,6 +762,7 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                 </button>
               )
             })}
+            <RiskFilter issues={categoryIssues} selected={activeRisk} onSelect={level => setRiskChoice({ run: activeRunId, level })} />
             <QueueViewControls
               closedCount={closedCount}
               hideClosed={hideClosed}
@@ -884,6 +894,7 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                               {issue.severity && (
                                 <span className={`normal-case font-normal ${SEVERITY_CLASS[issue.severity] ?? ''}`}>· {issue.severity}</span>
                               )}
+                              <RiskLabel issue={issue} />
                             </span>
                             {(() => {
                               const issuePendingCs = Object.values(changesets).filter(

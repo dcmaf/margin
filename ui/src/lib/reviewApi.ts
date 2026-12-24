@@ -1,6 +1,6 @@
 import { API_BASE } from './api'
 import { streamSSE } from './stream-sse'
-import type { IssueAnchor, IssueKind, IssuePlacement, IssueSeverity, IssueStatus, ReviewIssue, SuggestionAction, SuggestionVersion } from '../stores/reviewIssueStore'
+import type { IssueAnchor, IssueKind, IssuePlacement, IssueSeverity, IssueStatus, ReviewIssue, RiskLevel, SuggestionAction, SuggestionVersion } from '../stores/reviewIssueStore'
 import type { CutContext } from './reviewCut'
 import { anchorToApi, issueFromApi, issuesFromApi, unwrapIssueRecord } from './reviewIssueMigration'
 import {
@@ -243,6 +243,8 @@ export interface IssuePatch {
   suggestionError?: string | null
   /** The text beside an applied cut, to find its place again; null once the words are back. */
   cutContext?: CutContext | null
+  /** The author's own risk level; null goes back to Margin's. */
+  riskOverride?: RiskLevel | null
 }
 
 // ── Errors ───────────────────────────────────────────────────────
@@ -589,6 +591,7 @@ export function issuePatchToApi(patch: IssuePatch): JsonRecord {
   if (patch.suggestionReason !== undefined) out.suggestion_reason = patch.suggestionReason
   if (patch.suggestionError !== undefined) out.suggestion_error = patch.suggestionError
   if (patch.cutContext !== undefined) out.cut_context = patch.cutContext
+  if (patch.riskOverride !== undefined) out.risk_override = patch.riskOverride
   return out
 }
 

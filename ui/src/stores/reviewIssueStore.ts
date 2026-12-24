@@ -41,6 +41,7 @@ import {
 } from '../lib/reviewApi'
 import { createPatchQueue, type QueuedPatch } from '../lib/reviewPatchQueue'
 import { sanitizeScopePrefsMap, type ScopePrefs } from '../lib/reviewScope'
+import { isClosedIssue } from '../lib/queueView'
 import { nextHeldToPromote, SHOW_MORE_COUNT } from '../lib/reviewQueue'
 import { asRecord, readBoolean, readOptionalString, readString, readStringArray } from '../lib/reviewJson'
 import { useEditorStore } from './editorStore'
@@ -112,6 +113,8 @@ export interface IssueMetric {
   threshold?: number
 }
 
+export type RiskLevel = 'low' | 'medium' | 'high'
+
 /** The words that already say what a passage restates, and whether Margin found them in that file. */
 export interface Restated {
   file: string
@@ -166,6 +169,11 @@ export interface ReviewIssue {
   /** What kind of fix it is (`stock_phrase`, `restated`, …), as the suggestion's writer put it. */
   change?: string
   restates?: Restated
+  /** How safe the suggestion is to apply without a closer look, and what decided it. */
+  risk?: RiskLevel
+  riskReasons?: string[]
+  /** The author's own level, used instead of `risk`. */
+  riskOverride?: RiskLevel | null
   /** The text beside an applied cut: how its place is found after a reload. */
   cutContext?: CutContext | null
   placement?: IssuePlacement
@@ -345,6 +353,10 @@ export interface ReviewState {
   applyServerIssue: (issue: ReviewIssue) => void
   /** Takes in a recounted issue: fresh occurrences, count and title replace the old ones. */
   applyRecount: (issue: ReviewIssue) => void
+  /** Takes the level the backend gave a new wording, if that wording is still the one shown. */
+  applyServerRisk: (runId: string, incoming: ReviewIssue) => void
+  /** The author's own risk level for an issue; null goes back to Margin's. */
+  setRiskOverride: (id: string, level: RiskLevel | null) => void
   updateIssueReplacement: (
     id: string,
     newReplacement: string,
@@ -479,7 +491,10 @@ function isPermanentPatchError(err: unknown): boolean {
 
 const patchQueue = createPatchQueue({
   delayMs: PATCH_DEBOUNCE_MS,
-  send: (runId, issueId, patch, opts) => patchIssue(runId, issueId, patch, opts),
+  send: async (runId, issueId, patch, opts) => {
+    const saved = await patchIssue(runId, issueId, patch, opts)
+    if (saved && patch.suggestedReplacement !== undefined) useReviewIssueStore.getState().applyServerRisk(runId, saved)
+  },
   onError: (err, runId, issueId) => {
     console.warn(`Could not save review change for ${issueId} in run ${runId}:`, err)
   },
@@ -509,10 +524,18 @@ function spanPatch(issue: ReviewIssue): IssuePatch {
     anchors: issueAnchors(issue),
     ...(issue.history ? { history: issue.history } : {}),
     ...(issue.historyIndex !== undefined ? { historyIndex: issue.historyIndex } : {}),
+    ...(issue.risk ? { riskOverride: issue.riskOverride ?? null } : {}),
     ...(issue.suggestionAction
       ? { suggestionAction: issue.suggestionAction, suggestionReason: issue.suggestionReason ?? null }
       : {}),
   }
+}
+
+/** `incoming` is still about the wording on screen: a level for an earlier wording says nothing about this one. */
+function sameWording(issue: ReviewIssue, incoming: ReviewIssue, runId: string): boolean {
+  return issue.id === incoming.id && issue.runId === runId &&
+    issue.suggested_replacement === incoming.suggested_replacement && issue.exact_quote === incoming.exact_quote &&
+    issue.suggestionAction === incoming.suggestionAction
 }
 
 /** A finished suggestion, taken from the backend's copy of the issue; the author's own changes stay. */
@@ -535,6 +558,9 @@ function withServerSuggestion(existing: ReviewIssue, incoming: ReviewIssue): Rev
     suggestionError: incoming.suggestionError,
     change: incoming.change,
     restates: incoming.restates,
+    risk: incoming.risk,
+    riskReasons: incoming.riskReasons,
+    riskOverride: incoming.riskOverride,
     range: null,
   }
 }
@@ -1129,6 +1155,22 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     persistState(get())
   },
 
+  applyServerRisk: (runId: string, incoming: ReviewIssue) => {
+    if (!get().issues.some(i => sameWording(i, incoming, runId))) return
+    set(state => ({
+      issues: state.issues.map(i => sameWording(i, incoming, runId)
+        ? { ...i, risk: incoming.risk, riskReasons: incoming.riskReasons }
+        : i),
+    }))
+    persistState(get())
+  },
+
+  setRiskOverride: (id: string, level: RiskLevel | null) => {
+    set(state => ({ issues: state.issues.map(i => (i.id === id ? { ...i, riskOverride: level } : i)) }))
+    queuePatch(get().issues.find(i => i.id === id), { riskOverride: level })
+    persistState(get())
+  },
+
   applyRecount: (incoming: ReviewIssue) => {
     const existing = get().issues.find(i => i.id === incoming.id)
     if (!existing) return
@@ -1179,6 +1221,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
         return {
           ...moved,
           suggested_replacement: newReplacement,
+          riskOverride: undefined, // was for the old wording
           // The author's own words settle what was still to be decided
           ...(iss.suggestionAction === 'discuss' && newReplacement.trim()
             ? { suggestionAction: 'replace' as const, suggestionReason: undefined }
@@ -1698,3 +1741,26 @@ function bindToLinkedFolder() {
 }
 bindToLinkedFolder()
 useSettingsStore.subscribe(bindToLinkedFolder)
+
+/** A risk label depends on the text around its passage, so a chapter that was saved gets its labels again. */
+async function refreshRisks(path: string) {
+  const { activeRunId, issues } = useReviewIssueStore.getState()
+  const isOpen = (i: ReviewIssue) => Boolean(i.risk) && !isClosedIssue(i) && pathsMatch(i.chapter, path)
+  if (!activeRunId || !issues.some(isOpen)) return
+  try {
+    const { issues: current } = await getRun(activeRunId)
+    const open = new Set(useReviewIssueStore.getState().issues.filter(isOpen).map(i => i.id))
+    for (const issue of current) {
+      if (open.has(issue.id) && issue.risk) useReviewIssueStore.getState().applyServerRisk(activeRunId, issue)
+    }
+  } catch (err) {
+    console.warn('Could not refresh the risk labels:', err)
+  }
+}
+
+useEditorStore.subscribe((state, prev) => {
+  const path = state.currentFilePath
+  if (!path || state.openedFiles === prev.openedFiles) return
+  const saved = (s: typeof state) => s.openedFiles.find(f => f.path === path)?.originalContent
+  if (saved(prev) !== undefined && saved(state) !== saved(prev)) void refreshRisks(path)
+})

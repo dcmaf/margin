@@ -1,6 +1,6 @@
 # Faster, better reviews: design proposal
 
-Status: design agreed, 2026-12-24. Steps 1a and 1b are built (see [Build order](#build-order)); the rest is not.
+Status: design agreed, 2026-12-24. Steps 1a, 1b and 2a are built (see [Build order](#build-order)); the rest is not.
 
 ## Summary
 
@@ -184,6 +184,17 @@ So the level depends on where the words in `restates` are:
 
 Margin measures this from the text, using the paragraphs and scene breaks in the file (`split_scenes` already finds these), and doesn't take the model's word for it. The other rules still apply on top, so a repeat inside dialogue is never Low, even beside the original.
 
+#### As built in step 2a
+
+- `review_risk.py` sets the level when a suggestion is stored. Regenerating, editing or stepping to another version gives the new wording a level of its own and drops the author's, which was for the old one.
+- *At least Medium* is a floor, so a `dialogue` fix that changes dialogue stays Medium. The rules for long changes, critical findings and settled passages each add a level. The rule for cuts of more than one sentence does too.
+- A cut that names what it repeats is judged by that distance, even when the model calls it `filler`.
+- Until rulings exist (change 4), "already ruled on" means that an earlier finding about the same words was dismissed or resolved.
+- Added to the *at least Medium* rules: new wording that drops a name, number or time, or adds or removes a "not", and anything from Regenerate or Refine, whose kind of change was never named.
+- A chapter passage that can't be found or checked is High.
+- Levels are worked out again when a review is opened and when its chapter is saved, because a cut is no longer Low once the sentence it repeats is gone. Step 2b still has to check each fix right before it is applied.
+- A name is recognised by its capital, so a new one that starts a sentence and is nowhere else in the chapter is missed. So is a new place without a capital.
+
 ### Applying a batch
 
 1. When suggestions are ready, the queue shows **Apply 6 low-risk fixes**.
@@ -350,7 +361,7 @@ Each step can be its own pull request and is useful alone.
 |---|---|---|
 | **1a** (built) | One prompt per finding, cuts, `discuss` and the code checks, for harnesses | Clearly more first suggestions are used on a real chapter |
 | **1b** (built) | The endpoint path, and sending only explicit passages to it | A mixed chapter no longer waits on the endpoint for ordinary passages |
-| **2a** | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
+| **2a** (built) | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
 | **2b** | Batch apply and undo | |
 | **3** | The draft check | |
 | **4** | Rulings: the card first, then reading them in reviews | |
