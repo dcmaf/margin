@@ -29,6 +29,11 @@ def _clip(text: str) -> str:
     return text[:cut if cut > 0 else MAX_CHARS].rstrip()
 
 
+def read_length(raw: str) -> int:
+    """How much of MAX_CHARS a file with this text takes up."""
+    return len(_COMMENT.sub("", raw).strip())
+
+
 def load_preferences(workspace: Path, settings: Mapping[str, Any]) -> str:
     """The preferences text, or "" when the file is missing, blocked, unreadable or has only headings."""
     if _BLOCKED_BY.intersection(settings.get("ignored_ref_files") or []):

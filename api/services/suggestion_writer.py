@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
-from api.services import review_history, review_risk, review_runs, review_suggest
+from api.services import plan_rulings, review_history, review_risk, review_runs, review_suggest
 from api.services import review_threads as threads
 from api.services.assist_helpers import load_simple_prompt
 from api.services.error_text import safe_error
@@ -103,6 +103,10 @@ def _public_decision(issue: Dict[str, Any], line: str, is_private: Callable[[str
         line, private_paragraphs(place.text, is_private))
 
 
+def _target_of(run: Dict[str, Any]) -> str:
+    return str((run.get("run") or {}).get("target") or "")
+
+
 def harness_prompt(run_id: str, run: Dict[str, Any], issue: Dict[str, Any], target: review_suggest.Target,
                    bridge: bool = False, is_private: IsPrivate = None) -> str:
     """What a harness is asked for one finding. With `is_private` (an endpoint is on for explicit text)
@@ -118,7 +122,8 @@ def harness_prompt(run_id: str, run: Dict[str, Any], issue: Dict[str, Any], targ
 
     others = review_suggest.others_in_paragraph(issue, run["issues"], target, is_private)
     prompt = review_suggest.build_prompt(
-        load_simple_prompt("review-suggest.md"), threads.harness_briefing(run_id, run, issue["id"], is_private, keep),
+        load_simple_prompt("review-suggest.md"), threads.harness_briefing(
+            run_id, run, issue["id"], is_private, keep, plan_rulings.ruling_lines(_target_of(run), is_private=is_private)),
         issue, target, others, bridge and is_private is None)
     if is_private is None:
         return prompt
@@ -203,15 +208,15 @@ class WriterBase:
         return checked, edited and not checked.fields
 
     def _store(self, out: Outcome, fields: Dict[str, Any]) -> None:
-        target_file = str((review_runs.get_run(self.run_id)["run"] or {}).get("target") or "") if fields else ""
-        settled = review_history.load_settled(target_file) if target_file else []
+        target_file = _target_of(review_runs.get_run(self.run_id)) if fields else ""
+        author = _Author.of(target_file)
 
         def change(issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if not is_composable(issue) or issue.get("status") not in review_runs.OPEN_STATUSES:
                 return None  # the author dealt with it meanwhile
             if fields:
                 suggested = review_suggest.with_suggestion(issue, fields)
-                return {**suggested, **risk_of(suggested, target_file, settled)}
+                return {**suggested, **risk_of(suggested, target_file, author)}
             return review_suggest.without_suggestion(issue, out.reason)
 
         out.issue = review_runs.change_issue(self.run_id, out.issue_id, change)
@@ -321,15 +326,27 @@ def _locate(issue: Dict[str, Any]) -> Optional[review_suggest.Target]:
     return review_suggest.locate(issue, resolved[0], _lf(resolved[1])) if resolved else None
 
 
-def risk_of(issue: Dict[str, Any], target_file: str,
-            settled: Sequence[review_history.SettledIssue]) -> Dict[str, Any]:
+@dataclass(frozen=True)
+class _Author:
+    """What the author decided about a chapter: earlier findings, and the rulings in its plan."""
+    settled: Sequence[review_history.SettledIssue] = ()
+    rulings: Sequence[str] = ()
+
+    @classmethod
+    def of(cls, target_file: str) -> "_Author":
+        if not target_file:
+            return cls()
+        return cls(review_history.load_settled(target_file), [text for _, text in plan_rulings.rulings_for(target_file)])
+
+
+def risk_of(issue: Dict[str, Any], target_file: str, author: _Author) -> Dict[str, Any]:
     """How risky the issue's suggestion is in its chapter as saved now. A failure to check is High."""
     try:
         place = _locate(issue)
         if place is None:
             return review_risk.unchecked()
         fix = review_risk.Fix(issue, place.path, place.text, place.start, place.end, target_file)
-        return review_risk.assess(fix, fail_closed(harness_private_text(True)), settled)
+        return review_risk.assess(fix, fail_closed(harness_private_text(True)), author.settled, author.rulings)
     except (OSError, ValueError) as e:
         print(f"[Review] Could not check a suggestion's risk: {type(e).__name__}")
         return review_risk.unchecked()
@@ -348,8 +365,8 @@ def relabel(run_id: str, before: Dict[str, Any], after: Dict[str, Any], keep_own
         return bare
     if after.get("status") not in review_runs.OPEN_STATUSES and _locate(after) is None:
         return bare  # edited and accepted in one go: the chapter no longer has the words it replaced
-    target_file = str((review_runs.get_run(run_id)["run"] or {}).get("target") or "")
-    return {**bare, **risk_of(bare, target_file, review_history.load_settled(target_file) if target_file else [])}
+    target_file = _target_of(review_runs.get_run(run_id))
+    return {**bare, **risk_of(bare, target_file, _Author.of(target_file))}
 
 
 def with_current_risks(run_id: str, issues: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -359,9 +376,9 @@ def with_current_risks(run_id: str, issues: Sequence[Dict[str, Any]]) -> List[Di
 
     if not any(map(is_labelled, issues)):
         return list(issues)
-    target_file = str((review_runs.get_run(run_id)["run"] or {}).get("target") or "")
-    settled = review_history.load_settled(target_file) if target_file else []
-    return [{**i, **risk_of(i, target_file, settled)} if is_labelled(i) else i for i in issues]
+    target_file = _target_of(review_runs.get_run(run_id))
+    author = _Author.of(target_file)
+    return [{**i, **risk_of(i, target_file, author)} if is_labelled(i) else i for i in issues]
 
 
 def _read(path: str) -> Optional[str]:

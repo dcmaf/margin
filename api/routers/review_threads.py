@@ -22,6 +22,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from api.routers import assist
 from api.services import (
+    plan_rulings,
     review_changesets as cs,
     review_recheck as recheck,
     review_runs,
@@ -51,8 +52,10 @@ from api.services.endpoint_queue import endpoint_key, endpoint_queue, queued_mes
 from api.services.error_text import safe_error
 from api.services.file_storage import storage
 from api.services.writing_preferences import with_preferences
+from api.services.harness_privacy import fail_closed
 from api.services.harness_registry import HARNESS_DESCRIPTORS
 from api.services.review_capabilities import lower_tier, review_capabilities
+from api.services.review_pipeline import endpoint_history_chars, harness_private_text
 from api.services.review_service import (
     CHARS_PER_TOKEN,
     CallResult,
@@ -62,6 +65,7 @@ from api.services.review_service import (
     stream_model_call,
 )
 from api.services.review_thread_context import (
+    RULINGS_CUT_NOTE,
     SUMMARY_OUT_TOKENS,
     ThreadPrompt,
     build_thread_prompt,
@@ -196,15 +200,29 @@ def _bridge_directive(mode: str, endpoint: bool) -> str:
     return DISCUSS_BRIDGE_DIRECTIVE if mode == "discuss" else WRITE_BRIDGE_DIRECTIVE
 
 
+def _target(run: Dict[str, Any]) -> str:
+    return str((run.get("run") or {}).get("target") or "")
+
+
 def _harness_prompt(run_id: str, run: Dict[str, Any], key: str, req: ReviewThreadRequest,
                     resume_id: Optional[str], turns: List[Dict[str, Any]], bridge: bool, endpoint: bool = True):
-    briefing = "" if resume_id else threads.harness_briefing(run_id, run, key)
-    changed = threads.changed_since(turns[-1].get("at")) if (resume_id and turns) else []
+    briefing = ""
+    if not resume_id or not turns:
+        is_private = fail_closed(harness_private_text(endpoint))
+        rulings = plan_rulings.ruling_lines(_target(run), is_private=is_private)
+        # Resumed without a turn of its own: it goes on from the conversation that wrote the suggestion
+        briefing = (threads.resumed_update(run_id, run, key, rulings, is_private) if resume_id
+                    else threads.harness_briefing(run_id, run, key, rulings=rulings))
+    since = turns[-1].get("at") if turns else (run.get("run") or {}).get("created_at")
+    changed = threads.changed_since(since) if resume_id else []
     message = threads.turn_message(req.mode, req.message, req.selected_text, changed)
     directive = _bridge_directive(req.mode, endpoint) if bridge else ""
-    prompt = "\n\n".join(p for p in (directive.strip(), briefing, message) if p)
+    # Every turn, not in the briefing: a conversation that began with a suggestion or the review never got one
+    offer = load_simple_prompt("review-ruling.md").strip()
+    prompt = "\n\n".join(p for p in (directive.strip(), briefing, offer, message) if p)
     logged, parts = threads.logged_prompt(run_id, [
-        ("bridge", directive.strip(), True), ("briefing", briefing, True), ("message", message, False),
+        ("bridge", directive.strip(), True), ("briefing", briefing, True), ("ruling_offer", offer, True),
+        ("message", message, False),
     ])
     return prompt, logged, parts
 
@@ -265,16 +283,21 @@ def _build_prompt(run_id: str, run: Dict[str, Any], key: str, req: ReviewThreadR
     meta = run.get("run") or {}
     issue = threads.find_issue(run, key)
     small = tier in ("chunked", "minimal")
-    return build_thread_prompt(
-        system=_with_preferences(load_simple_prompt("review-thread.md").strip()),
+    rules = [load_simple_prompt("review-thread.md").strip()] + ([] if small else [load_simple_prompt("review-ruling.md").strip()])
+    rulings, unfit = plan_rulings.fit_rulings(_target(run), endpoint_history_chars(window))
+    tp = build_thread_prompt(
+        system=_with_preferences("\n\n".join(rules)),
         tier=tier, window=window, thinking=thinking, meta=meta, issue=issue,
         issue_json_full=threads.issue_json(issue) if issue else "",
         issue_json_compact=threads.issue_json(issue, compact=True) if issue else "",
-        decisions=threads.decisions_from_other_threads(run_id, run, key, one_line=small),
+        decisions=threads.decisions_from_other_threads(run_id, run, key, one_line=small), rulings=rulings,
         open_issues=threads.open_issues_list(run) if issue is None else "",
         chapter_text=text, chapter_file=meta.get("target") or "",
         turns=turns, summary=summary, message=req.message, selected_text=req.selected_text,
     )
+    if unfit and RULINGS_CUT_NOTE not in tp.notes:
+        tp.notes.append(RULINGS_CUT_NOTE)
+    return tp
 
 
 async def _wait_for_endpoint(ticket, stop: threading.Event, request: Request) -> AsyncIterator[Dict[str, str]]:
@@ -478,7 +501,7 @@ def _recent_thread_summary(turns: Sequence[Dict[str, Any]], summary: Optional[Di
         if t.get("message"):
             parts.append(f"Author: {t['message']}")
         if t.get("reply"):
-            parts.append(f"Editor: {str(t['reply'])[:600]}")
+            parts.append(f"Editor: {threads.reply_text(t)[:600]}")
     return "\n".join(parts)
 
 

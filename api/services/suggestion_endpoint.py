@@ -14,10 +14,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from api.services import review_suggest
+from api.services import plan_rulings, review_suggest
 from api.services import review_threads as threads
 from api.services.endpoint_queue import POLL_SECONDS, endpoint_queue
 from api.services.error_text import safe_error
+from api.services.review_pipeline import endpoint_history_chars
 from api.services.review_service import (
     ANSWER_GRACE_SECONDS,
     CHARS_PER_TOKEN,
@@ -104,7 +105,9 @@ class EndpointSuggestionWriter(WriterBase):
         out.system_prompt = self.system_prompt
         finding = _Finding(issue, target, threads.issue_json(issue),
                            review_suggest.others_in_paragraph(issue, run["issues"], target),
-                           threads.decisions_from_other_threads(self.run_id, run, issue["id"]))
+                           plan_rulings.with_rulings(threads.decisions_from_other_threads(self.run_id, run, issue["id"]),
+                                                     str((run.get("run") or {}).get("target") or ""),
+                                                     endpoint_history_chars(self.window)))
         try:
             first = self._attempt(finding, out)
         except (RuntimeError, OSError) as e:

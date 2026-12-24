@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from api.routers import assist, workspace, settings, harnesses, images, git, export, plan_threads, plans, review, review_runs, review_threads
+from api.routers import assist, workspace, settings, harnesses, images, git, export, plan_threads, plans, review, review_rulings, review_runs, review_threads
 
 app = FastAPI(title="SLM Writing Engine API")
 
@@ -22,6 +22,7 @@ app.include_router(assist.router)
 app.include_router(review.router)
 app.include_router(review_runs.router)
 app.include_router(review_threads.router)
+app.include_router(review_rulings.router)
 app.include_router(workspace.router)
 app.include_router(plans.router)
 app.include_router(plan_threads.router)

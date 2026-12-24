@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from api.routers.assist import get_active_context_window
-from api.services import review_history, review_recount, review_runs
+from api.services import plan_rulings, review_history, review_recount, review_runs
 from api.services.assist_helpers import load_simple_prompt
 from api.services.writing_preferences import with_preferences
 from api.services.file_storage import storage
@@ -207,7 +207,7 @@ def harness_directive(ctx: Dict[str, Any]) -> str:
         "COMPUTED FACTS (from Margin; do not recount, re-rank or measure length):",
         ctx["facts"],
     ]
-    for block in (ctx.get("scope_note"), ctx.get("settled")):
+    for block in (ctx.get("scope_note"), ctx.get("rulings"), ctx.get("settled")):
         if block:
             lines += ["", block]
     if ctx["scope_label"] != "whole chapter":
@@ -231,7 +231,7 @@ def _triage_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
     label = f"chunk 1 of {len(chunks)}" if len(chunks) > 1 else ""
     user = build_triage_user_prompt(goal, first.quota if first else quota, _context_text(values), "",
                                     values["target"], numbered, chunk_label=label, limits="\n\n".join(
-                                        b for b in (ctx.get("scope_note"), ctx.get("settled")) if b))
+                                        b for b in (ctx.get("scope_note"), ctx.get("rulings"), ctx.get("settled")) if b))
     return _stage("triage", load_simple_prompt("review-triage.md"), user)
 
 
@@ -285,6 +285,15 @@ def _known_tics(values: Dict[str, str]) -> List[str]:
     return [line[2:] for line in (values.get("known_tics") or "").split("\n") if line.startswith("- ")]
 
 
+def _rulings_preview(rel: str, profile: Dict[str, Any]) -> str:
+    """The author's rulings as this tier's first prompt lists them."""
+    agent = profile["tier"] == "agent"
+    limit = plan_rulings.BLOCK_MAX_CHARS
+    if not agent:
+        limit = min(limit, endpoint_history_chars(get_active_context_window(storage.get_settings())))
+    return plan_rulings.rulings_note(rel, limit, harness_private_text(agent and is_endpoint_configured()))
+
+
 def _settled_preview(rel: str, text: str, under_review: str, scope_label: str, profile: Dict[str, Any]) -> str:
     """The settled findings as this tier's first prompt lists them."""
     agent = profile["tier"] == "agent"
@@ -317,6 +326,7 @@ def _render_context(payload: RenderRequest) -> Tuple[Dict[str, Any], Dict[str, A
         "facts": public_facts(metrics_facts(metrics, repetition=tpl.counts_repetition), is_private, under_review),
         "roles_summary": folder_roles_summary(roles),
         "scope_note": scope_note(tpl, payload.focus_sections, active_out_of_scope(tpl, payload.author_focus)),
+        "rulings": _rulings_preview(rel, profile),
         "settled": _settled_preview(rel, text, under_review, scope_label, profile),
     }
     return ctx, profile

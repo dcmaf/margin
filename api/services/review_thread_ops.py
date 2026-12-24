@@ -246,7 +246,7 @@ def split_thread_issue(
             if t.get("message"):
                 seed_lines.append(f"- Author: {str(t['message'])[:240]}")
             if t.get("reply"):
-                seed_lines.append(f"- Editor: {str(t['reply'])[:240]}")
+                seed_lines.append(f"- Editor: {threads.reply_text(t)[:240]}")
         threads.save_summary(run_id, child_id, {
             "decisions": "none",
             "rejected": "none",

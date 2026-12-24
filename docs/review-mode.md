@@ -227,10 +227,11 @@ The popover's telemetry button shows the exact calls behind the issue: the call 
 
 Margin finds broadly but shows narrowly. Findings that rank below your **Show** count, or below **Min** severity, wait in a collapsed list under the queue ("17 more lower-priority findings"). They have no editor highlights. **Promote** moves one into the queue and writes its suggestion (letter templates such as the Developmental pass move it without one; use **Write suggestion** if you want it). If a suggestion can't be written, the finding still moves and Margin says why (the model call failed, the quoted text has changed, or the reply wasn't usable); **Show more** promotes the next five by rank. Nothing is re-run to find more.
 
-Two kinds of finding are set aside in the same list, with a label, instead of being ranked. **Show more** skips them, but you can still **Promote** one:
+Three kinds of finding are set aside in the same list, with a label, instead of being ranked. **Show more** skips them, but you can still **Promote** one:
 
 - **Settled earlier:** the finding repeats one you applied, resolved or dismissed in an earlier review of the same chapter. Each review is told what you already settled there, and Margin checks for repeats the model reports anyway. A different problem in the same passage still goes in the queue. So does a counted word whose count has grown since you settled it. Reopening the earlier issue, or deleting its run, lets it be raised again.
 - **Outside this review:** the finding is about something the review type leaves to another one, such as pacing in a *Line & AI-pattern edit*. If you ask about that topic in the focus box, it counts as part of the review.
+- **Against a ruling:** the finding argues against something you [saved as a ruling](#save-a-ruling). It's kept in case the ruling itself is the problem.
 
 Issues that threads discover along the way are also held, marked *New, from thread …*, until you promote them. A run accepts at most 10 such additions, so threads can't grow the queue without limit.
 
@@ -286,6 +287,28 @@ Other actions on a thread:
 - **Jump to anchor:** show the issue's passage in the editor.
 - **Split from here:** turn a message into a new child issue with its own thread. Use it when a side point deserves its own work, for example *"Tom's dialogue tic, 'honestly', shows up in every chapter."*
 - Each turn has its own telemetry button showing its prompt and output.
+
+### Save a ruling
+
+Some of what you say in a thread holds beyond the one passage: *"She'd never tell them why she stayed."* Saved as a **ruling**, it's one line in your plan, so you don't have to explain it again.
+
+When the AI notices you've said something like that, its reply ends with a card showing the line and where it would go. **Save** writes it, **Edit** lets you change the wording first, and **Not now** closes the card. To save something it didn't pick up, click **Save as a ruling** under the turn with your message. Nothing is written until you click **Save**.
+
+| Save it to | For |
+|---|---|
+| **Must stay true** in the chapter's plan | A limit on the story |
+| **Ruled out** in the chapter's plan | An idea to avoid |
+| **Background** in the chapter's plan | Why someone acts as they do |
+| The same sections of the story arc | Something that holds for the whole story |
+| Writing preferences | A rule about style |
+
+If the chapter has no plan yet, Margin makes one. **Undo** under the saved ruling takes the line out again. It leaves a plan that was made for it, and it won't remove a line you've changed since.
+
+Later drafts and draft checks read the ruling with the rest of the plan. Reviews, threads and suggestions get only the lines under *Must stay true* and *Ruled out*, from the chapter's plan and the story arc. They never get *Background* or the rest of the plan this way, because a plan holds story that isn't written yet. A suggestion that touches a ruling is at least Medium risk. With the endpoint on for explicit content, rulings Margin recognises as explicit are left out of what a harness is given.
+
+If a chapter has more rulings than fit in the prompt, each of the two sections gets an equal share of the room first. The review's notes then say how many were left out. Writing preferences have a limit too: Margin reads only the first 6,000 characters, so it won't save a ruling to a file that is already longer.
+
+Small endpoints (the *chunked* and *minimal* tiers) don't offer rulings themselves, but **Save as a ruling** still works.
 
 ### Sending a selection
 
@@ -578,6 +601,7 @@ outputs/reviews/
     summary.md                    the letter
     issues.json                   the queue and held findings
     threads/<issue_id>.jsonl      one line per turn
+    threads/rulings.json          rulings offered and saved from this run
     changesets/<id>/              manifest.json, before/, after/
 outputs/cache/search/              the scene search index (shared with the bridge)
 outputs/cache/audit_facts/         cached timeline audits, one file per chapter

@@ -82,6 +82,7 @@ export const SHOW_MORE_COUNT = 5
 const SET_ASIDE_LABELS: Record<string, string> = {
   settled: 'Settled earlier',
   out_of_scope: 'Outside this review',
+  against_ruling: 'Against a ruling',
 }
 
 export function setAsideLabel(issue: Pick<ReviewIssue, 'heldReason'>): string | null {

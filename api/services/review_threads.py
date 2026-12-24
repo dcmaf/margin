@@ -315,6 +315,11 @@ def _issue_title(issue: Dict[str, Any]) -> str:
     return _clip(issue.get("title") or issue.get("category") or issue.get("id"), 60)
 
 
+def reply_text(turn: Dict[str, Any]) -> str:
+    """A turn's reply without the block that offers a ruling, for quoting elsewhere."""
+    return re.sub(r"\n?```margin-ruling.*?(?:```|\Z)", "", str(turn.get("reply") or ""), flags=re.DOTALL).strip()
+
+
 def decisions_from_other_threads(run_id: str, run: Dict[str, Any], key: str,
                                  limit: int = DECISIONS_MAX_CHARS, one_line: bool = False,
                                  keep: Optional[Callable[[Dict[str, Any], str], bool]] = None) -> str:
@@ -369,7 +374,7 @@ def blocked_paths() -> str:
 
 
 def harness_briefing(run_id: str, run: Dict[str, Any], key: str, is_private: IsPrivate = None,
-                     keep_decision: Optional[Callable[[Dict[str, Any], str], bool]] = None) -> str:
+                     keep_decision: Optional[Callable[[Dict[str, Any], str], bool]] = None, rulings: str = "") -> str:
     """The first-turn briefing for a harness thread (prompts/harness-review-thread.md).
 
     With `is_private` (a suggestion prompt while an endpoint is on for explicit text) the briefing leaves
@@ -389,10 +394,21 @@ def harness_briefing(run_id: str, run: Dict[str, Any], key: str, is_private: IsP
         "general": "yes" if issue is None else "",
         "open_issues": open_issues_list(run) if issue is None else "",
         "decisions": drop_private_lines(decisions_from_other_threads(run_id, run, key, keep=keep_decision), is_private),
+        "rulings": rulings,
         "blocked": blocked_paths(),
     }
     briefing = render_template(load_simple_prompt("harness-review-thread.md"), values).strip()
     return with_preferences(briefing, storage.workspace_dir, storage.get_settings(), is_private)
+
+
+def resumed_update(run_id: str, run: Dict[str, Any], key: str, rulings: str = "", is_private: IsPrivate = None) -> str:
+    """What the author settled, for a thread that goes on from the conversation that wrote its suggestion:
+    that one was briefed before the author had read anything."""
+    decisions = drop_private_lines(decisions_from_other_threads(run_id, run, key), is_private)
+    parts = [f"THE AUTHOR'S RULINGS FOR THIS CHAPTER, as they are now (decided, so keep to them in any wording):\n{rulings}"
+             if rulings else "",
+             f"DECISIONS MADE IN OTHER THREADS, as they are now (latest first):\n{decisions}" if decisions else ""]
+    return "\n\n".join(p for p in parts if p)
 
 
 # Sent with every writing turn: the briefing goes out once, and later turns drift from it.

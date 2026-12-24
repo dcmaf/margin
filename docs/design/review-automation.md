@@ -1,6 +1,6 @@
 # Faster, better reviews: design proposal
 
-Status: design agreed, 2026-12-24. Steps 1a, 1b, 2a and 3 are built (see [Build order](#build-order)); 2b and 4 are not.
+Status: design agreed, 2026-12-24. Steps 1a, 1b, 2a, 3 and 4 are built (see [Build order](#build-order)); 2b is not.
 
 ## Summary
 
@@ -298,6 +298,8 @@ A **Check against plan** button on an existing chapter could reuse the check wit
 
 ## 4. Saving rulings to the plan
 
+> **Built, with these differences.** Undo removes the exact line instead of using a changeset, because rejecting a changeset could conflict in a list or delete a new plan with later edits in it. Reviews also read the two sections from the story arc; otherwise a story-wide ruling wouldn't reach them. The offer rules are in their own prompt, `review-ruling.md`, sent with every message, because a thread's briefing is sent only once. They aren't sent to the smallest endpoints. **Save as a ruling** is a button under the turn.
+
 ### What happens today
 
 An author's explanation stays in its thread. Other threads in the same review see a short version of it, and later reviews are told which findings were settled. Neither carries the general point, such as what a character would never promise. The next review raises it again through a different sentence.
@@ -370,7 +372,7 @@ Each step can be its own pull request and is useful alone.
 | **2a** (built) | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
 | **2b** | Batch apply and undo | |
 | **3** | The draft check | |
-| **4** | Rulings: the card first, then reading them in reviews | |
+| **4** (built) | Rulings: the card first, then reading them in reviews | |
 
 2a comes before 2b so that the labels can be compared with real decisions before anything relies on them.
 

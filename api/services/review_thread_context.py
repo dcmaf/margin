@@ -17,6 +17,7 @@ WINDOW_MARGIN = 0.95
 HISTORY_THRESHOLD = 0.85            # same trimming rule as _build_chat_messages
 PASSAGE_SHARE = {"whole": 0.7, "windowed": 0.45, "chunked": 0.3, "minimal": 0.25}
 BRIEFING_SHARE = 0.35
+RULINGS_CUT_NOTE = "Some of your rulings for this chapter didn't fit the context window."
 SCENE_LIST_SHARE = 0.12
 REPLY_CLIP_CHARS = 1_500
 SUMMARY_EVERY = 6                   # unsummarized turns that trigger a summary call
@@ -253,7 +254,8 @@ class ThreadPrompt:
         return self.budget.out_tokens + self.budget.think_tokens
 
 
-def _briefing_text(meta: Dict[str, Any], issue_json: str, decisions: str, open_issues: str) -> str:
+def _briefing_text(meta: Dict[str, Any], issue_json: str, decisions: str, open_issues: str,
+                   rulings: str = "") -> str:
     lines = [f"REVIEW: {meta.get('template_name') or meta.get('template_id') or 'Review'}; target {meta.get('target') or ''}"]
     if issue_json:
         lines.append(f"ISSUE:\n{issue_json}")
@@ -261,6 +263,8 @@ def _briefing_text(meta: Dict[str, Any], issue_json: str, decisions: str, open_i
         lines.append("THREAD: the review's General thread (not about one issue).")
         if open_issues:
             lines.append(f"OPEN ISSUES:\n{open_issues}")
+    if rulings:
+        lines.append(f"THE AUTHOR'S RULINGS for this chapter, which any answer or wording has to keep:\n{rulings}")
     if decisions:
         lines.append(f"DECISIONS IN OTHER THREADS:\n{decisions}")
     return "\n\n".join(lines)
@@ -292,6 +296,7 @@ def build_thread_prompt(
     summary: Optional[Dict[str, Any]],
     message: str,
     selected_text: Optional[str],
+    rulings: str = "",
 ) -> ThreadPrompt:
     budget = thread_budget(window, thinking, len(system))
     total_chars = int(budget.budget_tokens * CHARS_PER_TOKEN)
@@ -299,11 +304,15 @@ def build_thread_prompt(
     notes: List[str] = []
 
     message_part = _message_text(message, selected_text)
-    briefing = _briefing_text(meta, issue_json_compact if small else issue_json_full, decisions, open_issues)
-    if len(briefing) > total_chars * BRIEFING_SHARE:
-        briefing = _briefing_text(meta, issue_json_compact, "", "")
+    briefing = _briefing_text(meta, issue_json_compact if small else issue_json_full, decisions, open_issues, rulings)
+    limit = int(total_chars * BRIEFING_SHARE)
+    if len(briefing) > limit:
+        briefing = _briefing_text(meta, issue_json_compact, "", "", rulings)
         notes.append("Briefing shortened to fit the context window.")
-    briefing = briefing[: int(total_chars * BRIEFING_SHARE)]
+        if rulings and len(briefing) > limit:
+            briefing = briefing[: limit + 1].rpartition("\n")[0]
+            notes.append(RULINGS_CUT_NOTE)
+    briefing = briefing[:limit]
 
     remaining = total_chars - len(briefing) - len(message_part)
     passage = ""

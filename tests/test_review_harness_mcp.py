@@ -788,6 +788,25 @@ class TestHarnessMCPReview:
             assert not config_path.exists()
             assert not (test_workspace / ".agents").exists()
 
+    def test_antigravitys_shared_bridge_file_stays_until_its_last_user_is_done(self, test_workspace):
+        """A thread that ends must not take the bridge from suggestions that are still being written."""
+        from api.services.harness_mcp import create_ephemeral_mcp_config, cleanup_ephemeral_mcp_config
+
+        with patch("api.services.harness_mcp.storage.workspace_dir", test_workspace):
+            suggestions = create_ephemeral_mcp_config("run", harness_id="agy", read_only=True)
+            thread = create_ephemeral_mcp_config("thread", harness_id="agy")
+            assert suggestions == thread
+            cleanup_ephemeral_mcp_config(thread)
+            cleanup_ephemeral_mcp_config(suggestions, stale=True)  # a chat that starts without the bridge
+            assert suggestions.exists() and (test_workspace / ".agents/plugins/margin-nsfw-bridge/mcp_config.json").exists()
+            cleanup_ephemeral_mcp_config(suggestions)
+            assert not (test_workspace / ".agents").exists()
+
+            suggestions.parent.mkdir()  # left behind by a crash
+            suggestions.write_text("{}", encoding="utf-8")
+            cleanup_ephemeral_mcp_config(suggestions, stale=True)
+            assert not suggestions.exists()
+
     def test_telemetry_prompt_splitting_and_tokens(self, test_workspace):
         """Verify that delegation logs record separate system/user prompts, tokens, and duration_ms."""
         import margin_mcp_server

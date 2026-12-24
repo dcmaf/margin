@@ -115,6 +115,8 @@ def test_everything_a_section_says_is_a_point():
         "It is winter, and dark.", "The bag is blue.\nIt is torn.\n- On one side.", "The door is locked.",
         "**Mara** Knows it.", "**Mara** Hides it.", "He suspects.", "What Ines knows: Nothing.\nAt all."]
     assert section_items("") == []
+    assert section_items("**Nobody finds it.**\n\n**No storms**\n\nShe waits.\n\n### Tom\n") == [
+        "**Nobody finds it.**", "**No storms**", "She waits."]
 
 
 def test_words_beside_a_dash_are_found_and_counted():

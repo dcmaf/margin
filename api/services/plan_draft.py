@@ -134,13 +134,22 @@ def section_items(body: str) -> List[str]:
     items: List[str] = []
     paragraph: List[str] = []
     label, indent, in_item = "", 0, False
+    alone = False       # nothing has followed the label yet, so it may be a rule in bold
+
+    def keep_label() -> None:
+        nonlocal alone
+        if alone and not label.startswith("#"):
+            items.append(label)
+        alone = False
 
     def end_paragraph() -> None:
-        nonlocal label
+        nonlocal label, alone
         if paragraph:
             text = " ".join(paragraph)
             paragraph.clear()
+            keep_label()
             label = text if _is_label(text) else ""
+            alone = bool(label)
             if not label:
                 items.append(text)
 
@@ -151,7 +160,7 @@ def section_items(body: str) -> List[str]:
             end_paragraph()
         elif match and not (in_item and len(match.group(1)) > indent + 1):
             end_paragraph()
-            indent, in_item = len(match.group(1)), True
+            indent, in_item, alone = len(match.group(1)), True, False
             items.append(f"{label} {match.group(2)}".strip())
         elif text.startswith("#"):
             end_paragraph()
@@ -165,6 +174,7 @@ def section_items(body: str) -> List[str]:
             paragraph.append(text)
         after_blank = not text
     end_paragraph()
+    keep_label()
     return items
 
 

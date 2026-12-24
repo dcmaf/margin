@@ -1646,7 +1646,7 @@ async def simple_assist(payload: SimpleAssistRequest, request: Request):
                 if endpoint_active and mode in _BRIDGE_MODES:
                     mcp_cfg_path = create_ephemeral_mcp_config(eff_sid, harness_id=payload.harness)
                 else:
-                    cleanup_ephemeral_mcp_config(storage.workspace_dir / ".agents" / "mcp_config.json")
+                    cleanup_ephemeral_mcp_config(storage.workspace_dir / ".agents" / "mcp_config.json", stale=True)
                 # Resolve the active file first and flush the editor buffer
                 # so the agent operates on fresh file state.
                 active_path = None
