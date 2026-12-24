@@ -19,9 +19,9 @@ from api.services.file_storage import storage
 from api.services.prose_metrics import compute_metrics, metrics_facts
 from api.services.review_capabilities import review_capabilities, template_availability, values_budget
 from api.services.harness_mcp import is_endpoint_configured
+from api.services.harness_privacy import fail_closed, public_facts, public_values, redact_private_paragraphs
 from api.services.review_pipeline import endpoint_history_chars, harness_private_text, scope_note
 from api.services.review_service import (
-    COMPOSE_BATCH_SIZE,
     build_triage_user_prompt,
     estimate_tokens,
     number_sentences,
@@ -44,6 +44,7 @@ from api.services.review_templates import (
     validate_template,
 )
 from api.services.review_scenes import pick_scenes, review_scenes
+from api.services.suggestion_endpoint import AUTO_SUGGESTIONS
 
 router = APIRouter(prefix="/api/assist/review", tags=["review-runs"])
 
@@ -232,19 +233,21 @@ def _triage_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
     return _stage("triage", load_simple_prompt("review-triage.md"), user)
 
 
-def _compose_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
+def _suggest_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
     values = ctx["values"]
-    story = ("[The whole chapter, with numbered sentences, goes here.]" if ctx["tier"] == "whole"
-             else "[Windows of the chapter around each finding go here.]")
+    story = ("[The whole chapter goes here.]" if ctx["tier"] == "whole"
+             else "[The part of the chapter around the finding goes here.]")
     user = "\n".join([
         f"AUTHOR_GOAL:\n{values.get('author_focus') or 'Review the text against the criteria.'}\n",
-        f"CONTEXT_FILES:\n{_context_text(values) or 'None provided.'}\n",
-        f"CHAPTER_TEXT ({values['target']}):\n{story}\n",
-        f"FINDINGS:\n[The top {ctx['show']} ranked findings go here, {COMPOSE_BATCH_SIZE} per call.]\n",
-        "Return the JSON object now, one entry per finding you keep.",
+        f"CONTEXT_FILES:\n{_context_text(values) or 'None.'}\n",
+        f"CHAPTER ({values['target']}):\n{story}\n",
+        f"ISSUE:\n[One ranked finding goes here, with its paragraph. The first {AUTO_SUGGESTIONS} get a call each; "
+        "Write suggestion makes one for any other.]\n",
+        "Answer with the JSON object now.",
     ])
-    system = with_preferences(load_simple_prompt("review-compose.md"), storage.workspace_dir, storage.get_settings())
-    return _stage("compose", system, user)
+    system = with_preferences(load_simple_prompt("review-suggest-endpoint.md"), storage.workspace_dir,
+                              storage.get_settings())
+    return _stage("suggest", system, user)
 
 
 def _letter_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -263,14 +266,14 @@ def _letter_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_render_stages(ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Stage prompts for the tier: one harness prompt, or triage/compose(/letter) on endpoints."""
+    """Stage prompts for the tier: one harness prompt, or triage/suggest(/letter) on endpoints."""
     if ctx["tier"] == "agent":
         return [_stage("harness", render_template(ctx["tpl"], ctx["values"]), harness_directive(ctx))]
     if ctx["tier"] == "minimal" and ctx["scope_label"] == "whole chapter":
         return []
     stages = [_triage_stage(ctx)]
     if ctx["tpl"].output != "letter":
-        stages.append(_compose_stage(ctx))
+        stages.append(_suggest_stage(ctx))
     if "letter" in ctx["tpl"].output:
         stages.append(_letter_stage(ctx))
     return stages
@@ -303,11 +306,14 @@ def _render_context(payload: RenderRequest) -> Tuple[Dict[str, Any], Dict[str, A
                               hedge_words=tpl.hedge_words, known_tics=_known_tics(values))
     roles = classify_workspace_folders(storage.workspace_dir, set(settings.get("ignored_ref_files") or []))
     defaults = tpl.defaults
+    is_private = fail_closed(harness_private_text(profile["tier"] == "agent" and is_endpoint_configured()))
     ctx = {
-        "tpl": tpl, "values": values, "settings": settings, "tier": profile["tier"], "text": under_review,
+        "tpl": tpl, "values": public_values(values, is_private), "settings": settings, "tier": profile["tier"],
+        "text": redact_private_paragraphs(under_review, is_private, text),
         "scope_label": scope_label, "focus_sections": payload.focus_sections,
         "show": payload.show or defaults["show"], "min_severity": payload.min_severity or defaults["min_severity"],
-        "facts": metrics_facts(metrics, repetition=tpl.counts_repetition), "roles_summary": folder_roles_summary(roles),
+        "facts": public_facts(metrics_facts(metrics, repetition=tpl.counts_repetition), is_private, under_review),
+        "roles_summary": folder_roles_summary(roles),
         "scope_note": scope_note(tpl, payload.focus_sections, active_out_of_scope(tpl, payload.author_focus)),
         "settled": _settled_preview(rel, text, under_review, scope_label, profile),
     }

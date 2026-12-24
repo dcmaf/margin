@@ -141,7 +141,7 @@ test.describe('Review Mode - Core Review Surface, State Resilience & Direct Endp
     await pace(page, 150)
 
     await expect(page.locator('button[role="option"]', { hasText: 'Review Planner' })).toBeVisible()
-    await expect(page.locator('button[role="option"]', { hasText: 'Review Writer' })).toBeVisible()
+    await expect(page.locator('button[role="option"]', { hasText: 'Review Suggest (endpoint)' })).toBeVisible()
     await expect(page.locator('button[role="option"]', { hasText: 'Review Regenerate' })).toBeVisible()
 
     // Select Review Planner

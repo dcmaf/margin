@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from api.services.harness_privacy import IsPrivate, any_private, private_paragraphs, quotes_private
 from api.services.prose_metrics import nearby_repeats
 from api.services.review_pipeline import merge_composed
 from api.services.review_runs import SUGGESTION_ACTIONS
@@ -31,6 +32,10 @@ DECISION_FIELDS = ("suggestion_action", "suggestion_reason", "change", "restates
 MAX_ALTERNATIVES = 2
 MAX_REASON_CHARS = 600
 MAX_RESTATES_CHARS = 600
+
+#: Of a rejected answer, and of thinking that was cut off, in an endpoint's second attempt
+MAX_ANSWER_ECHO_CHARS = 3000
+MAX_NOTES_CHARS = 6000
 
 PASSAGE_CHANGED = "the passage changed before the suggestion was ready."
 _CLOSING = ".,;:!?…)]”’"
@@ -58,6 +63,26 @@ class Target:
         end = self.text.find("\n", self.end)
         return self.text.rfind("\n", 0, self.start) + 1, len(self.text) if end < 0 else end
 
+    @property
+    def block_span(self) -> Tuple[int, int]:
+        """The text around the flagged words between two blank lines: more than Margin's paragraph
+        when a file wraps its lines."""
+        breaks = [m.span() for m in re.finditer(r"\n[ \t]*\n", self.text)]
+        lo = max((end for _, end in breaks if end <= self.start), default=0)
+        hi = min((start for start, _ in breaks if start >= self.end), default=len(self.text))
+        return lo, hi
+
+    @property
+    def block(self) -> str:
+        return self.text[slice(*self.block_span)]
+
+    def anchor_within(self, anchor: Dict[str, Any]) -> Dict[str, Any]:
+        """`anchor` with its context cut off where the next paragraph starts."""
+        lo, hi = self.block_span
+        before, after = len(str(anchor.get("prefix") or "")), len(str(anchor.get("suffix") or ""))
+        return {**anchor, "file": self.path, "prefix": self.text[max(lo, self.start - before):self.start],
+                "suffix": self.text[self.end:min(hi, self.end + after)]}
+
 
 def _primary(issue: Dict[str, Any]) -> Dict[str, Any]:
     first = (issue.get("anchors") or [None])[0]
@@ -75,8 +100,10 @@ def locate(issue: Dict[str, Any], path: str, text: str) -> Optional[Target]:
     return Target(path, text, *span) if span else None
 
 
-def others_in_paragraph(issue: Dict[str, Any], issues: Sequence[Dict[str, Any]], target: Target) -> List[str]:
-    """Titles of the run's other findings in the same paragraph, so that two fixes don't collide."""
+def others_in_paragraph(issue: Dict[str, Any], issues: Sequence[Dict[str, Any]], target: Target,
+                        is_private: IsPrivate = None) -> List[str]:
+    """Titles of the run's other findings in the same paragraph, so that two fixes don't collide.
+    Those that are `is_private`, or quote a paragraph that is, are left out."""
     lo, hi = target.paragraph
     titles = []
     for other in issues:
@@ -85,7 +112,8 @@ def others_in_paragraph(issue: Dict[str, Any], issues: Sequence[Dict[str, Any]],
         place = locate(other, target.path, target.text)
         if place and place.start < hi and place.end > lo:
             titles.append(str(other.get("title") or other.get("category") or "Issue"))
-    return titles
+    private = private_paragraphs(target.text, is_private)
+    return [t for t in titles if not any_private(t, is_private) and not quotes_private(t, private)]
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +138,70 @@ def build_prompt(template: str, briefing: str, issue: Dict[str, Any], target: Ta
         "flagged": target.flagged, "others": "\n".join(f"- {t}" for t in others),
         "idea": str(issue.get("suggestion_idea") or ""), "fact_check": FACT_CHECK,
     })
+
+
+def story_around(target: Target, budget_chars: int) -> str:
+    """The whole chapter when it fits, else the paragraphs around the finding's, nearest first, with
+    […] for what is left out; "" when not even those beside it fit."""
+    if len(target.text) <= budget_chars:
+        return target.text.strip()
+    lo, hi = target.paragraph
+    room = budget_chars - (hi - lo) - 10  # the two gap marks
+    grew = True
+    while grew:
+        grew = False
+        before = target.text.rfind("\n", 0, lo - 1) + 1 if lo else lo
+        if before < lo and lo - before <= room:
+            room, lo, grew = room - (lo - before), before, True
+        after = target.text.find("\n", hi + 1) if hi < len(target.text) else hi
+        after = len(target.text) if after < 0 else after
+        if after > hi and after - hi <= room:
+            room, hi, grew = room - (after - hi), after, True
+    if (lo, hi) == target.paragraph:
+        return ""
+    return "\n\n".join(p for p in ("[…]" if lo else "", target.text[lo:hi].strip(),
+                                   "[…]" if hi < len(target.text) else "") if p)
+
+
+@dataclass(frozen=True)
+class StoryContext:
+    """What a call without tools is given besides the finding: the review's own reading."""
+    goal: str = ""
+    context_text: str = ""
+    reference_text: str = ""
+
+
+def build_endpoint_prompt(issue_text: str, issue: Dict[str, Any], target: Target, context: StoryContext,
+                          story: str = "", others: Sequence[str] = (), decisions: str = "") -> str:
+    """The message beside `prompts/review-suggest-endpoint.md`. What every finding of a run shares comes
+    first, so that a local server can reuse its cached reading of it."""
+    lo, hi = target.paragraph
+    parts = [
+        ("AUTHOR_GOAL", context.goal), ("CONTEXT_FILES", context.context_text),
+        ("REFERENCE_CHAPTERS (earlier story)", context.reference_text), (f"CHAPTER ({target.path})", story),
+        ("DECISIONS_ALREADY_MADE about other issues", decisions), ("ISSUE", issue_text),
+        ("PARAGRAPH the issue is in", f"<paragraph>\n{target.text[lo:hi]}\n</paragraph>"),
+        ("FLAGGED words", f"<flagged>\n{target.flagged}\n</flagged>"),
+        ("OTHER_ISSUES in the same paragraph", "\n".join(f"- {t}" for t in others)),
+        ("IDEA the review noted", str(issue.get("suggestion_idea") or "")),
+    ]
+    body = "\n\n".join(f"{label}:\n{text.strip()}" for label, text in parts if text.strip())
+    return f"{body}\n\nAnswer with the JSON object now."
+
+
+def endpoint_retry(problem: str, answer: str) -> str:
+    """Added to the same message for the second attempt: an endpoint keeps no conversation."""
+    return f"YOUR PREVIOUS ANSWER:\n{answer.strip()[:MAX_ANSWER_ECHO_CHARS]}\n\n{retry_prompt(problem)}"
+
+
+def endpoint_notes(thinking: str, max_chars: int = MAX_NOTES_CHARS) -> str:
+    """What the second attempt gets when the first ran out before it answered."""
+    notes = thinking.strip()
+    half = min(max_chars, MAX_NOTES_CHARS) // 2
+    if len(notes) > 2 * half:
+        notes = f"{notes[:half]}\n[…]\n{notes[-half:]}"
+    found = f"YOUR EARLIER NOTES (cut off before the answer):\n{notes}\n\n" if notes else ""
+    return f"{found}Do not think it through again: answer with the JSON object now."
 
 
 def retry_prompt(problem: str) -> str:

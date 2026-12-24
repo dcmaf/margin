@@ -86,7 +86,7 @@ def test_harness_chat_and_edit_carry_it_once(st, mode):
     assert seen["prompt"].count(RULE) == 1
 
 
-@pytest.mark.parametrize("name", ["review-compose.md", "review-regenerate.md", "harness-review.md"])
+@pytest.mark.parametrize("name", ["review-suggest-endpoint.md", "review-regenerate.md", "harness-review.md"])
 def test_review_prompts_that_write_suggestions(st, name):
     with patch("api.routers.review.storage", st):
         assert RULE in review._load_writing_prompt(name)

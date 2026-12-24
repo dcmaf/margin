@@ -192,9 +192,10 @@ export function scenesFromBackend(scenes: readonly { index: number; heading: str
 
 // ── Estimate ─────────────────────────────────────────────────────
 
-// CONTRACT: the contract gives no per-stage call counts before a run; the estimate assumes compose
-// batches of 5 issues (matching api/services/review_service.py COMPOSE_BATCH_SIZE) and one extra final pass for chunked triage (design 8.2).
-export const COMPOSE_BATCH_SIZE = 5
+// CONTRACT: the contract gives no per-stage call counts before a run; the estimate assumes one call for
+// each suggestion an endpoint writes by itself (matching api/services/suggestion_endpoint.py AUTO_SUGGESTIONS)
+// and one extra final pass for chunked triage (design 8.2).
+export const AUTO_SUGGESTIONS = 5
 
 /** Planned model calls for an endpoint review, or null for a harness (or unknown tier). */
 export function estimateCalls(
@@ -206,9 +207,10 @@ export function estimateCalls(
   if (!ENDPOINT_TIERS.includes(profile.tier)) return null
   const chunked = profile.tier === 'chunked' && profile.budgetTokens && profile.chapterTokens && prefs.scope === 'chapter'
   const triage = chunked ? Math.ceil((profile.chapterTokens ?? 0) / (profile.budgetTokens ?? 1)) + 1 : 1
-  const compose = prefs.depth === 'full' ? Math.ceil(prefs.show / COMPOSE_BATCH_SIZE) : 0
+  const writes = prefs.depth === 'full' && template?.output !== 'letter'
+  const suggestions = writes ? Math.min(prefs.show, AUTO_SUGGESTIONS) : 0
   const letter = template && template.output !== 'issues' ? 1 : 0
-  return triage + compose + letter
+  return triage + suggestions + letter
 }
 
 export function estimateLabel(calls: number | null): string {

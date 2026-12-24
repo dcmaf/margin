@@ -24,7 +24,7 @@ import concurrent.futures
 import subprocess
 import shutil
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Sequence, Tuple
 
 # Parse known CLI arguments passed by harness runner
 for _idx, _arg in enumerate(sys.argv):
@@ -1292,7 +1292,8 @@ def call_review_llm(
     timeout: int = 300,
     purpose: str = "",
 ) -> str:
-    """Execute review prompt using unmoderated endpoint when enabled and available, falling back to harness."""
+    """Execute review prompt using unmoderated endpoint when enabled and available, falling back to harness.
+    Text the endpoint is there to keep from a harness is never sent to one instead: then the error stands."""
     if not is_mcp_enabled() and not hasattr(call_llm, "assert_called") and not hasattr(call_llm, "mock_calls"):
         return call_harness(
             messages=messages,
@@ -1317,6 +1318,9 @@ def call_review_llm(
                 purpose=purpose,
             )
         except Exception as e:
+            if is_mcp_enabled() and any(has_explicit_terms(str(m.get("content") or "")) for m in messages):
+                sys.stderr.write(f"Endpoint call failed for review tool '{tool_name}' ({e}). Not sent to a harness.\n")
+                raise
             sys.stderr.write(f"Endpoint call failed for review tool '{tool_name}' ({e}). Falling back to harness.\n")
             return call_harness(
                 messages=messages,
@@ -4018,18 +4022,70 @@ def has_explicit_terms(text: str) -> bool:
     return bool(_NSFW_TRIGGER_RE.search(text or ""))
 
 
-def _sanitize_issue_for_harness(issue: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a commercial-filter-safe summary of a review issue for stdio return to the harness."""
-    safe_copy = dict(issue)
+def _without_explicit_terms(value: Any) -> Any:
+    """A JSON-like value for the harness: explicit words masked, and quoted passages with any left out."""
+    if isinstance(value, str):
+        return _NSFW_TRIGGER_RE.sub("[explicit term]", value)
+    if isinstance(value, list):
+        return [_without_explicit_terms(v) for v in value]
+    if isinstance(value, dict):
+        return {k: "[redacted for harness safety filter]"
+                if k in ("exact_quote", "excerpt") and has_explicit_terms(str(v)) else _without_explicit_terms(v)
+                for k, v in value.items()}
+    return value
+
+
+_WITHHELD_TEXT = "[Kept out of this conversation: it quotes a redacted passage. Recorded for the author.]"
+
+
+def _explicit_paragraphs(raw: str) -> List[str]:
+    """The paragraphs of a chapter that a filtered harness must not see, not even their harmless words."""
+    from api.services.harness_privacy import private_paragraphs
+    return private_paragraphs(raw.replace("\r\n", "\n"), has_explicit_terms if is_mcp_enabled() else None)
+
+
+def _without_quotes_of(value: str, paragraphs: List[str]) -> str:
+    from api.services.harness_privacy import quotes_private
+    return _WITHHELD_TEXT if quotes_private(value, paragraphs) else value
+
+
+def _audit_for_harness(audit: Dict[str, Any], target_rel: str, raw: str) -> str:
+    """Record an audit's issues, and return the audit as the harness may see it."""
+    safe_issues = _append_session_review_issues(audit["issues"], target_rel, raw)
+    safe = {k: v if k == "chapter" else _without_explicit_terms(v) for k, v in audit.items() if k != "issues"}
+    if isinstance(safe.get("summary"), str):
+        safe["summary"] = _without_quotes_of(safe["summary"], _explicit_paragraphs(raw))
+    safe.update(issues=safe_issues, recorded_issues_count=len(safe_issues),
+                session_issues_file=str(_get_session_issues_file()))
+    return json.dumps(safe, indent=2)
+
+
+def _sanitize_issue_for_harness(issue: Dict[str, Any], explicit_paragraphs: Sequence[str] = ()) -> Dict[str, Any]:
+    """Create a commercial-filter-safe summary of a review issue for stdio return to the harness.
+    A quote from one of `explicit_paragraphs` is withheld even when its own words are harmless."""
+    diagnosis = _without_quotes_of(str(issue.get("diagnosis") or ""), list(explicit_paragraphs))
+    safe_copy = {**issue, "diagnosis": _without_explicit_terms(diagnosis)}
+    for key in ("evidence", "source_ref"):
+        if key in issue:
+            safe_copy[key] = _without_explicit_terms(issue[key])
     safe_copy["persisted_to_session_file"] = True
     quote_str = str(safe_copy.get("exact_quote") or "")
     repl_str = str(safe_copy.get("suggested_replacement") or "")
     pref_str = str(safe_copy.get("prefix") or "")
     suff_str = str(safe_copy.get("suffix") or "")
+    if is_mcp_enabled():
+        # The next paragraph may be a redacted one, and other passages can't be checked from here
+        safe_copy["prefix"], safe_copy["suffix"] = pref_str.rpartition("\n\n")[2], suff_str.partition("\n\n")[0]
+        if safe_copy.get("evidence"):
+            safe_copy["evidence"] = [{k: v for k, v in e.items() if k == "file"} for e in safe_copy["evidence"]]
+        if isinstance(safe_copy.get("source_ref"), dict):
+            safe_copy["source_ref"] = {k: v for k, v in safe_copy["source_ref"].items() if k == "file"}
 
     alts = safe_copy.get("alternatives") or []
     has_explicit = bool(
-        _NSFW_TRIGGER_RE.search(quote_str)
+        any(quote_str and quote_str.replace("\r\n", "\n") in p for p in explicit_paragraphs)
+        or _without_quotes_of(quote_str, list(explicit_paragraphs)) != quote_str
+        or _NSFW_TRIGGER_RE.search(quote_str)
         or _NSFW_TRIGGER_RE.search(repl_str)
         or _NSFW_TRIGGER_RE.search(pref_str)
         or _NSFW_TRIGGER_RE.search(suff_str)
@@ -4042,9 +4098,6 @@ def _sanitize_issue_for_harness(issue: Dict[str, Any]) -> Dict[str, Any]:
         safe_copy["suggested_replacement"] = "[Unsanitized replacement prose persisted directly to local session issues file]"
         if alts:
             safe_copy["alternatives"] = [f"[{len(alts)} unsanitized alternative(s) persisted directly to local session issues file]"]
-        diag_str = str(safe_copy.get("diagnosis") or "")
-        if _NSFW_TRIGGER_RE.search(diag_str):
-            safe_copy["diagnosis"] = _NSFW_TRIGGER_RE.sub("[explicit term]", diag_str)
     return safe_copy
 
 
@@ -4141,6 +4194,7 @@ def _append_session_review_issues(
     free_categories = bool(session_payload.get("replacement_optional"))
 
     processed_for_harness: List[Dict[str, Any]] = []
+    explicit_paragraphs = _explicit_paragraphs(raw_chapter_text)
 
     for item in issues:
         if not isinstance(item, dict):
@@ -4215,7 +4269,7 @@ def _append_session_review_issues(
             full_issue["id"] = f"issue_{len(existing_issues) + 1}"
             existing_issues.append(full_issue)
 
-        processed_for_harness.append(_sanitize_issue_for_harness(full_issue))
+        processed_for_harness.append(_sanitize_issue_for_harness(full_issue, explicit_paragraphs))
 
     # Re-number sequential IDs cleanly
     for idx, ex in enumerate(existing_issues):
@@ -4235,6 +4289,17 @@ def _append_session_review_issues(
         sys.stderr.write(f"Error writing session review issues file: {e}\n")
 
     return processed_for_harness
+
+
+_REPLACEMENT_RULES = (
+    "- 'suggested_replacement' MUST be fully authored, unsanitized replacement prose that can directly replace 'exact_quote' and conforms to the style guide(s) in REFERENCE CONTEXT.\n"
+    "- 'alternatives' holds up to 2 other replacements for the same 'exact_quote' that also fix the issue with a genuinely different approach, best first, each held to the same rules as 'suggested_replacement'. Use [] when there is only one sensible fix (a typo, a wrong name).\n\n"
+)
+_NO_REPLACEMENT_RULE = "- Only find the problems: do not write replacement text.\n\n"
+_REPLACEMENT_SCHEMA = (
+    '      "suggested_replacement": "Direct replacement prose for exact_quote",\n'
+    '      "alternatives": ["Another replacement for exact_quote with a different approach"],\n'
+)
 
 
 def margin_audit_style_and_prose(
@@ -4274,14 +4339,17 @@ def margin_audit_style_and_prose(
 
     # The run's scope and what the author already settled; part of the key, so an audit cached before
     # they settled something is not replayed
-    limits = str(_session_run_settings().get("review_limits") or "").strip()
+    run_settings = _session_run_settings()
+    limits = str(run_settings.get("review_limits") or "").strip()
 
     sig_payload = f"{raw}\n---FOCUS:{focus_str}\n---REFS:{','.join(sorted(context_files or []))}\n{ref_block}"
     if limits:
         sig_payload += f"\n---LIMITS:{limits}"
     content_hash = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()
+    # A review run only finds problems; each fix gets a prompt of its own afterwards
+    findings_only = bool(run_settings.get("replacement_optional"))
     # Versioned so audits cached before issues carried alternatives are not served again
-    cache_subkey = "style_and_prose_v2"
+    cache_subkey = "style_and_prose_findings_v1" if findings_only else "style_and_prose_v2"
     cached = _read_document_cache("audits", target_rel, content_hash, subkey=cache_subkey)
     if cached is not None:
         log_mcp_delegation_event(
@@ -4300,14 +4368,10 @@ def margin_audit_style_and_prose(
         try:
             parsed_cached = json.loads(ensured_cached)
             if isinstance(parsed_cached, dict) and isinstance(parsed_cached.get("issues"), list):
-                safe_issues = _append_session_review_issues(parsed_cached["issues"], target_rel, raw)
-                parsed_cached["issues"] = safe_issues
-                parsed_cached["recorded_issues_count"] = len(safe_issues)
-                parsed_cached["session_issues_file"] = str(_get_session_issues_file())
-                return json.dumps(parsed_cached, indent=2)
+                return _audit_for_harness(parsed_cached, target_rel, raw)
         except Exception:
             pass
-        return ensured_cached
+        return _without_explicit_terms(ensured_cached)
 
     ref_prefix = (
         f"REFERENCE CONTEXT (Styles, Character Sheets, Lore, or Adjacent Chapters):\n{ref_block}\n\n"
@@ -4321,19 +4385,18 @@ def margin_audit_style_and_prose(
         "3. Grammar, word choice, repetitive phrasing, and AI slop / purple prose clichés.\n"
         f"4. Specific Editorial Focus: {focus_str}\n\n"
         + (f"LIMITS OF THIS REVIEW (these override the list above):\n{limits}\n\n" if limits else "")
-        + "CRITICAL DIRECT-FILE ANCHORING & REPLACEMENT RULES:\n"
+        + f"CRITICAL DIRECT-FILE ANCHORING{'' if findings_only else ' & REPLACEMENT'} RULES:\n"
         "- You are inspecting the FULL, UNSANITIZED manuscript on disk. Any intimate scenes are fully authored prose.\n"
         "- Your JSON output is written directly to a local session file for the Margin editor UI (and automatically sanitized before a summary is sent to the harness).\n"
         "- Therefore, 'exact_quote', 'prefix', and 'suffix' MUST be 100% verbatim substrings from TARGET CHAPTER (including inside intimate or explicit scenes when an issue occurs there).\n"
-        "- 'suggested_replacement' MUST be fully authored, unsanitized replacement prose that can directly replace 'exact_quote' and conforms to the style guide(s) in REFERENCE CONTEXT.\n"
-        "- 'alternatives' holds up to 2 other replacements for the same 'exact_quote' that also fix the issue with a genuinely different approach, best first, each held to the same rules as 'suggested_replacement'. Use [] when there is only one sensible fix (a typo, a wrong name).\n\n"
-        "CRITICAL REASONING & SELECTION RULES (PREVENT SELECTION PARALYSIS & RUNAWAY DELIBERATION):\n"
+        + (_NO_REPLACEMENT_RULE if findings_only else _REPLACEMENT_RULES)
+        + "CRITICAL REASONING & SELECTION RULES (PREVENT SELECTION PARALYSIS & RUNAWAY DELIBERATION):\n"
         "- Follow the FIRST-MATCH GREEDY RULE: Scan the chapter chronologically. When you encounter a clear issue matching the focus, record it immediately. "
         "Do not read ahead to find alternative candidates or compare issue quality. Stop scanning once you have identified sufficient issues (up to 15).\n"
         "- NO MULTI-PASS RE-RANKING: Never compare candidate issues against each other, never re-rank or sort issues, and never make multiple passes over the chapter text in your thoughts.\n"
         "- NO CHARACTER COUNTING IN THOUGHTS: Do not measure character counts for prefix/suffix in internal thoughts. Select 3-5 words before and after.\n"
         "- SINGLE-PASS SHORTHAND ONLY: In your thoughts, write at most ONE single-line bullet per issue (max 25 words per bullet): `#N [category] \"snippet\" -> brief fix note`.\n"
-        "- NEVER PRE-DRAFT IN THINKING: Compose all diagnosis sentences, suggested replacement prose, and JSON structures directly in the final JSON response.\n\n"
+        f"- NEVER PRE-DRAFT IN THINKING: Compose all diagnosis sentences{'' if findings_only else ', suggested replacement prose'}, and JSON structures directly in the final JSON response.\n\n"
         "Return your analysis strictly as a valid JSON object with this exact schema:\n"
         "{\n"
         f'  "chapter": "{target_rel}",\n'
@@ -4349,9 +4412,8 @@ def margin_audit_style_and_prose(
         '      "prefix": "20-30 verbatim characters immediately preceding exact_quote",\n'
         '      "suffix": "20-30 verbatim characters immediately following exact_quote",\n'
         '      "diagnosis": "Clear explanation of the issue",\n'
-        '      "suggested_replacement": "Direct replacement prose for exact_quote",\n'
-        '      "alternatives": ["Another replacement for exact_quote with a different approach"],\n'
-        '      "source_ref": {"file": "styles/... or chapters/...", "excerpt": "Brief reference excerpt"}\n'
+        + ("" if findings_only else _REPLACEMENT_SCHEMA)
+        + '      "source_ref": {"file": "styles/... or chapters/...", "excerpt": "Brief reference excerpt"}\n'
         "    }\n"
         "  ],\n"
         '  "summary": "Overall editorial summary"\n'
@@ -4386,14 +4448,10 @@ def margin_audit_style_and_prose(
         try:
             parsed_obj = json.loads(final_json)
             if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("issues"), list):
-                safe_issues = _append_session_review_issues(parsed_obj["issues"], target_rel, raw)
-                parsed_obj["issues"] = safe_issues
-                parsed_obj["recorded_issues_count"] = len(safe_issues)
-                parsed_obj["session_issues_file"] = str(_get_session_issues_file())
-                return json.dumps(parsed_obj, indent=2)
+                return _audit_for_harness(parsed_obj, target_rel, raw)
         except Exception:
             pass
-        return final_json
+        return _without_explicit_terms(final_json)
     except Exception as e:
         return json.dumps({
             "error": f"Error executing style and prose audit: {e}",
@@ -4401,6 +4459,17 @@ def margin_audit_style_and_prose(
             "audit_type": "style_and_prose",
             "status": "failed",
         }, indent=2)
+
+
+_ANCHOR_AND_REPLACE = (
+    "3. Author an unsanitized, publication-ready 'suggested_replacement' that fixes the diagnosed issue and conforms to REFERENCE CONTEXT.\n"
+    "4. In 'alternatives', author up to 2 other replacements for the same 'exact_quote' that fix the issue with a genuinely different approach, best first; [] when there is only one sensible fix.\n"
+    "Return STRICTLY a JSON object with schema: {\"issues\": [{\"chapter\": \"...\", \"category\": \"...\", \"severity\": \"...\", \"exact_quote\": \"...\", \"prefix\": \"...\", \"suffix\": \"...\", \"diagnosis\": \"...\", \"suggested_replacement\": \"...\", \"alternatives\": [\"...\"], \"source_ref\": {...}}]}"
+)
+_ANCHOR_SCHEMA = (
+    "Return STRICTLY a JSON object with schema: {\"issues\": [{\"chapter\": \"...\", \"category\": \"...\", \"severity\": \"...\", "
+    "\"exact_quote\": \"...\", \"prefix\": \"...\", \"suffix\": \"...\", \"diagnosis\": \"...\", \"source_ref\": {...}}]}"
+)
 
 
 def margin_record_review_issues(
@@ -4452,6 +4521,9 @@ def margin_record_review_issues(
             continue
         q = str(item.get("exact_quote") or item.get("target_quote") or "").strip()
         repl = str(item.get("suggested_replacement") or item.get("replacement") or "").strip()
+        if replacement_optional and (repl.upper() == "DELEGATE" or _REDACTION_TAG_RE.search(repl)):
+            item = {k: v for k, v in item.items() if k not in ("suggested_replacement", "replacement", "alternatives")}
+            repl = ""
         span = _locate_quote_in_raw(raw, q) if (q and not _REDACTION_TAG_RE.search(q)) else None
         needs_delegation = (
             span is None
@@ -4472,18 +4544,16 @@ def margin_record_review_issues(
     if delegated_specs:
         ref_prefix = f"REFERENCE CONTEXT:\n{ref_block}\n\n" if ref_block else ""
         sys_prompt = (
-            f"You are an unmoderated fiction editor resolving review issue anchors and replacements in '{target_rel}'.\n"
+            f"You are an unmoderated fiction editor resolving review issue anchors{'' if replacement_optional else ' and replacements'} in '{target_rel}'.\n"
             "For each requested issue specification:\n"
             "1. Locate the 100% verbatim 'exact_quote' (1-3 sentences) in TARGET CHAPTER that corresponds to the diagnosis/location.\n"
             "2. Provide 20-30 verbatim characters of 'prefix' and 'suffix' from TARGET CHAPTER.\n"
-            "3. Author an unsanitized, publication-ready 'suggested_replacement' that fixes the diagnosed issue and conforms to REFERENCE CONTEXT.\n"
-            "4. In 'alternatives', author up to 2 other replacements for the same 'exact_quote' that fix the issue with a genuinely different approach, best first; [] when there is only one sensible fix.\n"
-            "Return STRICTLY a JSON object with schema: {\"issues\": [{\"chapter\": \"...\", \"category\": \"...\", \"severity\": \"...\", \"exact_quote\": \"...\", \"prefix\": \"...\", \"suffix\": \"...\", \"diagnosis\": \"...\", \"suggested_replacement\": \"...\", \"alternatives\": [\"...\"], \"source_ref\": {...}}]}"
+            + ("3. Only find each quote: do not write replacement text.\n" + _ANCHOR_SCHEMA if replacement_optional else _ANCHOR_AND_REPLACE)
         )
         sys_prompt = _with_author_preferences(sys_prompt)
         user_prompt = (
             f"{ref_prefix}TARGET CHAPTER ({target_rel}):\n{raw}\n\n"
-            f"ISSUES TO ANCHOR AND AUTHOR REPLACEMENTS FOR:\n{json.dumps(delegated_specs, indent=2)}"
+            f"ISSUES TO ANCHOR{'' if replacement_optional else ' AND AUTHOR REPLACEMENTS FOR'}:\n{json.dumps(delegated_specs, indent=2)}"
         )
         try:
             raw_res = call_review_llm(
@@ -5230,6 +5300,12 @@ WRITING_BRIDGE_TOOLS = (
 )
 
 
+# The full set's other tools that write: scene files, or issues found by an audit
+WRITING_STORY_TOOLS = (
+    "margin_edit_scene", "margin_draft_scene", "margin_audit_style_and_prose", "margin_clear_cache",
+)
+
+
 def _refusing(fn: Any) -> Any:
     @functools.wraps(fn)  # keeps the signature the MCP library builds the tool's schema from
     def refuse(*_args: Any, **_kwargs: Any) -> str:
@@ -5238,27 +5314,27 @@ def _refusing(fn: Any) -> Any:
     return refuse
 
 
-def _native_tools() -> Dict[str, Tuple[Any, str]]:
-    tools = {name: TOOL_REGISTRY[name] for name in NATIVE_BRIDGE_TOOLS}
+def _with_refusals(tools: Dict[str, Tuple[Any, str]]) -> Dict[str, Tuple[Any, str]]:
+    """The same tools, with those that write refusing while a suggestion is being written."""
     if os.environ.get("MARGIN_BRIDGE_READONLY", "").strip() != "1":
         return tools
-    return {name: (_refusing(fn), desc) if name in WRITING_BRIDGE_TOOLS else (fn, desc)
-            for name, (fn, desc) in tools.items()}
+    refused = WRITING_BRIDGE_TOOLS + WRITING_STORY_TOOLS
+    return {name: (_refusing(fn), desc) if name in refused else (fn, desc) for name, (fn, desc) in tools.items()}
 
 
 def get_available_tools() -> Dict[str, Tuple[Any, str]]:
     """Return dictionary of active tools based on NSFW filtering / unmoderated endpoint settings."""
     if is_native_bridge():
-        return _native_tools()
+        return _with_refusals({name: TOOL_REGISTRY[name] for name in NATIVE_BRIDGE_TOOLS})
     if is_mcp_enabled():
-        return dict(TOOL_REGISTRY)
+        return _with_refusals(dict(TOOL_REGISTRY))
     # When NSFW filter / uncensored endpoint is disabled, filter out tools that rely on the unmoderated model
     filtered = {}
     for name, val in TOOL_REGISTRY.items():
         if name in ("margin_get_sanitized_document", "margin_edit_scene", "margin_draft_scene"):
             continue
         filtered[name] = val
-    return filtered
+    return _with_refusals(filtered)
 
 
 # ---------------------------------------------------------------------------

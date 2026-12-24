@@ -85,7 +85,7 @@ Whatever you type in the focus box goes to the reviewer as the author's focus, w
 | **Focus** | Checkboxes for the template's sections, such as *AI & formula patterns* and *Craft notes*. Unchecked sections are left out of the prompt entirely, which saves time and tokens |
 | **Show** | How many issues go into the queue. Margin finds about twice this many and holds the rest (see [Held findings](#held-findings)) |
 | **Min** | The minimum severity. Findings below it are held rather than shown |
-| **Depth** | **Quick**: mechanical checks and triage only; suggestions are written when you ask for one on an issue. **Full**: every issue in the queue gets a suggestion |
+| **Depth** | **Quick**: mechanical checks and triage only; suggestions are written when you ask for one on an issue. **Full**: every issue in the queue gets a suggestion (on an endpoint, the first five) |
 
 The bar remembers its values per template. If you always run "Line edit, one scene, 5 issues", you set that once.
 
@@ -183,7 +183,7 @@ For these conflicts (continuity, consistency, a character acting against their s
 
 ### The popover
 
-Most suggestions are new wording, but not all. On a harness, a suggestion can also be one of these:
+Most suggestions are new wording, but not all. A suggestion can also be one of these:
 
 - **A cut.** The words are struck through and nothing takes their place. The button reads **Cut** instead of **Accept**. If the cut takes out a whole paragraph, the empty line goes with it.
 - **Something to decide first.** Some problems have no right wording until you settle a question, such as what Ada knew when she left the lighthouse. The popover says what has to be decided, and **Discuss ›** is the main button. If you want wording anyway, click **Write suggestion**.
@@ -191,7 +191,7 @@ Most suggestions are new wording, but not all. On a harness, a suggestion can al
 A short line under the suggestion says why it works.
 
 - **Accept** (or **Cut**)**:** put the suggested replacement into the manuscript. Ctrl+Z (Cmd+Z on a Mac) undoes it, and **Revert** puts the original text back. Revert also works after you close and reopen the chapter. For a cut it needs the text on either side to be much as it was, because that is how Margin finds the place.
-- **Regenerate:** write a different suggestion. If an issue has no suggestion yet (as with *Quick* depth, or when you stopped the review), this button reads **Write suggestion**. Until it has one, the quoted text is shown plainly, labelled *Quoted Text*, in both the popover and the queue card: it marks what the finding is about, not words to delete. Once a suggestion is written, the quote is struck through as the text the suggestion would replace or cut.
+- **Regenerate:** write a different suggestion. If an issue has no suggestion yet (as with *Quick* depth, after the first five on an endpoint, or when you stopped the review), this button reads **Write suggestion**. Until it has one, the quoted text is shown plainly, labelled *Quoted Text*, in both the popover and the queue card: it marks what the finding is about, not words to delete. Once a suggestion is written, the quote is struck through as the text the suggestion would replace or cut.
 - **Refine:** tell the reviewer how to change the suggestion, for example *"Keep it under ten words and use the lamp."*
 - **‹ ›:** step through earlier suggestions. You can also edit the suggestion by hand before you accept it.
 - **Ref:** where the issue cites another file, open that file at the cited passage, even if the file's line numbers have changed since.
@@ -387,7 +387,18 @@ The review itself only looks for problems. Then each finding in the queue gets a
 - **Stop** keeps the suggestions that are finished. The other issues offer **Write suggestion**.
 - When you open the issue's thread, it carries on from the conversation that wrote the suggestion, so you can ask "why not cut it?" straight away.
 
-This uses more tokens than one prompt for everything. If the endpoint is on for explicit content, suggestions still come from the endpoint in batches, and there are no cuts.
+This uses more tokens than one prompt for everything.
+
+#### With the endpoint on for explicit content
+
+If **Use endpoint for NSFW editing and review functions** is on, the harness reads a filtered copy of the chapter through the bridge, and Margin chooses who writes each suggestion:
+
+- **Explicit passages go to your endpoint only.** The harness is never asked about them. A paragraph that is explicit in part counts as explicit, and so does a finding that cites such a paragraph. If Margin can't tell, for example because the quoted text has changed, the endpoint writes that suggestion too.
+- **Everything else goes to the harness,** three at a time as above. Anything explicit from elsewhere in the workspace (summaries, character notes, decisions in other threads, your writing preferences) is left out of what Margin sends it.
+
+Both work at the same time, so ordinary passages don't wait for the endpoint. The endpoint writes the first five of its findings by itself, and the rest when you click **Write suggestion**. If one side fails, the other carries on, and the issues say why they have no suggestion. **Write suggestion** and **Promote** choose in the same way. **Regenerate** and **Refine** always use the endpoint while it is on.
+
+Margin recognises explicit text by its words, so a passage that is only suggestive counts as ordinary. The harness is told to read chapters only through the bridge, but Margin can't lock the files themselves. If the bridge can't be attached, the review stops instead of running without it.
 
 Every harness review and thread gets Margin's MCP bridge, so the harness can use these tools:
 
@@ -423,10 +434,12 @@ An endpoint can't open files or call tools, so Margin assembles the context itse
 
 | Tier | When | How the review runs |
 |---|---|---|
-| **Whole** | The chapter, the template and the references fit | Triage over the whole chapter, then suggestions in batches |
+| **Whole** | The chapter, the template and the references fit | Triage over the whole chapter, then a call for each suggestion |
 | **Windowed** | The chapter fits, but not with references | Suggestions are written from a window around each finding; references are summarised |
 | **Chunked** | The chapter doesn't fit | The chapter is triaged in chunks, followed by a final pass over the findings |
 | **Minimal** | The window is under about 8K tokens | Review a selection or a scene. Chapter review is unavailable |
+
+At *Full* depth the first five findings in the queue get a suggestion by themselves, one call each and one at a time. For the others, click **Write suggestion** on the issue. The findings and the letter appear first, so you can start before the suggestions are done. Each call gets the chapter, or as much of it around the passage as fits, and Margin checks the answer as it does for a harness. If the endpoint fails three times without one success, Margin stops asking and the issues say why.
 
 The same 16K model can review a 2,000-word chapter whole but has to chunk a 5,000-word one. A thinking model reserves room for its reasoning, so it may land a tier lower.
 
@@ -535,7 +548,7 @@ The prompts that drive threads (*Harness Review Thread*, *Review Thread*, *Revie
 
 Everything is logged locally, in `outputs/ai_logs/` and with each run; nothing leaves your machine. The review header's telemetry button opens the **Run** view:
 
-- **Stages:** the stage timeline (metrics → triage → rank → compose → letter), with calls, tokens and time for each.
+- **Stages:** the stage timeline (metrics → triage → rank → letter → suggest on an endpoint), with calls, tokens and time for each.
 - **Funnel:** found → shown → held.
 - **Guard trips:** which calls were cut off, and why.
 - **Notes:** what was adapted for your setup.

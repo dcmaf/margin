@@ -14,8 +14,8 @@ from api.services.review_templates import parse_template
 
 TRIAGE_CHARS = 3500            # → 1,000 tokens at 3.5 chars per token
 SYSTEM = 1000 + rc.TEMPLATE_ALLOWANCE_TOKENS
-OUT = 320 * 5                  # COMPOSE_OUT_PER_FINDING × COMPOSE_BATCH_SIZE
-THINK = 800 + 400 * 5          # compose_think_tokens(5, 0)
+OUT = 1600                     # RESERVED_OUTPUT_TOKENS
+THINK = 2800                   # THINKING_RESERVE_TOKENS
 CHAPTER = "x" * 31500          # 9,000 tokens
 
 

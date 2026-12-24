@@ -275,10 +275,11 @@ def test_render_endpoint_stages(client):
     body = res.json()
     assert body["tier"] == "whole"
     stages = {s["stage"]: s for s in body["stages"]}
-    assert list(stages) == ["triage", "compose", "letter"]
+    assert list(stages) == ["triage", "suggest", "letter"]
     assert "REVIEW CRITERIA" in stages["triage"]["user_prompt"] and "[S2]" in stages["triage"]["user_prompt"]
     assert "Echoes" not in stages["triage"]["user_prompt"]          # repetition section not focused
-    assert "ranked findings go here" in stages["compose"]["user_prompt"]
+    assert "One ranked finding goes here" in stages["suggest"]["user_prompt"]
+    assert "tools" not in stages["suggest"]["system_prompt"]
     letter = stages["letter"]
     # Repetition counts go to Repetition & tics only; the line edit gets the other facts
     assert "“phone” ×5" not in letter["user_prompt"] and "Length:" in letter["user_prompt"]

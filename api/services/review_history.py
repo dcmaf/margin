@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from api.services import review_runs
+from api.services.harness_privacy import private_paragraphs, quotes_private
 
 SETTLED_STATUSES = ("applied", "resolved", "dismissed")
 MAX_RUNS = 30
@@ -204,12 +205,20 @@ def _where(old: SettledIssue, full_text: str) -> Tuple[Optional[int], str]:
     return None, old.wordings[0] if old.wordings else ""
 
 
+def _block_at(text: str, pos: int) -> str:
+    """The text around `pos` between two blank lines."""
+    end = text.find("\n\n", pos)
+    return text[text.rfind("\n\n", 0, pos) + 1:len(text) if end < 0 else end]
+
+
 def _line(old: SettledIssue, full_text: str, is_private: Optional[Callable[[str], bool]]) -> str:
     pos, wording = _where(old, full_text)
     place = f"paragraph {full_text.count(chr(10), 0, pos) + 1}" if pos is not None else "since rewritten"
     outcome = f"{old.status}: {_clip(old.note, DETAIL_CHARS)}" if old.note else old.status
     line = f'- "{_clip(wording, QUOTE_CHARS)}" ({place}) | {old.category}: {_clip(old.diagnosis, DETAIL_CHARS)} | {outcome}'
-    if is_private is not None and is_private(f"{wording} {old.diagnosis} {old.note}"):
+    if is_private is not None and (pos is None or is_private(f"{wording} {old.diagnosis} {old.note}")
+                                   or is_private(_block_at(full_text, pos))
+                                   or quotes_private([old.diagnosis, old.note], private_paragraphs(full_text, is_private))):
         return f"- {place} | {old.category} | {old.status}"
     return line
 
@@ -220,8 +229,8 @@ def settled_block(settled: Sequence[SettledIssue], full_text: str, max_chars: in
 
     Passages still in the text come first, since only those can be raised again word for word.
     `under_review` (a selection or scenes) leaves out findings from elsewhere in the file.
-    `is_private` marks text that must not reach a filtered harness: those lines give place and
-    category only.
+    `is_private` marks text that must not reach a filtered harness: lines about a paragraph that has
+    any, or about words that are no longer there to check, give place and category only.
     """
     pool = [o for o in settled if o.wordings and not o.metric.get("kind")]   # Margin finds the counted ones itself
     if under_review is not None:

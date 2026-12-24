@@ -17,22 +17,16 @@ from api.services.review_service import (
     plan_chunks,
     parse_triage_lines,
     derive_prefix_suffix,
-    parse_compose_output,
     diff_revision,
     build_issue,
     compose_story_context,
-    build_compose_user_prompt,
     goal_needs_whole_chapter,
     completion_headroom,
     TriageFinding,
     ReviewContextError,
     compose_allowance,
-    compose_plan,
     compose_think_tokens,
-    story_floor_chars,
     findings_text,
-    COMPOSE_OPTION_STEPS,
-    estimate_tokens,
     fit_manifests,
     fit_reference_chapters,
     fit_triage_chunks,
@@ -48,8 +42,20 @@ from api.services.review_service import (
 
 
 def run_log_calls(mock_log):
-    """Run-level telemetry entries: Phase 3a also logs computed steps (metrics, rank) separately."""
-    return [c for c in mock_log.call_args_list if c.kwargs.get("mode") != "review_computed"]
+    """Run-level telemetry entries: computed steps (metrics, rank) and suggestions have entries of their own."""
+    return [c for c in mock_log.call_args_list if c.kwargs.get("mode") not in ("review_computed", "review_suggest")]
+
+
+def suggestion(passage, revised, alternatives=()):
+    """A model's answer to one finding's suggestion prompt."""
+    return json.dumps({"action": "replace", "passage": passage, "revised": revised, "alternatives": list(alternatives),
+                       "reason": "Plainer.", "change": "voice", "restates": None})
+
+
+def last_suggested(body_text):
+    """The issue in the stream's last `suggestion` event."""
+    events = [json.loads(line[6:]) for line in body_text.splitlines() if line.startswith("data: ")]
+    return [e["issue"] for e in events if e.get("status") == "suggestion"][-1]
 
 
 class TestReviewModeBackend(unittest.TestCase):
@@ -177,16 +183,6 @@ class TestReviewModeBackend(unittest.TestCase):
         prefix, _ = derive_prefix_suffix(ch, start, start + 3)
         self.assertEqual(prefix, "room and sat down ")
 
-    def test_parse_compose_output_handles_fences_and_truncation(self):
-        full = '```json\n{"issues": [{"ref": "F1", "diagnosis": "d1", "suggested_replacement": "r1"}]}\n```'
-        self.assertEqual(parse_compose_output(full), {"F1": {"diagnosis": "d1", "suggested_replacement": "r1"}})
-
-        truncated = '{"issues": [{"ref": "F1", "diagnosis": "d1", "suggested_replacement": "r1"}, {"ref": "F2", "diagn'
-        self.assertEqual(list(parse_compose_output(truncated)), ["F1"])
-
-        revised = '{"issues": [{"ref": "F2", "diagnosis": "d", "revised_passage": "She said \u27e6it\u27e7 was."}]}'
-        self.assertEqual(parse_compose_output(revised), {"F2": {"diagnosis": "d", "revised_passage": "She said it was."}})
-
     def test_diff_revision_takes_grammar_neighbours_and_rejects_fragments(self):
         original = (
             "She told herself the message had been delivered; the retreat was discipline, "
@@ -223,8 +219,7 @@ class TestReviewModeBackend(unittest.TestCase):
         ch = number_sentences("c.md", text)
         finding = parse_triage_lines('S2 | style | "obsession she could not afford" | abstract', ch)[0]
         finding.ref = "F1"
-        composed = parse_compose_output(json.dumps({"issues": [{
-            "ref": "F1",
+        composed = {
             "diagnosis": "d",
             "revised_passage": "She fled from her longing for the sea.",
             "alternatives": [
@@ -233,9 +228,8 @@ class TestReviewModeBackend(unittest.TestCase):
                 "She fled from an obsession she could not afford.",  # no change
                 "Elara",  # not a revision of the sentence
                 "She fled from a want she could not pay for.",
-                42,
             ],
-        }]}))["F1"]
+        }
         issue = build_issue(ch, finding, composed)
         self.assertEqual(issue["suggested_replacement"], "her longing for the sea")
         self.assertEqual(
@@ -267,11 +261,6 @@ class TestReviewModeBackend(unittest.TestCase):
         self.assertIn("[S41] Elara swam lap 20.", chapter_text)
         self.assertTrue(chapter_text.startswith("[…]") and chapter_text.endswith("[…]"))
         self.assertEqual(refs, "")
-
-        prompt = build_compose_user_prompt("goal", "", ch, [finding], chapter_text=chapter_text)
-        self.assertIn("CHAPTER_TEXT (chapters/swim.md):", prompt)
-        self.assertIn("[F1] sentence: S41", prompt)
-        self.assertLess(prompt.index("CHAPTER_TEXT"), prompt.index("FINDINGS:"))
 
     def test_completion_headroom_uses_real_context(self):
         # 40k window with ~3k tokens of input leaves far more than the old fixed ~9k completion cap
@@ -417,11 +406,7 @@ class TestReviewModeBackend(unittest.TestCase):
                 })
             if "TARGET_TEXT" in user_prompt:
                 return 'S2 | continuity | "nine sharp" | conflicts with chapter 1 arrival\nEND'
-            return json.dumps({
-                "issues": [
-                    {"ref": "F1", "diagnosis": "Timeline discrepancy with Chapter 1.", "revised_passage": "She said it was eleven sharp."}
-                ]
-            })
+            return suggestion("She said nine sharp.", "She said it was eleven sharp.")
 
         mock_llm.generate_to_completion.side_effect = mock_generate
         mock_resolve_client.return_value = mock_llm
@@ -448,7 +433,7 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertIn("generating", body_text)
                     self.assertIn("complete", body_text)
 
-                    # Analysis pane: stage 2 shows what it is doing and each finding, stage 3 labels batches
+                    # Analysis pane: stage 2 shows what it is doing and each finding
                     pane = "".join(
                         json.loads(line[6:])["chunk"]
                         for line in body_text.splitlines()
@@ -457,9 +442,6 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertIn("Identifying issues in chapters/02-investigation.md...", pane)
                     self.assertIn("- **S2** · continuity: “nine sharp” — conflicts with chapter 1 arrival", pane)
                     self.assertIn("Identified 1 issue to address.", pane)
-                    self.assertIn('"status": "findings", "total": 1', body_text)
-                    self.assertIn("#### Batch 1 of 1: F1 (S2)", pane)
-                    self.assertIn("1 suggestion added to the queue.", pane)
                     self.assertIn("Stage 2: Identifying issues (1 found)...", body_text)
 
                     issues = []
@@ -467,6 +449,10 @@ class TestReviewModeBackend(unittest.TestCase):
                         if line.startswith("data: ") and '"status": "issues"' in line:
                             issues.extend(json.loads(line[6:])["issues"])
                     self.assertEqual(len(issues), 1)
+                    # Shown as the review found it; its suggestion follows in an event of its own
+                    self.assertFalse(issues[0].get("suggested_replacement"))
+                    self.assertLess(body_text.index('"status": "issues"'), body_text.index('"status": "suggestions"'))
+                    issues = [last_suggested(body_text)]
                     # The highlight is the span the revised sentence changed, not the triage quote
                     self.assertEqual(issues[0]["exact_quote"], "nine")
                     self.assertEqual(issues[0]["prefix"], "she came in. She said ")
@@ -478,11 +464,11 @@ class TestReviewModeBackend(unittest.TestCase):
                     triage_prompt = next(p for p, _ in prompts_seen if "TARGET_TEXT" in p)
                     self.assertIn("[S1] Miller asked her what time she came in. [S2] She said nine sharp.", triage_prompt)
                     self.assertIn('<chapter file="chapters/01-arrival.md">', triage_prompt)
-                    compose_prompt = next(p for p, _ in prompts_seen if p.lstrip().startswith("AUTHOR_GOAL") and "TARGET_TEXT" not in p)
-                    self.assertIn("passage: She said \u27e6nine sharp\u27e7.", compose_prompt)
-                    self.assertIn("CHAPTER_TEXT (chapters/02-investigation.md):", compose_prompt)
+                    compose_prompt = next(p for p, _ in prompts_seen if "PARAGRAPH the issue is in" in p)
+                    self.assertIn("<flagged>\nnine sharp\n</flagged>", compose_prompt)
+                    self.assertIn("CHAPTER (chapters/02-investigation.md):", compose_prompt)
                     self.assertIn('<chapter file="chapters/01-arrival.md">', compose_prompt)
-                    # Triage answers without thinking; compose thinks (at low effort)
+                    # Triage answers without thinking; a suggestion thinks (at low effort)
                     self.assertEqual({r for p, r in prompts_seen if "TARGET_TEXT" in p}, {"off"})
                     self.assertEqual({r for p, r in prompts_seen if p is compose_prompt}, {"low"})
 
@@ -492,7 +478,7 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertEqual(call_kwargs["mode"], "review")
                     self.assertEqual(call_kwargs["instruction"], "Audit continuity")
                     self.assertEqual(call_kwargs["session_id"], "session-test-123")
-                    self.assertEqual(call_kwargs["prompt_tokens"], 300)  # triage + compose
+                    self.assertEqual(call_kwargs["prompt_tokens"], 150)  # triage; the suggestion has its own entry
                     self.assertIsNone(call_kwargs.get("ref_files"))
                     planner_data = json.loads(call_kwargs["planner_output"])
                     self.assertIn("characters/elena.md", planner_data.get("context_needed", []))
@@ -942,9 +928,7 @@ class TestReviewModeBackend(unittest.TestCase):
                 # Finding written in thinking, then the stream ends with no visible output
                 yield ("thinking", 'Scanning.\nS1 | pacing | "She arrived at nine sharp." | abrupt opening\n')
             else:
-                yield ("chunk", json.dumps({"issues": [
-                    {"ref": "F1", "diagnosis": "Abrupt arrival statement.", "suggested_replacement": "She arrived promptly at nine."}
-                ]}))
+                yield ("chunk", suggestion("She arrived at nine sharp.", "At nine, promptly, there she was."))
 
         mock_llm.generate.side_effect = fake_generate
         mock_resolve_client.return_value = mock_llm
@@ -963,7 +947,7 @@ class TestReviewModeBackend(unittest.TestCase):
                     self.assertEqual(res.status_code, 200)
                     body_text = res.text
                     self.assertIn('"status": "issues"', body_text)
-                    self.assertIn("She arrived promptly at nine.", body_text)
+                    self.assertIn("promptly", last_suggested(body_text)["suggested_replacement"])
                     self.assertIn('"status": "complete"', body_text)
 
     def test_repetition_detector_lets_compose_requote_its_own_sentences(self):
@@ -1077,9 +1061,7 @@ class TestReviewModeBackend(unittest.TestCase):
                 # Retry after the cut-off answers directly
                 yield ("chunk", 'S1 | pacing | "nine sharp" | vague time\nEND')
             else:
-                yield ("chunk", json.dumps({"issues": [
-                    {"ref": "F1", "diagnosis": "Vague.", "suggested_replacement": "a quarter past nine"}
-                ]}))
+                yield ("chunk", suggestion("nine sharp", "a quarter past nine"))
 
         mock_llm.generate.side_effect = fake_generate
         mock_resolve_client.return_value = mock_llm
@@ -1099,13 +1081,13 @@ class TestReviewModeBackend(unittest.TestCase):
                     body_text = res.text
                     self.assertIn("Thinking cut off", body_text)
                     self.assertIn("Repeated candidate list re-ranking passes detected", body_text)
-                    self.assertIn("a quarter past nine", body_text)
+                    self.assertIn("a quarter past", last_suggested(body_text)["suggested_replacement"])
                     self.assertIn('"status": "complete"', body_text)
                     self.assertEqual(consumed_after_trip, [])
 
     @patch("api.routers.review.resolve_simple_assist_client")
     @patch("api.routers.review._log_simple_assist")
-    def test_compose_thinking_cut_off_retries_without_thinking(self, mock_log_assist, mock_resolve_client):
+    def test_suggestion_thinking_cut_off_retries_without_thinking(self, mock_log_assist, mock_resolve_client):
         mock_log_assist.return_value = {"id": "compose_retry"}
         mock_llm = MagicMock()
         mock_llm.model = "m"
@@ -1128,9 +1110,7 @@ class TestReviewModeBackend(unittest.TestCase):
                     for _ in range(4):
                         yield ("thinking", "Let me pick candidates:\n" + ("Weighing options. " * 40) + "\n")
                 else:
-                    yield ("chunk", json.dumps({"issues": [
-                        {"ref": "F1", "diagnosis": "Vague.", "revised_passage": "She arrived at a quarter past nine."}
-                    ]}))
+                    yield ("chunk", suggestion("She arrived at nine sharp.", "She arrived at a quarter past nine."))
 
         mock_llm.generate.side_effect = fake_generate
         mock_resolve_client.return_value = mock_llm
@@ -1144,12 +1124,11 @@ class TestReviewModeBackend(unittest.TestCase):
                     )
                     self.assertEqual(res.status_code, 200)
                     self.assertEqual(compose_reasoning, ["low", "off"])
-                    self.assertIn("Retrying without thinking", res.text)
                     # The retry is handed the cut-off attempt's analysis
-                    self.assertNotIn("YOUR_EARLIER_NOTES", compose_prompts[0])
-                    self.assertIn("YOUR_EARLIER_NOTES", compose_prompts[1])
+                    self.assertNotIn("YOUR EARLIER NOTES", compose_prompts[0])
+                    self.assertIn("YOUR EARLIER NOTES", compose_prompts[1])
                     self.assertIn("F1: She arrived at a quarter past nine.", compose_prompts[1])
-                    self.assertIn("a quarter past", res.text)
+                    self.assertIn("a quarter past", last_suggested(res.text)["suggested_replacement"])
                     self.assertIn('"status": "complete"', res.text)
 
     def test_review_rejects_context_window_below_minimum(self):
@@ -1363,10 +1342,7 @@ class TestReviewModeBackend(unittest.TestCase):
                 _time.sleep(0.3)  # writing the next line
                 yield ("chunk", "END")
             else:
-                yield ("chunk", json.dumps({"issues": [
-                    {"ref": "F1", "diagnosis": "Vague.", "revised_passage": "She arrived at a quarter past nine.",
-                     "alternatives": ["She arrived at ten past nine."]}
-                ]}))
+                yield ("chunk", suggestion("nine sharp", "a quarter past nine", ["ten past nine"]))
 
         mock_llm.generate.side_effect = fake_generate
         mock_resolve_client.return_value = mock_llm
@@ -1388,7 +1364,7 @@ class TestReviewModeBackend(unittest.TestCase):
         self.assertLess(text.index("waiting for the model to read the prompt"), text.index("vague time"))
         # The other option the model kept rides along with the issue
         self.assertIn('"alternatives": [{', text)
-        self.assertIn('"suggested_replacement": "ten past nine"', text)
+        self.assertIn("ten past", last_suggested(text)["alternatives"][0]["suggested_replacement"])
         self.assertIn('"status": "complete"', text)
 
     def test_stream_timeout_is_not_retried_as_a_blocking_call(self):
@@ -1430,7 +1406,7 @@ class TestReviewModeBackend(unittest.TestCase):
 
     @patch("api.routers.review.resolve_simple_assist_client")
     @patch("api.routers.review._log_simple_assist")
-    def test_compose_retry_timeout_ends_with_an_error_instead_of_hanging(self, mock_log_assist, mock_resolve_client):
+    def test_suggestion_retry_timeout_is_a_failed_suggestion_not_a_failed_review(self, mock_log_assist, mock_resolve_client):
         from llm import EndpointTimeout
 
         mock_log_assist.return_value = {"id": "compose_timeout"}
@@ -1462,13 +1438,16 @@ class TestReviewModeBackend(unittest.TestCase):
                         json={"active_file": "chapters/01-arrival.md", "message": "Full critique", "session_id": "s"},
                     )
         self.assertEqual(res.status_code, 200)
-        self.assertIn("Compose batch 1/1 (retry) failed", res.text)
-        self.assertIn('"status": "error"', res.text)
-        self.assertIn("Request to AI endpoint timed out after inactivity", res.text)
+        self.assertIn("timed out after 180s of inactivity", last_suggested(res.text)["suggestion_error"])
+        self.assertIn('"status": "complete"', res.text)
+        self.assertIn("1 of 1 suggestions was not written", res.text)
         mock_llm.generate_to_completion.assert_not_called()
-        # The failed retry is logged once, with the call that timed out
         self.assertEqual(len(run_log_calls(mock_log_assist)), 1)
-        self.assertIn("### Compose batch 1/1 (retry)", run_log_calls(mock_log_assist)[0].kwargs["response"])
+        # Both attempts are in the suggestion's one entry
+        entries = [c.kwargs for c in mock_log_assist.call_args_list if c.kwargs.get("mode") == "review_suggest"]
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["success"])
+        self.assertEqual(entries[0]["user_prompt"].count("PARAGRAPH the issue is in"), 2)
 
     @patch("api.routers.review.resolve_simple_assist_client")
     @patch("api.routers.review._log_simple_assist")
@@ -1509,12 +1488,12 @@ class TestReviewModeBackend(unittest.TestCase):
         kwargs = run_log_calls(mock_log_assist)[0].kwargs
         self.assertFalse(kwargs["success"])
         self.assertTrue(kwargs["response"].startswith("Stopped: stopped by user"))
-        # Both the finished triage call and the compose call cut short are there
+        # The finished triage call is there, and the suggestion that was cut short has its own entry
         self.assertIn("### Triage", kwargs["response"])
-        self.assertIn("### Compose batch 1/1\n", kwargs["response"])
-        self.assertIn("[cut off: stopped by user]", kwargs["response"])
-        self.assertIn("F1 brief: keep the time exact.", kwargs["thinking_output"])
-        self.assertIn("### Compose batch 1/1", kwargs["user_prompt"])
+        entry = next(c.kwargs for c in mock_log_assist.call_args_list if c.kwargs.get("mode") == "review_suggest")
+        self.assertFalse(entry["success"])
+        self.assertIn("No suggestion written: stopped", entry["response"])
+        self.assertIn("F1 brief: keep the time exact.", entry["thinking_output"])
         self.assertNotIn("stop-me", _active_stop_events)
 
     @patch("llm.requests.post")
@@ -1712,54 +1691,9 @@ class TestReviewContextScaling(unittest.TestCase):
         self.assertIn('file="c.md"', text)
         self.assertLess(text.index("b.md"), text.index("c.md"))
 
-    def test_compose_batch_and_story_scale_with_the_window(self):
-        system_chars = 2600
-        small, small_options = compose_plan(8000, system_chars, "goal", self.context_text, self.chapter, self.findings)
-        large, large_options = compose_plan(200000, system_chars, "goal", self.context_text, self.chapter, self.findings)
-        self.assertEqual((large, large_options), (5, COMPOSE_OPTION_STEPS[0]))
-        self.assertLess(small, large)
-        self.assertEqual(small_options, COMPOSE_OPTION_STEPS[-1])
-
-        batch = self.findings[:small]
-        prompt = build_compose_user_prompt("goal", self.context_text, self.chapter, batch)
-        narrow = len(story_windows(self.chapter, batch, 0))
-        out, think, full, story = compose_allowance(8000, system_chars + len(prompt), small, narrow, True)
-        self.assertGreaterEqual(think, full * 0.75)
-        view, _ = compose_story_context(self.chapter, batch, "", story)
-        self.assertTrue(view.endswith("[…]"))
-        self.assertLess(len(view), len(render_numbered(self.chapter, self.chapter.sentences)))
-        total = estimate_tokens(system_chars + len(prompt) + len(view) + 300) + out + think
-        self.assertLessEqual(total, int(8000 * 0.95))
-
-        _, think, full, story = compose_allowance(200000, system_chars + len(prompt), small, narrow, True)
-        self.assertEqual(think, full)
-        view, _ = compose_story_context(self.chapter, batch, "", story)
-        self.assertEqual(view, render_numbered(self.chapter, self.chapter.sentences))
-
-    def test_compose_options_only_grow_with_full_thinking_and_the_story_floor(self):
-        system_chars = 2600
-        plans = {
-            cw: compose_plan(cw, system_chars, "goal", self.context_text, self.chapter, self.findings)
-            for cw in (8000, 16000, 24000, 40000, 200000)
-        }
-        options = [plans[cw][1] for cw in sorted(plans)]
-        self.assertEqual(options, sorted(options))
-        for cw, (size, opts) in plans.items():
-            if opts == COMPOSE_OPTION_STEPS[-1]:
-                continue
-            # Extra options never cost the batch its minimum size, its thinking or its story
-            self.assertGreaterEqual(size, 3)
-            batch = self.findings[:size]
-            prompt = build_compose_user_prompt("goal", self.context_text, self.chapter, batch, max_options=opts)
-            self.assertIn(f"MAX_OPTIONS (per finding):\n{opts}\n", prompt)
-            _, think, full, story = compose_allowance(
-                cw, system_chars + len(prompt), size, len(story_windows(self.chapter, batch, 0)),
-                thinking=True, think_tokens=compose_think_tokens(size, opts),
-            )
-            self.assertEqual(think, full)
-            self.assertGreaterEqual(story, story_floor_chars(self.chapter, batch))
-        # Two options keep the earlier per-finding allowance
+    def test_thinking_allowance_grows_with_the_options(self):
         self.assertEqual(compose_think_tokens(5, 2), 800 + 5 * 900)
+        self.assertGreater(compose_think_tokens(1, 4), compose_think_tokens(1, 2))
 
     def test_detector_matches_compose_option_labels(self):
         detector = RepetitionDetector("Quietly, the door opened into the hallway.")
@@ -1784,13 +1718,10 @@ class TestReviewContextScaling(unittest.TestCase):
 
     def test_retry_notes_respect_the_room_given(self):
         notes = "F1: decided. " * 2000
-        roomy = build_compose_user_prompt("g", "", self.chapter, self.findings[:1], earlier_notes=notes)
-        tight = build_compose_user_prompt(
-            "g", "", self.chapter, self.findings[:1], earlier_notes=notes, notes_max_chars=1000
-        )
-        none = build_compose_user_prompt(
-            "g", "", self.chapter, self.findings[:1], earlier_notes=notes, notes_max_chars=100
-        )
+        finding = self.findings[0]
+        roomy = build_refine_user_prompt("g", "", self.chapter, finding, earlier_notes=notes)
+        tight = build_refine_user_prompt("g", "", self.chapter, finding, earlier_notes=notes, notes_max_chars=1000)
+        none = build_refine_user_prompt("g", "", self.chapter, finding, earlier_notes=notes, notes_max_chars=100)
         self.assertIn("YOUR_EARLIER_NOTES", tight)
         self.assertLess(len(tight), len(roomy))
         self.assertLess(len(tight.split("YOUR_EARLIER_NOTES")[1]), 1200)

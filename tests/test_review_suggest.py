@@ -17,7 +17,7 @@ from api.services import review_suggest as rs
 from api.services import review_threads as threads
 from api.services import suggestion_writer as sw
 from tests.test_review_pipeline_3a import (  # noqa: F401  (env is a fixture)
-    FakeClient, claude_text, env, harness_env, of, record_issue, run_harness_review, sse, until_stopped,
+    claude_text, env, harness_env, of, record_issue, run_harness_review, sse, until_stopped,
 )
 
 FILE = "chapters/01-call.md"
@@ -161,13 +161,16 @@ def test_the_prompt_carries_the_paragraph_the_idea_and_the_other_findings():
     assert "She woke before the bell." in prompt and "Tomas" not in prompt and "FACT CHECK" in prompt
 
 
-def test_the_review_prompt_asks_for_fixes_only_when_an_endpoint_writes_them():
-    from api.routers.review import _suppress_nsfw_endpoint_directions
+def test_the_review_prompt_never_asks_for_fixes():
+    from api.routers.review import _findings_only, _suppress_nsfw_endpoint_directions
     from api.services.assist_helpers import load_simple_prompt
     full = load_simple_prompt("harness-review.md")
-    assert '"suggested_replacement"' in full and "ALTERNATIVE SUGGESTIONS" in full
-    for native in (True, False):
-        prompt = _suppress_nsfw_endpoint_directions(full, native_bridge=native)
+    # Someone's own copy from before still has the parts that asked for fixes
+    older = full.replace('    "diagnosis": ', '    "suggested_replacement": "Direct replacement text",\n    "diagnosis": ', 1)
+    older += "\nALTERNATIVE SUGGESTIONS:\n- `suggested_replacement` is your best fix.\n"
+    assert older.count("suggested_replacement") == 2
+    for prompt in (full, _findings_only(older), _suppress_nsfw_endpoint_directions(older, native_bridge=True),
+                   _suppress_nsfw_endpoint_directions(older, native_bridge=False)):
         assert "suggested_replacement" not in prompt and "ALTERNATIVE SUGGESTIONS" not in prompt
         assert "do not write replacement text" in prompt and '"evidence"' in prompt
 
@@ -614,31 +617,6 @@ def test_an_accepted_cut_is_settled_for_the_next_review(env):  # noqa: F811
     settled = review_history.load_settled(FILE)
     block = review_history.settled_block(settled, STORY.replace(GULLS + " ", ""), 4000)
     assert "Flat." in block or "gulls" in block
-
-
-def test_with_an_endpoint_the_review_records_fixes_and_the_endpoint_writes_the_rest(story):
-    prompts = []
-
-    async def fake(argv, cwd, stop_event, queue, extra_env=None):
-        prompts.append(argv.stdin_data.decode("utf-8"))
-        path = story.st.workspace_dir / "outputs/cache/review_sessions/rev_ep_issues.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data["issues"].append({"chapter": FILE, "category": "craft", "severity": "major", "exact_quote": GULLS,
-                               "diagnosis": "Flat.", "suggested_replacement": "The wall was bare."})
-        path.write_text(json.dumps(data), encoding="utf-8")
-        record_issue(story, "rev_ep", "The bell rang twice.")
-        await queue.put(("done", 0))
-
-    client = FakeClient()
-    with patch("api.routers.review.resolve_simple_assist_client", return_value=client):
-        events = run_harness_review(story, fake, bridge=True, session_id="rev_ep", template_id="line-edit",
-                                    depth="full", min_severity="major")
-    assert len(prompts) == 1 and '"suggested_replacement"' in prompts[0] and "ALTERNATIVE SUGGESTIONS" in prompts[0]
-    assert [c["stage"] for c in client.calls] == ["compose"]
-    assert not of(events, "suggestions") and not of(events, "suggestion")
-    run = rr.get_run("rev_ep")
-    assert all(i.get("suggested_replacement") and "suggestion_action" not in i for i in run["issues"])
-    assert by_quote(run, GULLS)["suggested_replacement"] == "The wall was bare."
 
 
 def test_other_harnesses_get_a_new_conversation(story):
