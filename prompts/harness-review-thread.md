@@ -9,6 +9,9 @@ REVIEW RUN: {{template_name}} (run_id: {{run_id}}); target {{target}}
 {{#if open_issues}}OPEN ISSUES IN THIS REVIEW:
 {{open_issues}}
 {{/if}}
+{{#if rulings}}THE AUTHOR'S RULINGS FOR THIS CHAPTER (from the plan; decided, so do not argue against one, and keep to them in any wording. They are intentions, not events the story has established):
+{{rulings}}
+{{/if}}
 {{#if decisions}}DECISIONS ALREADY MADE IN OTHER THREADS (latest first):
 {{decisions}}
 {{/if}}

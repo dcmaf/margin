@@ -97,6 +97,10 @@ At the start of a conversation the AI reads the plan, then the story arc, then y
 - Select text in your document, then click **Add selected text** to send it with your message.
 - **Turn into a plan**, under an ordinary chat, makes a new plan and carries that chat over, so you don't have to repeat yourself.
 
+### Save rulings from a review
+
+When you settle something about the story in a review thread, you can save it to the plan with one click. See [Save a ruling](./review-mode.md#save-a-ruling).
+
 ### Be interviewed
 
 If you know what a chapter should do but the plan doesn't say it yet, click **Interview me** under the message box. The AI reads the plan, the characters' sheets and the chapters it builds on, then asks three to five questions about what's still missing: what each person wants or gets wrong at a turning point, readings a draft should avoid, what's new to whom, and how the chapter ends. It looks up facts instead of asking you for them.

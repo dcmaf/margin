@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from api.services import review_history, review_runs
+from api.services import plan_rulings, review_history, review_runs
 from api.services.atomic_replace import replace_file
 from api.services.prose_metrics import ProseMetrics, anchor_context, compute_metrics, metrics_facts, metrics_to_findings
 from api.services.review_scenes import pick_scenes
@@ -51,6 +51,7 @@ ENDPOINT_HISTORY_SHARE = 0.06
 # Why a finding is held without being ranked (`held_reason`, and its count in the funnel)
 HELD_OUT_OF_SCOPE = "out_of_scope"
 HELD_SETTLED = "settled"
+HELD_AGAINST_RULING = "against_ruling"
 SESSIONS_REL = ("outputs", "cache", "review_sessions")
 
 _FREEFORM_FALLBACK = """---
@@ -279,6 +280,18 @@ def settled_note(ctx: RunContext, max_chars: int = review_history.SETTLED_MAX_CH
     return review_history.settled_block(ctx.settled, ctx.full_text, max_chars, under_review=part, is_private=is_private)
 
 
+def rulings_note(ctx: RunContext, max_chars: int = plan_rulings.BLOCK_MAX_CHARS,
+                 is_private: Optional[Callable[[str], bool]] = None) -> str:
+    """The prompt list of what the author decided for this chapter in its plan."""
+    return plan_rulings.rulings_note(ctx.target, max_chars, is_private)
+
+
+def unfit_rulings(ctx: RunContext, max_chars: int = plan_rulings.BLOCK_MAX_CHARS,
+                  is_private: Optional[Callable[[str], bool]] = None) -> List[str]:
+    """The run note about rulings that `rulings_note` had no room for, if any."""
+    return plan_rulings.unfit_note(ctx.target, min(max_chars, plan_rulings.BLOCK_MAX_CHARS), is_private)
+
+
 def harness_private_text(endpoint_active: bool) -> Optional[Callable[[str], bool]]:
     """The check for text a harness must not see. With an endpoint configured the harness works from
     sanitized documents, so quotes with explicit terms stay out of its prompt."""
@@ -294,12 +307,15 @@ def endpoint_history_chars(window_tokens: int) -> int:
 
 
 def review_limits(ctx: RunContext, max_chars: int = review_history.SETTLED_MAX_CHARS) -> str:
-    """Scope and settled findings as one block, for prompts that run on the author's endpoint."""
-    parts = [scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope), settled_note(ctx, max_chars)]
+    """Scope, rulings and settled findings as one block, for prompts that run on the author's endpoint."""
+    parts = [scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope),
+             rulings_note(ctx, min(max_chars, plan_rulings.BLOCK_MAX_CHARS)), settled_note(ctx, max_chars)]
     return "\n\n".join(p for p in parts if p)
 
 
 def _set_aside_reason(issue: Dict[str, Any], ctx: RunContext) -> str:
+    if plan_rulings.is_against_ruling(issue.get("category")):
+        return HELD_AGAINST_RULING
     if issue.get("origin") != "mechanical" and is_out_of_scope(issue.get("category") or "", ctx.tpl, ctx.out_of_scope):
         return HELD_OUT_OF_SCOPE
     return HELD_SETTLED if review_history.is_repeat(issue, ctx.settled, ctx.tpl.id) else ""
@@ -325,7 +341,10 @@ def set_aside_note(funnel: Dict[str, Any]) -> str:
         parts.append(f"{funnel[HELD_SETTLED]} already settled in an earlier review")
     if funnel.get(HELD_OUT_OF_SCOPE):
         parts.append(f"{funnel[HELD_OUT_OF_SCOPE]} outside this review type")
-    return f"Findings set aside in the held list: {' and '.join(parts)}." if parts else ""
+    if funnel.get(HELD_AGAINST_RULING):
+        parts.append(f"{funnel[HELD_AGAINST_RULING]} against one of your rulings")
+    listed = " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
+    return f"Findings set aside in the held list: {listed}." if parts else ""
 
 
 def section_for(category: str, tpl: ReviewTemplate, focus: Sequence[str] = ()) -> str:

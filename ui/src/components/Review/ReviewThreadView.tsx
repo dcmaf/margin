@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, Check, Crosshair, FilePlus2, GitFork, Lightbulb, Loader2, Search, Send, Sparkles, Square, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, AlertTriangle, Bookmark, Check, Crosshair, FilePlus2, GitFork, Lightbulb, Loader2, Search, Send, Sparkles, Square, X } from 'lucide-react'
 import { useReviewIssueStore, type ReviewIssue } from '../../stores/reviewIssueStore'
 import { GENERAL_THREAD, emptyThread, useThreadStore, type ThreadState } from '../../stores/threadStore'
 import { splitThread, type ThreadMode, type ThreadTurn } from '../../lib/reviewThreadApi'
@@ -14,6 +14,8 @@ import { beginWritingTurn } from '../../lib/aiRunGuard'
 import { saveCurrentFile } from '../../lib/saveFile'
 import { TURN_STATUS_LABEL } from '../../lib/threadState'
 import { openTurnLog } from '../../lib/turnLog'
+import { hideRulingBlock, offerFromMessage, parseRulingOffer } from '../../lib/rulings'
+import { useRulingStore } from '../../stores/rulingStore'
 import { toast } from '../../stores/toastStore'
 import type { AssistLogEntry } from '../AssistTelemetryModal'
 import { renderMarkdown } from '../markdownNodes'
@@ -24,6 +26,7 @@ import { InputResizeHandle } from '../InputResizeHandle'
 import { ChangesetCard } from '../threads/ChangesetCard'
 import { AuthorBubble, LiveTurn, SelectionQuote, ThreadNotices } from '../threads/ThreadParts'
 import { RiskLabel } from './RiskLabel'
+import { TurnRulings } from './RulingCard'
 import { ClampedText } from './ClampedText'
 
 const THREAD_INPUT_HEIGHT_KEY = 'margin-thread-input-height'
@@ -37,6 +40,7 @@ export interface ReviewThreadViewProps {
 }
 
 function TurnView({
+  runId,
   issueId,
   issueClosed,
   hasLaterChangeset,
@@ -48,6 +52,7 @@ function TurnView({
   onOpenDiff,
   onSplitFromHere,
 }: {
+  runId: string | null
   issueId: string
   issueClosed: boolean
   hasLaterChangeset: boolean
@@ -60,6 +65,8 @@ function TurnView({
   onSplitFromHere: (message: string) => void
 }) {
   const label = TURN_STATUS_LABEL[turn.status]
+  const { text: reply, offer } = useMemo(() => parseRulingOffer(turn.reply), [turn.reply])
+  const [ownRuling, setOwnRuling] = useState(false)
   const changesets = useThreadStore(s => s.changesets)
   const resolveChangeset = useThreadStore(s => s.resolveChangeset)
   const showProposedChange = useThreadStore(s => s.showProposedChange)
@@ -71,7 +78,7 @@ function TurnView({
     turn.status === 'ok' &&
     !issueClosed &&
     !hasLaterChangeset &&
-    turn.reply.trim().length > 0 &&
+    reply.trim().length > 0 &&
     turnChangesets.length === 0 &&
     issueId !== GENERAL_THREAD
 
@@ -90,12 +97,12 @@ function TurnView({
           <span>Telemetry</span>
         </button>
       )}
-      {turn.reply && (
+      {reply && (
         <div data-testid="thread-reply" className="text-[11.5px] leading-relaxed text-[var(--text-heading)] select-text markdown-body">
-          {renderMarkdown(turn.reply)}
+          {renderMarkdown(reply)}
         </div>
       )}
-      {(showApplyChip || Boolean(turn.reply || turn.message)) && (
+      {(showApplyChip || Boolean(reply || turn.message)) && (
         <div className="flex items-center gap-1.5 flex-wrap">
           {showApplyChip && (
             <button
@@ -114,14 +121,36 @@ function TurnView({
             type="button"
             data-testid={`thread-split-${turn.turn}`}
             disabled={running}
-            onClick={() => onSplitFromHere(turn.reply || turn.message)}
+            onClick={() => onSplitFromHere(reply || turn.message)}
             className="self-start flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:border-[var(--accent-brown)] disabled:opacity-40 cursor-pointer"
             title="Split this message into a separate child issue and thread"
           >
             <GitFork className="w-2.5 h-2.5" />
             <span>Split from here</span>
           </button>
+          {runId && turn.message.trim() && !ownRuling && (
+            <button
+              type="button"
+              data-testid={`thread-save-ruling-${turn.turn}`}
+              onClick={() => setOwnRuling(true)}
+              className="self-start flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:border-[var(--accent-brown)] cursor-pointer"
+              title="Save what you said here to the plan, so later drafts and reviews follow it"
+            >
+              <Bookmark className="w-2.5 h-2.5" />
+              <span>Save as a ruling</span>
+            </button>
+          )}
         </div>
+      )}
+      {runId && (
+        <TurnRulings
+          runId={runId}
+          issueId={issueId}
+          turn={turn.turn}
+          offer={offer}
+          own={ownRuling ? offerFromMessage(turn.message) : null}
+          onCloseOwn={() => setOwnRuling(false)}
+        />
       )}
       {turnChangesets.map(cs => (
         <ChangesetCard key={cs.id} changeset={cs} onOpenDiff={onOpenDiff} onResolve={resolveChangeset} onShow={path => void showProposedChange(path)} />
@@ -605,6 +634,11 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
   const setOpenChangesetId = useThreadStore(s => s.setOpenChangesetId)
   const issueClosed = issue?.status === 'resolved' || issue?.status === 'dismissed'
 
+  const loadRulings = useRulingStore(s => s.load)
+  useEffect(() => {
+    if (runId) void loadRulings(runId)
+  }, [runId, issueId, loadRulings])
+
   const handleSplit = async (msg: string) => {
     if (!runId || !msg.trim()) return
     try {
@@ -642,6 +676,7 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
           return (
             <TurnView
               key={turn.id}
+              runId={runId}
               issueId={issueId}
               issueClosed={issueClosed}
               hasLaterChangeset={hasLaterChangeset}
@@ -655,7 +690,7 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
             />
           )
         })}
-        <LiveTurn thread={thread} />
+        <LiveTurn thread={{ ...thread, streamText: hideRulingBlock(thread.streamText) }} />
         <ThreadNotices warning={thread.warning} error={thread.error} />
       </div>
       <Composer issueId={issueId} thread={thread} />

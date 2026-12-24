@@ -251,12 +251,12 @@ def test_discuss_turns_brief_once_then_resume_the_same_harness_session(env):
     assert entry["stage"] == "thread_turn" and entry["session_id"] == "thr_rev_t__iss_a"
     roles = [p["role"] for p in entry["context_parts"]]
     # Without an endpoint the bridge is still attached, with its search and issue tools only
-    assert roles == ["bridge", "briefing"] and "[[margin-part:briefing:" in entry["user_prompt"]
+    assert roles == ["bridge", "briefing", "ruling_offer"] and "[[margin-part:briefing:" in entry["user_prompt"]
     assert "SEARCH & ISSUES" in first["prompt"] and "margin_search" in first["prompt"]
     assert first.get("mcp_config_path"), "the bridge config is passed to the harness"
     assert "FINDING EARLIER DETAILS" in first["prompt"] and 'up_to_chapter="chapters/' in first["prompt"]
-    # Later turns carry no briefing part (only the bridge note)
-    assert [p["role"] for p in env.logs[1].get("context_parts") or []] == ["bridge"]
+    # Later turns carry no briefing part
+    assert [p["role"] for p in env.logs[1].get("context_parts") or []] == ["bridge", "ruling_offer"]
 
 
 def test_a_write_during_discuss_is_reported(env):

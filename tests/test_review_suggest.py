@@ -630,3 +630,21 @@ def test_other_harnesses_get_a_new_conversation(story):
     writer = sw.SuggestionWriter("rev_codex", "codex", call, threading.Event(), story.st, review_session="sess-review")
     assert writer.write("issue_1").written and seen == [(None, False)]
     assert story.st.get_harness_session(threads.thread_session_id("rev_codex", "issue_1"), "codex") == "codex-1"
+
+
+@pytest.mark.parametrize("guidance", ["", "Shorter."])
+def test_a_revision_gets_the_chapters_rulings(story, guidance):
+    plan = story.st.workspace_dir / "plans/plan.md"
+    plan.parent.mkdir(exist_ok=True)
+    plan.write_text(f"# Plan\n\n- **Chapters:** {FILE}\n\n## Ruled out\n\n- A rescue at sea.\n", encoding="utf-8")
+    seen = []
+
+    def call(harness_id, system, user, result, **_):
+        seen.append(system)
+        result.content = json.dumps({"revised_passage": "Birds."})
+
+    with patch("api.routers.review._run_harness_call", side_effect=call), patch("api.services.plan_rulings.storage", story.st):
+        with_agent(story, None, lambda: story.client.post("/api/assist/review/refine", json={
+            "active_file": FILE, "quote": GULLS, "diagnosis": "Flat.", "harness": "claude-code",
+            "previous_replacement": "Gulls.", "user_guidance": guidance}))
+    assert len(seen) == 1 and "Ruled out: A rescue at sea." in seen[0]

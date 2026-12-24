@@ -17,6 +17,7 @@ Agent instructions are editable from **Settings > Context** (top section). Chang
 | Review Suggest | `review-suggest.md` | How a harness writes the first suggestion for one review finding: new wording, a cut, or what you have to decide first. Used after a review, and by **Write suggestion** and **Promote**. Keep its answer format, which Margin reads. |
 | Review Suggest (endpoint) | `review-suggest-endpoint.md` | The same for an endpoint, which is given the story and can't look anything up. Also used beside a harness, for explicit passages. Keep its answer format too. |
 | Review Regenerate | `review-regenerate.md` | Writes a different suggestion for one finding (**Regenerate** and **Refine**), on harnesses and endpoints. |
+| Review Ruling | `review-ruling.md` | Added to issue-thread messages, on harnesses and larger endpoints: when to offer to [save something you said](../review-mode.md#save-a-ruling) to your plan. Keep the `margin-ruling` block, which Margin turns into a card. |
 | Draft Beat | `draft-beat.md` | Endpoint path only. Writes one beat of a plan's Outline when you draft a chapter. |
 | Plan Check | `plan-check.md` | Checks a new draft against its plan, on harnesses and endpoints. Keep its answer format, which Margin reads. |
 

@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from api.services.review_history import SHORT_QUOTE, SettledIssue
+from api.services.review_history import SHORT_QUOTE, SettledIssue, _terms
 from api.services.review_runs import RISK_LEVELS
 from api.services.review_service import _canon
 from api.services.scene_search import _BREAK_RE, _HEADING_RE
@@ -259,6 +259,17 @@ def _already_ruled(fix: Fix, settled: Sequence[SettledIssue]) -> bool:
     return False
 
 
+def _touches_ruling(fix: Fix, rulings: Sequence[str]) -> bool:
+    """The words that change share two telling words with a ruling in the plan, and not only names."""
+    changed = _terms(f"{fix.removed} {fix.replacement}")
+    names = _known_names(fix.text)
+    for ruling in rulings:
+        shared = _terms(ruling) & changed
+        if len(shared) >= 2 and shared - _terms(" ".join(names | _names(ruling))):
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # The level
 # ---------------------------------------------------------------------------
@@ -293,9 +304,10 @@ def _at_least_medium(fix: Fix, layout: Sequence[Paragraph]) -> List[Finding]:
     return [(MEDIUM, reason) for applies, reason in checks if applies]
 
 
-def _raising(fix: Fix, settled: Sequence[SettledIssue]) -> List[str]:
+def _raising(fix: Fix, settled: Sequence[SettledIssue], rulings: Sequence[str]) -> List[str]:
     checks = [
         (_already_ruled(fix, settled), "you settled an earlier finding here"),
+        (_touches_ruling(fix, rulings), "touches something you've ruled on"),
         (_is_long(fix), f"changes more than {MAX_WORDS} words"),
         (_cuts_sentences(fix), "cuts more than one sentence"),
         (fix.issue.get("severity") == "critical", "the finding is critical"),
@@ -303,13 +315,14 @@ def _raising(fix: Fix, settled: Sequence[SettledIssue]) -> List[str]:
     return [reason for applies, reason in checks if applies]
 
 
-def assess(fix: Fix, is_explicit: Callable[[str], bool], settled: Sequence[SettledIssue] = ()) -> Dict[str, Any]:
+def assess(fix: Fix, is_explicit: Callable[[str], bool], settled: Sequence[SettledIssue] = (),
+           rulings: Sequence[str] = ()) -> Dict[str, Any]:
     """`{"risk", "risk_reasons"}` for a suggestion; the reasons say what kept it from being lower."""
     if fix.issue.get("suggestion_action") == "discuss":
         return {"risk": LEVELS[HIGH], "risk_reasons": ["needs a decision first"]}
     layout = paragraphs(fix.text)
     floors = _starting(fix, layout) + _at_least_medium(fix, layout) + _always_high(fix, layout, is_explicit)
-    raising = _raising(fix, settled)
+    raising = _raising(fix, settled, rulings)
     level = min(max(f[0] for f in floors) + len(raising), HIGH)
     # A reason for a lower level than the result explains nothing, unless something raised it from there
     needed = max(f[0] for f in floors)

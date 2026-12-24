@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -29,6 +30,22 @@ def is_endpoint_configured() -> bool:
     if not settings.get("nsfw_mcp_enabled", True):
         return False
     return True
+
+
+#: How many calls are using Antigravity's one bridge file in a workspace, by its path
+_shared_users: Dict[str, int] = {}
+_shared_lock = threading.Lock()
+
+
+def _in_use(config_path: Path, stale: bool) -> bool:
+    """Let go of a shared bridge file; True while another call still needs it. `stale`: the caller never had it."""
+    with _shared_lock:
+        left = _shared_users.get(str(config_path), 0) - (0 if stale else 1)
+        if left > 0:
+            _shared_users[str(config_path)] = left
+        else:
+            _shared_users.pop(str(config_path), None)
+        return left > 0
 
 
 def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = None, native: bool = False,
@@ -97,6 +114,9 @@ def create_ephemeral_mcp_config(session_id: str, harness_id: Optional[str] = Non
         cfg_path = temp_dir / f"margin_nsfw_bridge_{safe_name}.json"
     
     cfg_path.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+    if harness_id == "agy":
+        with _shared_lock:
+            _shared_users[str(cfg_path)] = _shared_users.get(str(cfg_path), 0) + 1
     return cfg_path
 
 
@@ -214,9 +234,10 @@ def harness_mcp_env(harness_id: str, config_path: Optional[str]) -> Dict[str, st
     return env
 
 
-def cleanup_ephemeral_mcp_config(config_path: Optional[Path]) -> None:
-    """Safely remove ephemeral MCP config file from temp directory or workspace .agents."""
-    if not config_path:
+def cleanup_ephemeral_mcp_config(config_path: Optional[Path], stale: bool = False) -> None:
+    """Safely remove ephemeral MCP config file from temp directory or workspace .agents. Antigravity's shared
+    file stays until its last user is done; `stale` removes only one that nobody is using."""
+    if not config_path or _in_use(Path(config_path), stale):
         return
     try:
         p = Path(config_path)

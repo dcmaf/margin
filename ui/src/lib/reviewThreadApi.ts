@@ -199,7 +199,7 @@ export function timeoutSignal(signal: AbortSignal | undefined, timeoutMs: number
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal
 }
 
-async function request(path: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
+export async function request(path: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
   let res: Response
   try {
     res = await fetch(`${API_BASE}${REVIEW_BASE}${path}`, { ...init, signal: timeoutSignal(signal, REVIEW_API_TIMEOUT_MS) })
@@ -219,7 +219,7 @@ async function request(path: string, init: RequestInit, signal?: AbortSignal): P
   return res.json()
 }
 
-function postJson(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+export function postJson(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
   return request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, signal)
 }
 

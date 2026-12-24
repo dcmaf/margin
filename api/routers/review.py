@@ -81,11 +81,13 @@ from api.services.review_pipeline import (
     read_session_issues,
     read_session_summary,
     review_limits,
+    rulings_note,
     run_meta,
     scope_note,
     session_issue_count,
     set_aside_note,
     settled_note,
+    unfit_rulings,
     split_set_aside,
     triage_issue,
 )
@@ -154,7 +156,7 @@ from api.services.review_service import (
     _TRIAGE_LINE,
 )
 from api.services.review_templates import file_blocked, reading_order, render_template
-from api.services import audits, review_search, review_search_check
+from api.services import audits, plan_rulings, review_search, review_search_check
 from api.services.writing_preferences import with_preferences
 from api.services.review_watchdog import CONTINUE_WALL_CLOCK_S, HarnessWatchdog, watchdog_limits
 
@@ -1236,6 +1238,7 @@ async def _endpoint_review(ctx: RunContext, client: Any, settings: Dict[str, Any
     st = _EndpointRun(ctx, client, settings, recorder, stop_event, request)
     logged = False
     try:
+        st.notes.extend(unfit_rulings(ctx, endpoint_history_chars(st.window)))
         yield _run_event(ctx, st.notes)
         async for event in _with_endpoint_turn(settings, stop_event, request, _endpoint_stages(st)):
             yield event
@@ -1358,6 +1361,7 @@ def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Pat
         "min_severity": ctx.min_severity, "facts": public_facts(ctx.facts, is_private, ctx.text),
         "roles_summary": folder_roles_summary(roles),
         "scope_note": scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope),
+        "rulings": rulings_note(ctx, is_private=is_private),
         "settled": settled_note(ctx, is_private=is_private),
     }
 
@@ -1740,9 +1744,11 @@ def _harness_side(st: _HarnessRun, issue_ids: List[str], private_writer: Optiona
     """The harness's pool. The bridge config has the review's own file name, so that a resumed conversation
     finds the bridge it had; the last worker removes it."""
     run_id, filtered = st.ctx.run_id, st.is_private is not None
-    cfg = _suggestion_bridge(st.harness_id, run_id, native=not filtered) if issue_ids else None
-    if cfg:
+    cfg = None
+    if issue_ids:
+        cleanup_ephemeral_mcp_config(st.mcp_cfg_path)  # the review is done with it
         st.mcp_cfg_path = None
+        cfg = _suggestion_bridge(st.harness_id, run_id, native=not filtered)
     if filtered and cfg is None:
         writer: WriterBase = UnavailableWriter(
             run_id, st.stop_event, "the bridge that keeps explicit text from the harness could not be attached.")
@@ -2088,6 +2094,7 @@ async def _harness_review(ctx: RunContext, harness_id: str, settings: Dict[str, 
     try:
         yield _run_event(ctx, st.notes)
         _setup_bridge(st)
+        st.notes.extend(unfit_rulings(ctx, is_private=st.is_private))
         st.session_filtered = st.endpoint_active
         if st.session_filtered:
             recorder.update(harness_filtered=True)
@@ -2629,6 +2636,9 @@ def review_regenerate_endpoint(payload: ReviewRegenerateRequest):
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # A harness gets here only without an endpoint for explicit text, so no ruling has to be kept from it
+    rulings = plan_rulings.with_rulings("", chapter.path, min(plan_rulings.BLOCK_MAX_CHARS, endpoint_history_chars(context_window)))
+    system_prompt = "\n\n".join(p for p in (system_prompt, rulings) if p)
 
     context_files_list = []
     for ctx_path in payload.context_files:

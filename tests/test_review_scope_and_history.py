@@ -194,3 +194,32 @@ def test_style_audit_gets_the_limits_and_does_not_replay_an_older_cache(tmp_path
         limits["text"] = text
         mcp.margin_audit_style_and_prose(chapter_file=TARGET)
     assert len(systems) == 2 and "OUT OF SCOPE: pacing" in systems[1] and "LIMITS" not in systems[0]
+
+
+# --- Rulings from the plan -----------------------------------------------------------------------
+
+def test_a_review_is_told_the_rulings_and_holds_what_argues_against_one(env):
+    plan = env.st.workspace_dir / "plans" / "01-call-plan.md"
+    plan.parent.mkdir(exist_ok=True)
+    plan.write_text(f"# P\n\n- **Chapters:** {TARGET}\n\n## Outline\n\n1. Secret beat.\n\n## Ruled out\n\n- A talking gull.\n",
+                    encoding="utf-8")
+    seen = {}
+
+    async def fake(argv, cwd, stop_event, queue, extra_env=None):
+        seen.setdefault("prompt", (argv.stdin_data or b"").decode("utf-8"))
+        path = env.st.workspace_dir / "outputs/cache/review_sessions" / "rev_rule_issues.json"
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            seen["limits"] = data["review_limits"]
+            data["issues"] = [{"chapter": TARGET, "category": "against a ruling", "severity": "major", "exact_quote": QUOTE,
+                               "diagnosis": "A gull should talk."}]
+            path.write_text(json.dumps(data), encoding="utf-8")
+        await queue.put(("done", 0))
+
+    with patch("api.services.plan_rulings.storage", env.st):
+        events = run_harness_review(env, fake, session_id="rev_rule", template_id="line-edit", depth="quick")
+    assert "- Ruled out: A talking gull." in seen["prompt"] and "Secret beat" not in seen["prompt"]
+    assert "A talking gull." in seen["limits"]
+    queue, held = queue_and_held(events)
+    assert not any("talk" in i["diagnosis"] for i in queue)
+    assert [i["held_reason"] for i in held if "talk" in i["diagnosis"]] == ["against_ruling"]
