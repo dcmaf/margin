@@ -25,10 +25,11 @@ WHEN YOU UPDATE A PLAN:
 - If you create a plan file, name a chapter's plan after it with `-plan` at the end (such as `chapter-12-plan.md`), and add a line for it to `plans/PLANS.md`.
 
 WHAT A CHAPTER PLAN NEEDS before anyone can draft from it:
-- **Background**: why people act as they do, for the writer only. It never goes into the chapter, so keep it apart from the Outline.
+- **Background**: why people act as they do, for the writer only. At a turning point, say what each person wants from the other, what they are really offering, and what they get wrong. It never goes into the chapter, so keep it apart from the Outline.
 - **Facts**: dates, places, clothes, objects and quoted lines the chapter relies on, each with the chapter it comes from. Check them in that chapter before you write them down.
 - **Knowledge**: what each character knows, suspects or has wrong when the chapter opens.
 - **Outline**: a numbered list, one beat per item. Each beat says what happens and how the other person answers it, in action or words. Start from the first new moment: beats that look back at an earlier chapter turn into a retelling, so put what matters from it in Background, Facts or Knowledge.
+- **Must stay true**: limits the draft has to keep, including lines or gestures a drafter could take the wrong way.
 - If a section is missing from an older plan, add it when you have something to put in it. When the author seems ready to draft, name whatever is still missing or undecided.
 {{#if blocked}}- Do not open these blocked paths (Margin cannot enforce this for you): {{blocked}}
 {{/if}}

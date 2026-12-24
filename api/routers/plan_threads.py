@@ -5,7 +5,7 @@
     GET    /api/plans/threads/{id}              its turns, settings and changesets
     PATCH  /api/plans/threads/{id}              title, plans, keep-updated
     DELETE /api/plans/threads/{id}              the conversation only; plans stay
-    POST   /api/plans/threads/{id}/turn         one turn (SSE): discuss, update the plan, or draft a chapter
+    POST   /api/plans/threads/{id}/turn         one turn (SSE): discuss, update the plan, interview, or draft a chapter
     POST   /api/plans/threads/{id}/stop         stop the running turn
 
 Change cards use the changeset routes in `review_threads`, with the thread id as `run_id`.
@@ -39,6 +39,7 @@ from api.services.plan_draft_turn import prepare, run_endpoint_draft
 router = APIRouter(prefix="/api/plans/threads", tags=["plans"])
 
 
+INTERVIEW_WALL_CLOCK_S = 10 * 60.0   # reading the plan and its chapters before the questions
 DRAFT_WALL_CLOCK_S = 30 * 60.0       # reading the sources, then writing a whole chapter
 DRAFT_NO_PROGRESS_S = 10 * 60.0      # an agent shows nothing while it composes one long file
 
@@ -58,7 +59,7 @@ class UpdatePlanThreadRequest(BaseModel):
 
 class PlanTurnRequest(BaseModel):
     message: str = Field(..., max_length=threads.MAX_MESSAGE_CHARS)
-    mode: Literal["discuss", "update", "draft"] = "discuss"
+    mode: Literal["discuss", "update", "draft", "interview", "answers"] = "discuss"
     #: Draft only: path of the chapter to write, as read from the plan's Chapters line
     chapter: str = Field("", max_length=500)
     harness: str = ""
@@ -147,6 +148,8 @@ def _agent_turn(meta: Dict[str, Any], req: PlanTurnRequest, plan: Optional[Plan]
     thread_id = meta["id"]
     chapter = req.chapter if plan else ""
     limits = {"wall_clock_s": DRAFT_WALL_CLOCK_S, "no_progress_s": DRAFT_NO_PROGRESS_S} if plan else {}
+    if req.mode in plan_threads.INTERVIEW_MODES:
+        limits = {"wall_clock_s": INTERVIEW_WALL_CLOCK_S}
     instructions = (lambda filtered: plan_draft.harness_instructions(chapter, plan, filtered)) if plan else None
     return AgentTurn(
         home_id=thread_id, key=plan_threads.KEY, harness_id=req.harness, mode=req.mode, message=req.message,
@@ -156,7 +159,7 @@ def _agent_turn(meta: Dict[str, Any], req: PlanTurnRequest, plan: Optional[Plan]
             meta, req.mode, req.message, req.selected_text, req.active_file, ctx, instructions),
         finish=lambda record: plan_threads.finish_turn(
             thread_id, plan_draft.with_word_count(record, chapter, plan) if plan else record),
-        writes=req.mode != "discuss",
+        writes=plan_threads.writes(req.mode, meta["keep_updated"]),
         check_changes=lambda manifest, written: plan_threads.check_changes(manifest, written, chapter),
         **limits,
     )
@@ -205,10 +208,12 @@ async def _guarded(stream: AsyncIterator[Dict[str, str]], req: PlanTurnRequest, 
 @router.post("/{thread_id}/turn")
 async def plan_thread_turn(thread_id: str, req: PlanTurnRequest, request: Request):
     drafting = req.mode == "draft"
+    if req.mode == "interview":
+        req.message = req.message.strip() or plan_threads.INTERVIEW_REQUEST
     if not drafting and not req.message.strip():
         raise HTTPException(status_code=400, detail="Write a message first.")
     if not drafting and _by_endpoint(req):
-        raise HTTPException(status_code=400, detail="Planning threads need an agent helper, such as Claude Code.")
+        raise HTTPException(status_code=400, detail="Planning conversations and interviews need an agent helper, such as Claude Code.")
     if not _by_endpoint(req) and req.harness not in HARNESS_DESCRIPTORS:
         raise HTTPException(status_code=400, detail="Unknown harness.")
     meta = _meta(thread_id)

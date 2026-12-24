@@ -5,14 +5,17 @@ import type { PlanInfo, PlanThreadInfo } from '../../lib/planThreadApi'
 import type { ChangesetManifest } from '../../lib/reviewChangesetApi'
 import type { ThreadTurn } from '../../lib/reviewThreadApi'
 import { emptyThread, TURN_STATUS_LABEL } from '../../lib/threadState'
+import { hideInterviewBlock, openInterview, parseInterview } from '../../lib/planInterview'
 import { openTurnLog } from '../../lib/turnLog'
-import { usePlanThreadStore } from '../../stores/planThreadStore'
+import { planHarness, usePlanThreadStore } from '../../stores/planThreadStore'
+import { useSettingsStore } from '../../stores/settingsStore'
 import type { AssistLogEntry } from '../AssistTelemetryModal'
 import { ConfirmModal } from '../ConfirmModal'
 import { renderMarkdown } from '../markdownNodes'
 import { ChangesetCard } from '../threads/ChangesetCard'
 import { AuthorBubble, LiveTurn, ThreadNotices } from '../threads/ThreadParts'
 import { PlanComposer } from './PlanComposer'
+import { PlanInterviewForm } from './PlanInterviewForm'
 
 const ICON_BUTTON = 'p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed'
 
@@ -72,6 +75,7 @@ function PlanTurn({ turn, onInspect }: { turn: ThreadTurn; onInspect: (turn: Thr
   const showProposedChange = usePlanThreadStore(s => s.showProposedChange)
   const setOpenChangesetId = usePlanThreadStore(s => s.setOpenChangesetId)
   const label = TURN_STATUS_LABEL[turn.status]
+  const reply = parseInterview(turn.reply).text
   const cards = (turn.changesetIds ?? []).map(id => changesets[id]).filter((c): c is ChangesetManifest => Boolean(c))
   return (
     <div data-testid={`plan-turn-${turn.turn}`} className="group/turn flex flex-col gap-1.5">
@@ -87,8 +91,8 @@ function PlanTurn({ turn, onInspect }: { turn: ThreadTurn; onInspect: (turn: Thr
           Telemetry
         </button>
       )}
-      {turn.reply && (
-        <div data-testid="plan-reply" className="text-[11.5px] leading-relaxed text-[var(--text-heading)] select-text markdown-body">{renderMarkdown(turn.reply)}</div>
+      {reply && (
+        <div data-testid="plan-reply" className="text-[11.5px] leading-relaxed text-[var(--text-heading)] select-text markdown-body">{renderMarkdown(reply)}</div>
       )}
       <ThreadNotices warning={turn.warning ?? null} error={null} />
       {cards.map(cs => (
@@ -157,6 +161,10 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
   const thread = usePlanThreadStore(s => s.live[info.id]) ?? emptyThread()
   const loadThread = usePlanThreadStore(s => s.loadThread)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const formRef = useRef<HTMLDivElement>(null)
+  const busy = thread.running || info.running
+  const interview = openInterview(thread.turns)
+  const hasHelper = useSettingsStore(s => planHarness(s.settings?.default_harness) !== null)
   // Running on the server but not streaming here: the page was reloaded during the turn
   const detached = info.running && !thread.running
 
@@ -165,9 +173,15 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
     if (el) el.scrollTop = el.scrollHeight
   }, [info.id, thread.turns.length, thread.streamText, thread.pending])
 
+  // New questions start at the first one, however long the form is
+  const formTurn = busy ? null : interview?.turn ?? null
+  useEffect(() => {
+    if (formTurn !== null) formRef.current?.scrollIntoView({ block: 'start' })
+  }, [info.id, formTurn])
+
   return (
     <div data-testid="plan-thread" className="flex-1 min-h-0 flex flex-col gap-2">
-      <ThreadHeader info={info} plans={plans} busy={thread.running || info.running} />
+      <ThreadHeader info={info} plans={plans} busy={busy} />
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 px-1 pr-2 select-text">
         {thread.loading && thread.turns.length === 0 && !thread.pending && (
           <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
@@ -175,15 +189,15 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
             Loading conversation…
           </div>
         )}
-        {thread.loaded && !thread.error && thread.turns.length === 0 && !thread.running && !detached && (
+        {thread.loaded && !thread.error && thread.turns.length === 0 && !thread.running && !detached && hasHelper && (
           <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-            Say what you want to work out. The agent reads the plan, the story arc and the chapters it needs. What you settle goes into the plan, where you can accept or reject each change.
+            Say what you want to work out, or choose Interview me to be asked about what the plan leaves open. The agent reads the plan, the story arc and the chapters it needs. What you settle goes into the plan, where you can accept or reject each change.
           </p>
         )}
         {thread.turns.map(turn => (
           <PlanTurn key={turn.id} turn={turn} onInspect={t => void openTurnLog(t, info.id, onOpenTelemetry)} />
         ))}
-        {thread.running && <LiveTurn thread={thread} />}
+        {thread.running && <LiveTurn thread={{ ...thread, streamText: hideInterviewBlock(thread.streamText) }} />}
         {detached && (
           <div data-testid="plan-detached" className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
             <span>A reply is still being written.</span>
@@ -191,6 +205,11 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
               <RefreshCw className="w-2.5 h-2.5" />
               Check again
             </button>
+          </div>
+        )}
+        {interview && !busy && (
+          <div ref={formRef}>
+            <PlanInterviewForm key={interview.turn} info={info} turn={interview.turn} questions={interview.questions} />
           </div>
         )}
         <ThreadNotices warning={thread.warning} error={thread.error} />

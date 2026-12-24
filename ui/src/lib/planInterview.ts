@@ -1,0 +1,99 @@
+import { isRecord, readArray, readString, readStringArray } from './reviewJson'
+import type { ThreadTurn } from './reviewThreadApi'
+
+/** The plan interview: questions an agent ends its reply with (prompts/plan-interview.md), and the author's answers. */
+
+export const INTERVIEW_REQUEST = 'Interview me about this plan.'
+export const FINISH_REQUEST = "That's enough questions. Finish the interview."
+export const MAX_ANSWER_CHARS = 1500
+const MAX_QUESTIONS = 8
+const MAX_OPTIONS = 5
+
+export interface InterviewQuestion {
+  question: string
+  why: string
+  options: string[]
+}
+
+export interface InterviewAnswer {
+  /** The suggested answer that was picked, or null */
+  option: string | null
+  /** The author's own words, alone or added to the option */
+  text: string
+}
+
+const BLOCK = /```margin-interview[^\n]*\n([\s\S]*?)```/
+const OPEN_BLOCK = /\n?```margin-[\s\S]*$/
+
+function questionFrom(raw: unknown): InterviewQuestion | null {
+  if (!isRecord(raw)) return null
+  const question = readString(raw.question).trim()
+  if (!question) return null
+  const options = [...new Set(readStringArray(raw.options).map(o => o.trim()).filter(Boolean))].slice(0, MAX_OPTIONS)
+  return { question, why: readString(raw.why).trim(), options }
+}
+
+/** A reply's text and its questions. A block that can't be read stays in the text, so nothing asked is lost. */
+export function parseInterview(reply: string): { text: string; questions: InterviewQuestion[] } {
+  const match = BLOCK.exec(reply)
+  if (!match) return { text: reply, questions: [] }
+  let data: unknown
+  try {
+    data = JSON.parse(match[1])
+  } catch (err) {
+    console.warn('[plans] unreadable interview questions', err)
+    return { text: reply, questions: [] }
+  }
+  const list = isRecord(data) ? readArray(data.questions) : []
+  const questions = list.map(questionFrom).filter((q): q is InterviewQuestion => q !== null).slice(0, MAX_QUESTIONS)
+  if (questions.length === 0) return { text: reply, questions }
+  return { text: reply.replace(match[0], '').trim(), questions }
+}
+
+/** The reply so far without the questions block, which is raw JSON while it streams in. */
+export function hideInterviewBlock(streamed: string): string {
+  return streamed.replace(BLOCK, '').replace(OPEN_BLOCK, '')
+}
+
+/**
+ * The latest questions, until they are answered. They may come in any turn, as the author can also reply in the
+ * message box. Answers count only once their turn finished, so a stopped or failed one leaves the form to send again.
+ */
+export function openInterview(turns: ThreadTurn[]): { turn: number; questions: InterviewQuestion[] } | null {
+  for (const turn of [...turns].reverse()) {
+    const { questions } = parseInterview(turn.reply)
+    if (questions.length > 0) return { turn: turn.turn, questions }
+    if (turn.mode === 'answers' && turn.status === 'ok') return null
+  }
+  return null
+}
+
+export function answerText(answer: InterviewAnswer | undefined): string {
+  const option = answer?.option ?? ''
+  const text = answer?.text.trim() ?? ''
+  if (!option || !text) return option || text
+  return `${option}${/[.!?…]$/.test(option) ? '' : '.'} ${text}`
+}
+
+/** The answers as the author's message, with each question so it reads on its own. */
+export function answersMessage(questions: InterviewQuestion[], answers: Record<number, InterviewAnswer>, finish: boolean): string {
+  const lines = questions.map((q, i) => `${i + 1}. ${q.question}\n${answerText(answers[i]) || '(skipped)'}`)
+  return [...lines, ...(finish ? [FINISH_REQUEST] : [])].join('\n\n')
+}
+
+// Unsent answers are kept with the unsent messages, under a key of their own
+
+export const interviewDraftPrefix = (threadId: string) => `${threadId}#interview-`
+
+export function readAnswers(draft: string | undefined): Record<number, InterviewAnswer> {
+  if (!draft) return {}
+  try {
+    const raw: unknown = JSON.parse(draft)
+    if (!isRecord(raw)) return {}
+    return Object.fromEntries(Object.entries(raw).filter((e): e is [string, Record<string, unknown>] => isRecord(e[1]))
+      .map(([i, a]) => [Number(i), { option: readString(a.option) || null, text: readString(a.text) }]))
+  } catch (err) {
+    console.warn('[plans] unreadable saved interview answers', err)
+    return {}
+  }
+}

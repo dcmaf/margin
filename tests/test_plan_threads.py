@@ -216,6 +216,44 @@ def test_opencode_can_edit_only_in_update_turns(env, mode, expected):
 
 
 # ---------------------------------------------------------------------------
+# Interview
+# ---------------------------------------------------------------------------
+
+def test_an_interview_asks_without_writing_and_gets_time_to_read(env):
+    calls, limits = [], []
+    real = agent_turn.HarnessWatchdog
+    with patch("api.services.agent_turn.HarnessWatchdog", side_effect=lambda lim: limits.append(lim) or real(lim)):
+        done = of(turn(env, calls=calls, message="", mode="interview"), "thread_done")[0]["turn"]
+    assert done["mode"] == "interview" and done["message"] == plan_threads.INTERVIEW_REQUEST
+    prompt = calls[0]["prompt"]
+    assert "MODE: Interview. Ask the first round" in prompt and "```margin-interview" in prompt
+    assert calls[0]["mode"] == "chat" and limits[0].wall_clock_s == 600
+
+
+def test_interview_answers_go_into_the_plan(env):
+    calls = []
+    events = turn(env, agent(lambda: edit(env, PLAN, "## Purpose", "## Purpose\n\nMara wants the truth.")),
+                  calls=calls, message="1. What does Mara want?\nThe truth", mode="answers")
+    assert "Record what the author settled" in calls[0]["prompt"] and calls[0]["mode"] == "edit"
+    assert of(events, "changeset")[0]["changeset"]["status"] == "pending" and not of(events, "write_warning")
+
+
+def test_interview_answers_change_nothing_while_the_plan_is_not_kept_updated(env):
+    env.client.patch(f"/api/plans/threads/{env.thread}", json={"keep_updated": False})
+    calls = []
+    turn(env, calls=calls, message="1. What does Mara want?\nThe truth", mode="answers")
+    assert "do not edit, create or delete" in calls[0]["prompt"] and calls[0]["mode"] == "chat"
+    assert "Record what the author settled" not in calls[0]["prompt"]
+
+
+def test_an_interview_needs_an_agent_and_answers_need_text(env):
+    for mode in ("interview", "answers"):
+        assert "need an agent helper" in turn(env, harness="none", mode=mode, expect=400)["detail"]
+    assert threads.load_turns(env.thread, plan_threads.KEY) == []
+    turn(env, message=" ", mode="answers", expect=400)
+
+
+# ---------------------------------------------------------------------------
 # Changes
 # ---------------------------------------------------------------------------
 

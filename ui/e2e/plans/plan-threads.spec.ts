@@ -223,6 +223,46 @@ test('a chapter is drafted from its plan, and rejecting the draft removes it', a
   await expect(page.getByTestId(`plan-draft-${chapter}`)).toBeVisible({ timeout: 10000 })
 })
 
+test('an interview asks questions, keeps unsent answers, and writes the sent ones into the plan', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const questions = { questions: [
+    { question: 'What does Mara want from Tom?', why: 'It sets the tone of the scene.', options: ['The truth', 'A way out'] },
+    { question: 'Who sent the letter?', why: '', options: ['Tom', 'Her sister'] },
+  ] }
+  scriptFakeHarness(ws, [
+    { reply: `The plan skips what they want.\n\n\`\`\`margin-interview\n${JSON.stringify(questions)}\n\`\`\`` },
+    { reply: 'Recorded. Nothing is left open.', writes: { [PLAN]: UPDATED } },
+  ])
+  await gotoApp(page)
+  await openPlanThread(page)
+  await page.getByTestId('plan-interview-start').click()
+  const form = page.getByTestId('plan-interview')
+  await expect(form).toBeVisible({ timeout: 20000 })
+  await expect(page.getByTestId('plan-reply')).toHaveText('The plan skips what they want.')
+  await expect(page.getByTestId('plan-interview-send')).toBeDisabled()
+  expect(readWorkspaceFile(ws, PLAN)).toBe(PLAN_TEXT)
+
+  await form.getByRole('button', { name: 'The truth' }).click()
+  await form.getByLabel('Your own answer to question 1').fill('Even if it hurts.')
+  await expect(form.locator('[aria-pressed="true"] svg')).toHaveCount(1)
+  await page.screenshot({ path: test.info().outputPath('interview.png') })
+  await page.reload()
+  await chatMode(page)
+  await page.getByTestId('assist-tab-plans').click()
+  await page.getByTestId(`plan-row-${PLAN}`).click()
+  await expect(form.getByRole('button', { name: 'The truth' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('plan-interview-count')).toHaveText('1 of 2 answered')
+
+  await page.getByTestId('plan-interview-finish').click()
+  await expect(card(page)).toContainText('pending', { timeout: 20000 })
+  await expect(form).toHaveCount(0)
+  const prompt = readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-2.txt')
+  expect(prompt).toContain('What does Mara want from Tom?\nThe truth. Even if it hurts.')
+  expect(prompt).toContain('Who sent the letter?\n(skipped)')
+  expect(prompt).toContain('Finish the interview.')
+  expect(readWorkspaceFile(ws, PLAN)).toBe(UPDATED)
+})
+
 test('a change agreed in chat is applied in Edit mode', async ({ page, testWorkspace }) => {
   const ws = testWorkspace.path
   const chapter = 'chapters/chapter-1.md'
@@ -249,6 +289,45 @@ test('an endpoint cannot run a planning conversation yet, and the panel says so'
   await page.getByTestId('assist-tab-plans').click()
   await page.getByTestId(`plan-row-${PLAN}`).click()
   await expect(page.getByTestId('plan-needs-helper')).toContainText('agent helper')
+})
+
+test('on an endpoint an interview is not offered, and one already started says why it is paused and keeps its answers', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const questions = { questions: [{ question: 'Who sent the letter?', why: '', options: ['Tom', 'Her sister'] }] }
+  scriptFakeHarness(ws, [{ reply: `One gap.\n\n\`\`\`margin-interview\n${JSON.stringify(questions)}\n\`\`\`` }, { reply: 'Recorded.' }])
+  const openThread = async () => {
+    await gotoApp(page)
+    await chatMode(page)
+    await page.getByTestId('assist-tab-plans').click()
+    await page.getByTestId(`plan-row-${PLAN}`).click()
+  }
+  const helper = String((await snapshotSettings()).default_harness)
+  const endpoint = { default_harness: 'none', endpoints: [{ name: 'Local', url: 'http://127.0.0.1:9/v1', model: 'm' }], active_endpoint: 'Local' }
+  await patchSettings(endpoint)
+  await openThread()
+  await expect(page.getByTestId('plan-needs-helper')).toContainText('interviews need an agent helper')
+  await expect(page.getByTestId('plan-interview-start')).toHaveCount(0)
+  await expect(page.getByTestId('plan-thread')).not.toContainText('Interview me')
+  await expect(page.getByTestId('plan-draft-chapters/chapter-2.md')).toBeVisible()
+
+  await patchSettings({ default_harness: helper })
+  await openThread()
+  await page.getByTestId('plan-interview-start').click()
+  await page.getByTestId('plan-interview').getByRole('button', { name: 'Tom' }).click({ timeout: 20000 })
+
+  await patchSettings({ default_harness: 'none' })
+  await openThread()
+  await expect(page.getByTestId('plan-interview-needs-helper')).toContainText('Your answers are kept')
+  await expect(page.getByTestId('plan-interview-send')).toBeDisabled()
+  await expect(page.getByTestId('plan-interview-finish')).toBeDisabled()
+  await page.screenshot({ path: test.info().outputPath('interview-on-endpoint.png') })
+
+  await patchSettings({ default_harness: helper })
+  await openThread()
+  await expect(page.getByTestId('plan-interview-needs-helper')).toHaveCount(0)
+  await page.getByTestId('plan-interview-finish').click()
+  await expect(page.getByTestId('plan-turn-2')).toContainText('Recorded.', { timeout: 20000 })
+  expect(readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-2.txt')).toContain('Who sent the letter?\nTom')
 })
 
 test('a long chapter plan is flagged only when an endpoint is selected', async ({ page, testWorkspace }) => {

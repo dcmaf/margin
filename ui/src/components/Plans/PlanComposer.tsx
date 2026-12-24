@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react'
-import { NotebookPen, Quote, Send, Square, X } from 'lucide-react'
+import { MessagesSquare, NotebookPen, Quote, Send, Square, X } from 'lucide-react'
 import { useInputHeight } from '../../hooks/useInputHeight'
 import type { PlanMode, PlanThreadInfo } from '../../lib/planThreadApi'
 import type { ThreadState } from '../../lib/threadState'
@@ -73,12 +73,13 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
     void sendTurn(id, text, mode)
   }
 
-  const draftChapter = async (chapter: string) => {
+  /** Interview and Draft take what is in the message box along as a note. */
+  const sendWithNote = async (mode: 'interview' | 'draft', chapter?: string) => {
     if (busy) return
     const note = draft
     setDraft(id, '')
-    const ok = await sendTurn(id, note, 'draft', chapter)
-    // A refused draft (an empty outline, say) gives the note back unless something new was typed
+    const ok = await sendTurn(id, note, mode, chapter)
+    // A refused turn (a draft with an empty outline, say) gives the note back unless something new was typed
     if (!ok && note && !usePlanThreadStore.getState().drafts[id]) setDraft(id, note)
   }
 
@@ -86,7 +87,7 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
     return (
       <div className="shrink-0 flex flex-col gap-1.5">
       <p data-testid="plan-needs-helper" className="px-2.5 py-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px] leading-relaxed text-[var(--text-secondary)]">
-        Planning conversations need an agent helper, such as Claude Code or Codex. Choose one in the Chat tab's model menu.
+        Planning conversations and interviews need an agent helper, such as Claude Code or Codex. Choose one in the Chat tab's model menu.
         {hasEndpoint && ' Your endpoint can still draft a chapter from its plan, one beat of the Outline at a time.'}
         {draft && ' Your unsent message is kept.'}
       </p>
@@ -136,7 +137,19 @@ export function PlanComposer({ info, thread }: { info: PlanThreadInfo; thread: T
           Keep the plan updated
         </label>
         <span className="flex items-center justify-end gap-1 flex-wrap ml-auto">
-          {!busy && <DraftChapterButtons docs={info.docs} disabled={busy} onDraft={chapter => void draftChapter(chapter)} />}
+          {!busy && info.docs.length > 0 && (
+            <button
+              type="button"
+              data-testid="plan-interview-start"
+              onClick={() => void sendWithNote('interview')}
+              title="Get questions about what the plan leaves open, with answers to pick from. Anything in the message box is sent as a note, such as what to ask about."
+              className="flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:border-[var(--accent-brown)] cursor-pointer"
+            >
+              <MessagesSquare className="w-2.5 h-2.5 text-[var(--accent-brown)]" />
+              Interview me
+            </button>
+          )}
+          {!busy && <DraftChapterButtons docs={info.docs} disabled={busy} onDraft={chapter => void sendWithNote('draft', chapter)} />}
           {!keepUpdated && !busy && (
             <button
               type="button"

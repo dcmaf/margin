@@ -12,7 +12,7 @@ import {
   readString,
   type JsonRecord,
 } from './reviewJson'
-import type { ThreadMode } from './reviewThreadApi'
+import { MODES, type ThreadMode } from './reviewThreadApi'
 
 /**
  * `superseded`: an undecided change whose text was rewritten after it was proposed, by a later
@@ -121,7 +121,7 @@ function kindFrom(raw: unknown): ChangesetFileKind {
 }
 
 function modeFrom(raw: unknown): ThreadMode {
-  return raw === 'propose' || raw === 'apply' || raw === 'update' || raw === 'draft' ? raw : 'discuss'
+  return MODES.find(m => m === raw) ?? 'discuss'
 }
 
 export function hunkFromApi(raw: unknown): ChangesetHunk {
