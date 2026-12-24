@@ -23,7 +23,9 @@ from api.services.assist_helpers import load_simple_prompt
 from api.services.file_storage import storage
 from api.services.filter_tags import placeholders_added
 from api.services.folder_rules import PLANS_FOLDER, PLANS_MANIFEST, is_plan_path
+from api.services.harness_privacy import IsPrivate, drop_private_lines, fail_closed
 from api.services.plan_docs import ARC_FILE, Plan, load_plans
+from api.services.review_pipeline import harness_private_text
 from api.services.review_templates import render_template
 
 KEY = threads.GENERAL          # each planning thread is its own home with a single conversation
@@ -257,6 +259,12 @@ BRIDGE_NATIVE = (
     "----------------------------------"
 )
 
+
+def bridge_block(filtered: bool) -> str:
+    """How to use the bridge; `filtered`: the agent reads files through the content filter."""
+    return BRIDGE_FILTERED if filtered else BRIDGE_NATIVE
+
+
 MODE_LINES = {
     "discuss": "MODE: Discuss. Do not edit, create or delete files. Answer in your reply.",
     "update": ("MODE: Update plan. When something here is decided, edit this thread's plans to match, writing only "
@@ -282,12 +290,13 @@ def interview_instructions(mode: str, keep_updated: bool) -> str:
     return f"{line}\n\n{load_simple_prompt('plan-interview.md').strip()}"
 
 
-def _conversation(turns: List[Dict[str, Any]]) -> str:
-    """The latest turns within the limit, for an agent that has not seen them (a switch of helper)."""
+def _conversation(turns: List[Dict[str, Any]], is_private: IsPrivate = None) -> str:
+    """The latest turns within the limit, for an agent that has not seen them (a switch of helper).
+    An endpoint's replies can quote explicit text, so `is_private` lines are left out of replies."""
     blocks: List[str] = []
     used = 0
     for t in reversed(turns):
-        block = f"AUTHOR: {t.get('message') or ''}\nPLANNER: {t.get('reply') or '(no answer)'}"
+        block = f"AUTHOR: {t.get('message') or ''}\nPLANNER: {drop_private_lines(t.get('reply') or '', is_private) or '(no answer)'}"
         if used + len(block) > CONVERSATION_MAX_CHARS:
             break
         blocks.append(block)
@@ -295,7 +304,7 @@ def _conversation(turns: List[Dict[str, Any]]) -> str:
     return "\n\n".join(reversed(blocks))
 
 
-def briefing(meta: Dict[str, Any], turns: List[Dict[str, Any]]) -> str:
+def briefing(meta: Dict[str, Any], turns: List[Dict[str, Any]], is_private: IsPrivate = None) -> str:
     """The first message an agent gets in this thread (prompts/harness-plan-thread.md)."""
     chat = _folder(meta["id"]) / "chat.md"
 
@@ -308,7 +317,7 @@ def briefing(meta: Dict[str, Any], turns: List[Dict[str, Any]]) -> str:
         "chapter_index": available(CHAPTER_INDEX),
         "blocked": threads.blocked_paths(),
         "earlier_chat": chat.read_text(encoding="utf-8") if chat.is_file() else "",
-        "conversation": _conversation(turns),
+        "conversation": _conversation(turns, is_private),
     }).strip()
 
 
@@ -343,8 +352,8 @@ def build_prompt(meta: Dict[str, Any], mode: str, message: str, selected_text: O
                  active_file: Optional[str], ctx: PromptContext, draft: Optional[Callable[[bool], str]] = None):
     """(prompt, prompt for the log, stored parts). `draft` gives a Draft turn's instructions; its argument
     says whether the agent reads files through the content filter."""
-    bridge = (BRIDGE_FILTERED if ctx.endpoint else BRIDGE_NATIVE) if ctx.bridge else ""
-    brief = "" if ctx.resume_id else briefing(meta, ctx.turns)
+    bridge = bridge_block(ctx.endpoint) if ctx.bridge else ""
+    brief = "" if ctx.resume_id else briefing(meta, ctx.turns, fail_closed(harness_private_text(ctx.endpoint)))
     since = ctx.turns[-1].get("at") if ctx.resume_id and ctx.turns else None
     instructions = draft(ctx.bridge and ctx.endpoint) if draft else (
         interview_instructions(mode, meta["keep_updated"]) if mode in INTERVIEW_MODES else "")

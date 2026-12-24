@@ -102,7 +102,8 @@ def test_references_are_the_files_the_plan_names(env):
 
 @pytest.fixture(autouse=True)
 def draft_storage(env):
-    with patch("api.services.plan_draft.storage", env.st), patch("api.services.plan_draft_turn.storage", env.st):
+    with patch("api.services.plan_draft.storage", env.st), patch("api.services.plan_draft_turn.storage", env.st), \
+         patch("api.services.plan_check_turn.storage", env.st):
         yield
 
 
@@ -185,7 +186,7 @@ def test_an_endpoint_writes_the_chapter_beat_by_beat(env):
     model = Model("# Beat one\n\nThe letter was blue.", "```\nTom shrugged.\n```")
     events = endpoint_draft(env, model, message="Keep it tense.")
     assert read(env, NEW) == "# Chapter 2: The letter\n\nThe letter was blue.\n\nTom shrugged.\n"
-    first, second = (user for _, user in model.prompts)
+    first, second = (user for _, user in model.prompts[:2])
     assert "The letter is blue." in first and "Keep it tense." in first and ">> 1. She finds" in first
     assert "STORY SO FAR:\nThe letter was blue." in second and "the last one" in second
     done = of(events, "thread_done")[0]["turn"]
@@ -319,7 +320,7 @@ def test_an_endpoint_shares_the_length_between_beats_as_it_goes(env):
     set_length(env, "300 words")
     model = Model("word " * 150, "word " * 50, "word " * 250)
     done = of(endpoint_draft(env, model), "thread_done")[0]["turn"]
-    asked = [next(line for line in user.splitlines() if line.startswith("LENGTH:")) for _, user in model.prompts]
+    asked = [next(line for line in user.splitlines() if line.startswith("LENGTH:")) for _, user in model.prompts[:3]]
     assert asked == ["LENGTH: about 100 words", "LENGTH: about 80 words", "LENGTH: about 100 words"]
     assert "longer than the plan's Length of about 300 words" in done["reply"]
 

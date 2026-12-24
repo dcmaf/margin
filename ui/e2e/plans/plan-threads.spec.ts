@@ -223,6 +223,30 @@ test('a chapter is drafted from its plan, and rejecting the draft removes it', a
   await expect(page.getByTestId(`plan-draft-${chapter}`)).toBeVisible({ timeout: 10000 })
 })
 
+test('a draft is checked against its plan and repaired once, in one change card', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const chapter = 'chapters/chapter-2.md'
+  const check = (verdict: string, note = '') => ({ reply: JSON.stringify({
+    results: [{ id: 'beat-1', verdict, note, start: 'She found it' }], limits: [],
+  }) })
+  scriptFakeHarness(ws, [
+    { reply: 'Drafted.', writes: { [chapter]: '# The letter\n\nShe found it at noon, on the step.\n' } },
+    check('broken', 'She finds it at noon.'),
+    { reply: 'Fixed.', writes: { [chapter]: '# The letter\n\nShe found it at dusk, on the step.\n' } },
+    check('met'),
+  ])
+  await gotoApp(page)
+  await openPlanThread(page)
+  await page.getByTestId(`plan-draft-${chapter}`).click()
+  await expect(page.getByTestId('plan-reply')).toContainText('Checked against the plan:', { timeout: 30000 })
+  await expect(page.getByTestId('plan-reply')).toContainText('She finds it at noon.')
+  await expect(page.getByTestId('plan-reply')).not.toContainText('verdict')
+  await expect(card(page)).toHaveCount(1)
+  expect(fakeHarnessCalls(ws)).toBe(4)
+  expect(readWorkspaceFile(ws, chapter)).toContain('at dusk')
+  await page.screenshot({ path: test.info().outputPath('draft-check.png') })
+})
+
 test('an interview asks questions, keeps unsent answers, and writes the sent ones into the plan', async ({ page, testWorkspace }) => {
   const ws = testWorkspace.path
   const questions = { questions: [

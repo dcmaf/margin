@@ -6,10 +6,11 @@ running the CLI, capturing what changed on disk, resuming the agent's conversati
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
@@ -110,6 +111,9 @@ class AgentTurn:
     #: Agent conversation to fork on the first turn, and how to forget it if that fails
     fork_from: Optional[str] = None
     drop_fork: Callable[[], None] = lambda: None
+    #: Steps to run after a finished answer and before its changes are captured; yields event payloads.
+    #: It handles its own errors, and leaves what the author should read in `TurnRun.report`.
+    follow_up: Optional[Callable[["TurnRun"], AsyncIterator[Dict[str, Any]]]] = None
 
     @property
     def sid(self) -> str:
@@ -227,7 +231,8 @@ def _log_changeset(turn: AgentTurn, manifest: Dict[str, Any]) -> None:
 
 
 def _log_turn(turn: AgentTurn, argv, logged: str, parts, result: HarnessTurnResult, watchdog: HarnessWatchdog,
-              started: float, status: str, changeset_ids: Optional[List[str]]) -> Dict[str, Any]:
+              started: float, status: str, changeset_ids: Optional[List[str]] = None, stage: str = "thread_turn",
+              instruction: str = "") -> Dict[str, Any]:
     model = ((storage.get_settings().get("harnesses") or {}).get(turn.harness_id) or {}).get("model")
     prompt_tokens = result.prompt_tokens or max(1, len(logged) // 4)
     completion_tokens = result.completion_tokens or (max(1, len(result.output) // 4) if result.output else 0)
@@ -237,7 +242,7 @@ def _log_turn(turn: AgentTurn, argv, logged: str, parts, result: HarnessTurnResu
         system_prompt=command_for_log(argv),
         user_prompt=logged,
         response=result.output,
-        instruction=turn.message,
+        instruction=instruction or turn.message,
         selected_text=turn.selected_text,
         success=status == "ok" and not result.saw_error_text,
         model_used=f"{turn.harness_id}:{model or 'default'}",
@@ -248,11 +253,85 @@ def _log_turn(turn: AgentTurn, argv, logged: str, parts, result: HarnessTurnResu
         tool_calls=result.tool_calls or None,
         duration_s=round(time.perf_counter() - started, 2),
         context_window=HARNESS_DESCRIPTORS.get(turn.harness_id, {}).get("context_window"),
-        run_id=turn.home_id, issue_id=turn.key, thread_id=turn.sid, stage="thread_turn", tier="agent",
+        run_id=turn.home_id, issue_id=turn.key, thread_id=turn.sid, stage=stage, tier="agent",
         guard=watchdog.guard_info() if watchdog.tripped else None,
         changeset_ids=changeset_ids,
         context_parts=parts,
     )
+
+
+# ---------------------------------------------------------------------------
+# Steps after the answer
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TurnRun:
+    """A finished answer whose turn is still open, for `AgentTurn.follow_up`."""
+    turn: AgentTurn
+    result: HarnessTurnResult
+    capture: cs.ChangesetCapture
+    stop: threading.Event
+    request: Request
+    endpoint: bool                    # the bridge reads files through the content filter
+    mcp_config: Optional[Path]
+    #: Added to the reply
+    report: str = ""
+    _extra_configs: List[Path] = field(default_factory=list)
+
+    @property
+    def has_bridge(self) -> bool:
+        return self.mcp_config is not None
+
+    async def _is_stopped(self) -> bool:
+        return self.stop.is_set() or await self.request.is_disconnected()
+
+    def _config(self, edits: bool) -> Optional[str]:
+        """A step that only reads gets a bridge that refuses to write. Antigravity has one shared file."""
+        if self.mcp_config is None or edits or self.turn.harness_id == "agy":
+            return str(self.mcp_config) if self.mcp_config else None
+        if not self._extra_configs:
+            self._extra_configs.append(create_ephemeral_mcp_config(
+                self.turn.sid, harness_id=self.turn.harness_id, native=not self.endpoint, read_only=True,
+                name=f"{self.turn.sid}-check"))
+        return str(self._extra_configs[0])
+
+    def close(self) -> None:
+        for path in self._extra_configs:
+            cleanup_ephemeral_mcp_config(path)
+
+    async def ask(self, prompt: str, answer: HarnessTurnResult, *, stage: str, label: str, wall_clock_s: float,
+                  no_progress_s: float, edits: bool = False) -> AsyncIterator[Dict[str, Any]]:
+        """One more call of the same helper, yielding its tool events. `edits` continues the turn's own
+        conversation; without it the call starts a new one that may only read. RuntimeError when the CLI fails."""
+        turn, started = self.turn, time.perf_counter()
+        workspace, cfg = str(storage.workspace_dir.resolve()), self._config(edits)
+        argv = assist._resolve_harness_argv(
+            turn.harness_id, prompt, workspace, mode="edit" if edits else "chat",
+            resume_id=self.result.session_id if edits else None, mcp_config_path=cfg, read_only=not edits)
+        limits = thread_limits(storage.get_settings(), turn.harness_id)
+        limits.wall_clock_s, limits.no_progress_s = wall_clock_s, no_progress_s
+        watchdog = HarnessWatchdog(limits)
+        watchdog.bridge = False
+        env = {"MARGIN_WORKSPACE_DIR": workspace, "MARGIN_SESSION_ID": turn.sid, **harness_mcp_env(turn.harness_id, cfg)}
+        try:
+            # An event of its own: a step that runs out of time doesn't stop the turn
+            async for event in stream_harness_turn(turn.harness_id, argv, workspace, threading.Event(), answer,
+                                                   extra_env=env, runner=assist.run_harness, watchdog=watchdog,
+                                                   is_disconnected=self._is_stopped):
+                if event.get("status") != "tool":
+                    continue
+                if event.get("path"):
+                    self.capture.on_write_tool(event["path"])
+                yield event
+        finally:
+            self.result.written_paths += [p for p in answer.written_paths if p not in self.result.written_paths]
+        failed = answer.returncode != 0 and not (answer.stopped or answer.watchdog_reason)
+        status = "failed" if failed else "watchdog" if answer.watchdog_reason else "stopped" if answer.stopped else "ok"
+        _log_turn(turn, argv, prompt, None, answer, watchdog, started, status, stage=stage, instruction=label)
+        if failed:
+            raise exit_error(turn.harness_id, answer)
+        if edits and answer.session_id:
+            self.result.session_id = answer.session_id
 
 
 # ---------------------------------------------------------------------------
@@ -341,30 +420,65 @@ async def _run_cli(turn: AgentTurn, turns: List[Dict[str, Any]], stop: threading
         failed = result.returncode != 0 and not (result.stopped or result.watchdog_reason)
         if result.session_id and not failed:
             storage.set_harness_session(sid, harness_id, result.session_id)
-        # A failed turn's partial edits are captured too, so nothing is orphaned on disk
-        manifest = _capture(turn, capture, result, len(turns) + 1, failed)
-        warnings = [w for w in _write_warnings(turn, manifest, result) if not failed]
-        if manifest:
-            yield sse({"status": "changeset", "changeset": manifest})
         if failed:
+            # A failed turn's partial edits are captured too, so nothing is orphaned on disk
+            manifest = _capture(turn, capture, result, len(turns) + 1, failed)
+            if manifest:
+                yield sse({"status": "changeset", "changeset": manifest})
             forget_conversation()
             raise exit_error(harness_id, result)
-        for warning in warnings:
-            yield sse({"status": "write_warning", **warning})
-        status = "watchdog" if result.watchdog_reason else ("stopped" if result.stopped else "ok")
-        finish_running_tools(result.tool_calls, datetime.now(timezone.utc).replace(tzinfo=None).isoformat())
-        changeset_ids = [manifest["id"]] if manifest else None
-        log = _log_turn(turn, argv, logged, parts, result, watchdog, started, status, changeset_ids)
-        yield sse(turn.finish(turn_record(
-            turn, reply=result.output.strip(), status=status, harness=harness_id, tier="agent",
-            log_id=log.get("id"), tools=len(result.tool_calls),
-            note=result.watchdog_reason, written_paths=result.written_paths or None,
-            changeset_ids=changeset_ids,
-            **({"warning": warnings[-1]["message"]} if warnings and turn.check_changes else {}))))
+        run = TurnRun(turn, result, capture, stop, request, endpoint, mcp_cfg)
+        answered_in = time.perf_counter() - started
+
+        def conclude() -> List[Dict[str, Any]]:
+            # The steps after the answer are logged on their own, so their time doesn't count here
+            return _conclude(run, len(turns) + 1, lambda status, ids: _log_turn(
+                turn, argv, logged, parts, result, watchdog, time.perf_counter() - answered_in, status, ids))
+
+        async for event in _follow_up(run, conclude):
+            yield sse(event)
+        for payload in conclude():
+            yield sse(payload)
     finally:
         clear_shared_session_marker(sid)
         if mcp_cfg:
             cleanup_ephemeral_mcp_config(mcp_cfg)
+
+
+async def _follow_up(run: TurnRun, conclude: Callable[[], Any]) -> AsyncIterator[Dict[str, Any]]:
+    """The turn's own steps after a complete answer. When the page is closed meanwhile, the answer is
+    already on disk, so the turn is concluded before giving up."""
+    if run.turn.follow_up is None or run.result.stopped or run.result.watchdog_reason:
+        return
+    try:
+        async for event in run.turn.follow_up(run):
+            yield event
+        if run.result.session_id:
+            storage.set_harness_session(run.turn.sid, run.turn.harness_id, run.result.session_id)
+    except (asyncio.CancelledError, GeneratorExit):
+        conclude()
+        raise
+    finally:
+        run.close()
+
+
+def _conclude(run: TurnRun, number: int, log: Callable[[str, Optional[List[str]]], Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Capture what a finished turn changed and store it; returns its last event payloads."""
+    turn, result = run.turn, run.result
+    manifest = _capture(turn, run.capture, result, number, False)
+    warnings = _write_warnings(turn, manifest, result)
+    events = [{"status": "changeset", "changeset": manifest}] if manifest else []
+    events += [{"status": "write_warning", **w} for w in warnings]
+    status = "watchdog" if result.watchdog_reason else ("stopped" if result.stopped else "ok")
+    finish_running_tools(result.tool_calls, datetime.now(timezone.utc).replace(tzinfo=None).isoformat())
+    changeset_ids = [manifest["id"]] if manifest else None
+    entry = log(status, changeset_ids)
+    events.append(turn.finish(turn_record(
+        turn, reply="\n\n".join(p for p in (result.output.strip(), run.report) if p), status=status,
+        harness=turn.harness_id, tier="agent", log_id=entry.get("id"), tools=len(result.tool_calls),
+        note=result.watchdog_reason, written_paths=result.written_paths or None, changeset_ids=changeset_ids,
+        **({"warning": warnings[-1]["message"]} if warnings and turn.check_changes else {}))))
+    return events
 
 
 def _capture(turn: AgentTurn, capture: cs.ChangesetCapture, result: HarnessTurnResult, number: int,

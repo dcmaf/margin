@@ -1,6 +1,6 @@
 # Faster, better reviews: design proposal
 
-Status: design agreed, 2026-12-24. Steps 1a, 1b and 2a are built (see [Build order](#build-order)); the rest is not.
+Status: design agreed, 2026-12-24. Steps 1a, 1b, 2a and 3 are built (see [Build order](#build-order)); 2b and 4 are not.
 
 ## Summary
 
@@ -279,6 +279,12 @@ The author gets one change card with the finished draft, and a short report in t
 | `run_agent_turn` | Lets a Draft turn run its check and repair before changes are captured, so all of it lands in one changeset under one hold of the write queue. |
 | `plan_draft_turn.py` | The report-only check for endpoints. |
 | Time limit | Drafts get 30 minutes in total now. The check and repair need their own allowance, so that a long draft doesn't lose its check. |
+
+As built: `plan_check_turn.py` runs the check for harnesses and endpoints, and `run_agent_turn` has a step for work that follows an answer (`AgentTurn.follow_up`). Each call has its own allowance: 10 minutes for the check, 15 for the repair and 5 for checking again. Three details differ from the proposal or add to it:
+
+- A chapter that is longer than its Length as a whole is reported, not repaired, because shortening it would rewrite far more than the broken passages.
+- A limit on some beats is read from the plan by the checker and counted by Margin, from where the checker says each beat starts.
+- If a repair removes much of the chapter, Margin puts the draft back, also when the repair crashed.
 
 A **Check against plan** button on an existing chapter could reuse the check without the repair. That would also give a first review a cheaper starting point.
 

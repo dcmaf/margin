@@ -10,11 +10,12 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from fastapi import Request
 
 from api.routers import assist
-from api.services import plan_draft, plan_threads, review_changesets as cs, review_threads as threads
+from api.services import plan_check, plan_draft, plan_threads, review_changesets as cs, review_threads as threads
 from api.services.agent_turn import sse, turn_record
 from api.services.endpoint_queue import endpoint_key, endpoint_queue, queued_message, wait_for_turn
 from api.services.error_text import safe_error
 from api.services.file_storage import storage
+from api.services.plan_check_turn import endpoint_check
 from api.services.plan_docs import Plan
 from api.services.review_service import CallResult, is_context_length_error, stream_model_call
 
@@ -175,7 +176,7 @@ def _save(draft: Draft, turn_number: int) -> Dict[str, Any]:
 
 
 def _report(draft: Draft) -> str:
-    words = sum(len(t.split()) for t in draft.written)
+    words = sum(len(plan_draft.words_of(t)) for t in draft.written)
     lines = [f"Drafted {len(draft.written)} of {len(draft.beats)} beats in `{draft.chapter}` ({words:,} words)."]
     if draft.plan.length and words > draft.plan.length_max:
         lines.append(f"That is longer than the plan's Length of about {draft.plan.length:,} words.")
@@ -223,7 +224,17 @@ async def run_endpoint_draft(draft: Draft, client, stop: threading.Event,
         manifest = result.pop("changeset", None)
         if manifest:
             yield sse({"status": "changeset", "changeset": manifest})
-        yield sse(plan_threads.finish_turn(home, turn_record(
-            draft.req, tier="endpoint", log_id=draft.log_id, **result)))
+        reports: List[str] = []
+        checks = bool(manifest) and result["status"] == "ok"
+        try:
+            if checks:
+                async for event in endpoint_check(draft, client, stop, request, reports):
+                    yield event
+        finally:                     # the draft is saved, so the turn is stored even if the page closes meanwhile
+            if checks and not reports:
+                reports.append(plan_check.not_checked(plan_check.STOPPED))
+            result["reply"] = "\n\n".join([result["reply"], *reports])
+            done = plan_threads.finish_turn(home, turn_record(draft.req, tier="endpoint", log_id=draft.log_id, **result))
+        yield sse(done)
     finally:
         cs.workspace_write_lease.release(lease)
