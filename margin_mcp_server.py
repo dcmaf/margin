@@ -4012,6 +4012,11 @@ def _locate_quote_in_raw(raw_text: str, quote: str) -> Optional[Tuple[int, int]]
     return None
 
 
+def has_explicit_terms(text: str) -> bool:
+    """Whether text must be kept out of a filtered harness's prompt."""
+    return bool(_NSFW_TRIGGER_RE.search(text or ""))
+
+
 def _sanitize_issue_for_harness(issue: Dict[str, Any]) -> Dict[str, Any]:
     """Create a commercial-filter-safe summary of a review issue for stdio return to the harness."""
     safe_copy = dict(issue)
@@ -4043,7 +4048,7 @@ def _sanitize_issue_for_harness(issue: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # Session-file fields Margin writes when a review run starts (design 9.5); kept on every rewrite
-_SESSION_RUN_FIELDS = ("cap", "show", "replacement_optional", "summary_word_limit")
+_SESSION_RUN_FIELDS = ("cap", "show", "replacement_optional", "summary_word_limit", "review_limits")
 # A review run's letter limit when the run didn't set one (margin_record_review_summary)
 DEFAULT_SUMMARY_WORD_LIMIT = 1500
 CAP_REACHED_INSTRUCTION = "Stop recording; finish with your summary."
@@ -4266,7 +4271,13 @@ def margin_audit_style_and_prose(
     ref_block = _build_reference_context_block(context_files)
     focus_str = (editorial_focus or "Style conformance, continuity with reference files, grammar, word choice, and AI slop").strip()
 
+    # The run's scope and what the author already settled; part of the key, so an audit cached before
+    # they settled something is not replayed
+    limits = str(_session_run_settings().get("review_limits") or "").strip()
+
     sig_payload = f"{raw}\n---FOCUS:{focus_str}\n---REFS:{','.join(sorted(context_files or []))}\n{ref_block}"
+    if limits:
+        sig_payload += f"\n---LIMITS:{limits}"
     content_hash = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()
     # Versioned so audits cached before issues carried alternatives are not served again
     cache_subkey = "style_and_prose_v2"
@@ -4308,7 +4319,8 @@ def margin_audit_style_and_prose(
         "2. Continuity consistency with any provided adjacent chapters, character sheets, or lore in REFERENCE CONTEXT.\n"
         "3. Grammar, word choice, repetitive phrasing, and AI slop / purple prose clichés.\n"
         f"4. Specific Editorial Focus: {focus_str}\n\n"
-        "CRITICAL DIRECT-FILE ANCHORING & REPLACEMENT RULES:\n"
+        + (f"LIMITS OF THIS REVIEW (these override the list above):\n{limits}\n\n" if limits else "")
+        + "CRITICAL DIRECT-FILE ANCHORING & REPLACEMENT RULES:\n"
         "- You are inspecting the FULL, UNSANITIZED manuscript on disk. Any intimate scenes are fully authored prose.\n"
         "- Your JSON output is written directly to a local session file for the Margin editor UI (and automatically sanitized before a summary is sent to the harness).\n"
         "- Therefore, 'exact_quote', 'prefix', and 'suffix' MUST be 100% verbatim substrings from TARGET CHAPTER (including inside intimate or explicit scenes when an issue occurs there).\n"

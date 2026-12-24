@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { canContinueRun, groupQueueIssues, heldLine, nextHeldToPromote, rankHeld, sortQueueIssues } from '../reviewQueue'
+import { canContinueRun, groupQueueIssues, heldLine, nextHeldToPromote, rankHeld, setAsideLabel, sortQueueIssues } from '../reviewQueue'
 import type { ReviewIssue } from '../../stores/reviewIssueStore'
 
 function issue(id: string, extra: Partial<ReviewIssue> = {}): ReviewIssue {
@@ -64,6 +64,12 @@ describe('held ranking', () => {
   it('takes the next five for Show more', () => {
     const held = Array.from({ length: 7 }, (_, i) => issue(`h${i}`))
     expect(nextHeldToPromote(held).map(i => i.id)).toEqual(['h0', 'h1', 'h2', 'h3', 'h4'])
+  })
+
+  it('leaves set-aside findings out of Show more', () => {
+    const held = [issue('settled', { heldReason: 'settled' }), issue('ranked', { heldReason: 'rank' }), issue('off', { heldReason: 'out_of_scope' })]
+    expect(nextHeldToPromote(held).map(i => i.id)).toEqual(['ranked'])
+    expect(held.map(setAsideLabel)).toEqual(['Settled earlier', null, 'Outside this review'])
   })
 
   it('shortens the one-line label', () => {

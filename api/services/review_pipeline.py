@@ -15,12 +15,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from api.services import review_runs
+from api.services import review_history, review_runs
 from api.services.atomic_replace import replace_file
 from api.services.prose_metrics import ProseMetrics, anchor_context, compute_metrics, metrics_facts, metrics_to_findings
 from api.services.review_scenes import pick_scenes
 from api.services.review_capabilities import review_capabilities, template_availability, values_budget
 from api.services.review_service import (
+    CHARS_PER_TOKEN,
     NumberedChapter,
     ReviewRequest,
     TriageFinding,
@@ -29,10 +30,12 @@ from api.services.review_service import (
 )
 from api.services.review_templates import (
     ReviewTemplate,
+    active_out_of_scope,
     app_reviews_dir,
     build_template_values,
     craft_bullets,
     get_template,
+    is_out_of_scope,
     parse_template,
     render_template,
     template_hash,
@@ -43,6 +46,11 @@ FIND_FACTOR = 2
 # Default word limit of a harness letter (margin_record_review_summary, design 10.3)
 SUMMARY_WORD_LIMIT = 1500
 DEFAULT_GOAL = "Review the text against the criteria."
+# Share of an endpoint's window the settled findings may use in a triage call
+ENDPOINT_HISTORY_SHARE = 0.06
+# Why a finding is held without being ranked (`held_reason`, and its count in the funnel)
+HELD_OUT_OF_SCOPE = "out_of_scope"
+HELD_SETTLED = "settled"
 SESSIONS_REL = ("outputs", "cache", "review_sessions")
 
 _FREEFORM_FALLBACK = """---
@@ -93,6 +101,8 @@ class RunContext:
     prompt_override: str = ""
     scope_offset: Optional[int] = None   # where a selection starts in the chapter, when known
     scene_bounds: List[Dict[str, Any]] = field(default_factory=list)
+    out_of_scope: List[str] = field(default_factory=list)   # topics this run leaves to other review types
+    settled: List[review_history.SettledIssue] = field(default_factory=list)   # from earlier runs on the target
 
     @property
     def found_cap(self) -> int:
@@ -198,6 +208,9 @@ def build_run_context(
         profile=profile, tier=tier, notes=notes, values=values, metrics=metrics, facts=metrics_facts(metrics, repetition=tpl.counts_repetition),
         harness=harness, prompt_override=(payload.prompt_override or "").strip(),
         scope_offset=offset, scene_bounds=scenes,
+        # "Edit for this run" replaces the request, so the template's limits no longer describe it
+        out_of_scope=[] if (payload.prompt_override or "").strip() else active_out_of_scope(tpl, author_focus),
+        settled=review_history.load_settled(target, exclude_run=run_id),
     )
 
 
@@ -245,6 +258,74 @@ def criteria_lines(tpl: ReviewTemplate, focus: Sequence[str], craft_text: str = 
         tag = "[craft] " if "craft" in keys else ""
         lines += [f"{tag}{b}" for b in craft_bullets(craft_text)]
     return lines
+
+
+def scope_note(tpl: ReviewTemplate, focus: Sequence[str], out_of_scope: Sequence[str]) -> str:
+    """What this review type covers and leaves alone, for the prompt; "" when it sets no limits."""
+    if not out_of_scope:
+        return ""
+    covers = ", ".join(s["label"] for s in _issue_sections(tpl, focus))
+    return (
+        f"REVIEW SCOPE: this is the {tpl.name} review. It covers only: {covers or tpl.name}.\n"
+        f"OUT OF SCOPE: {', '.join(out_of_scope)}. Other review types cover these. Do not record findings about "
+        "them, do not relabel them to fit, and leave them out of any letter."
+    )
+
+
+def settled_note(ctx: RunContext, max_chars: int = review_history.SETTLED_MAX_CHARS,
+                 is_private: Optional[Callable[[str], bool]] = None) -> str:
+    """The prompt list of what the author already settled in this text."""
+    part = None if ctx.scope.get("kind", "chapter") == "chapter" else ctx.text
+    return review_history.settled_block(ctx.settled, ctx.full_text, max_chars, under_review=part, is_private=is_private)
+
+
+def harness_private_text(endpoint_active: bool) -> Optional[Callable[[str], bool]]:
+    """The check for text a harness must not see. With an endpoint configured the harness works from
+    sanitized documents, so quotes with explicit terms stay out of its prompt."""
+    if not endpoint_active:
+        return None
+    import margin_mcp_server as mcp
+    return mcp.has_explicit_terms
+
+
+def endpoint_history_chars(window_tokens: int) -> int:
+    """Room for settled findings in an endpoint call: a small share of its window."""
+    return min(review_history.SETTLED_MAX_CHARS, int(window_tokens * CHARS_PER_TOKEN * ENDPOINT_HISTORY_SHARE))
+
+
+def review_limits(ctx: RunContext, max_chars: int = review_history.SETTLED_MAX_CHARS) -> str:
+    """Scope and settled findings as one block, for prompts that run on the author's endpoint."""
+    parts = [scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope), settled_note(ctx, max_chars)]
+    return "\n\n".join(p for p in parts if p)
+
+
+def _set_aside_reason(issue: Dict[str, Any], ctx: RunContext) -> str:
+    if issue.get("origin") != "mechanical" and is_out_of_scope(issue.get("category") or "", ctx.tpl, ctx.out_of_scope):
+        return HELD_OUT_OF_SCOPE
+    return HELD_SETTLED if review_history.is_repeat(issue, ctx.settled, ctx.tpl.id) else ""
+
+
+def split_set_aside(findings: Sequence[Dict[str, Any]], ctx: RunContext) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(findings to rank, findings to hold): prompts ask the model to leave these out, and this
+    catches the ones it reports anyway. They are held, not dropped, so the author can still promote one."""
+    keep, aside = [], []
+    for issue in findings:
+        reason = _set_aside_reason(issue, ctx)
+        if reason:
+            aside.append(dict(issue, held_reason=reason, placement="held"))
+        else:
+            keep.append(issue)
+    return keep, aside
+
+
+def set_aside_note(funnel: Dict[str, Any]) -> str:
+    """A run note saying what was set aside, or ""."""
+    parts = []
+    if funnel.get(HELD_SETTLED):
+        parts.append(f"{funnel[HELD_SETTLED]} already settled in an earlier review")
+    if funnel.get(HELD_OUT_OF_SCOPE):
+        parts.append(f"{funnel[HELD_OUT_OF_SCOPE]} outside this review type")
+    return f"Findings set aside in the held list: {' and '.join(parts)}." if parts else ""
 
 
 def section_for(category: str, tpl: ReviewTemplate, focus: Sequence[str] = ()) -> str:
@@ -542,11 +623,13 @@ def session_summary_path(workspace_dir: Path, session_id: str) -> Path:
 
 
 def init_review_session(workspace_dir: Path, session_id: str, *, cap: int, show: int,
-                        summary_words: int = SUMMARY_WORD_LIMIT, keep_issues: bool = False) -> None:
+                        summary_words: int = SUMMARY_WORD_LIMIT, keep_issues: bool = False,
+                        review_limits: str = "") -> None:
     """Write the run's caps into its session file before the harness starts (design 9.5).
 
     The MCP tools read `cap` (found cap, about twice Show) and `summary_word_limit` from here
-    and refuse beyond them. `keep_issues` keeps what a stopped run recorded (Continue).
+    and refuse beyond them. `review_limits` (scope and settled findings) goes into the bridge's own
+    audit prompt, which runs on the author's endpoint and never sees the harness's. `keep_issues` keeps what a stopped run recorded (Continue).
     """
     folder = sessions_dir(workspace_dir)
     folder.mkdir(parents=True, exist_ok=True)
@@ -560,6 +643,7 @@ def init_review_session(workspace_dir: Path, session_id: str, *, cap: int, show:
     payload = {
         "session_id": session_id, "timestamp": time.time(), "issues": issues, "cap": int(cap),
         "show": int(show), "replacement_optional": True, "summary_word_limit": int(summary_words),
+        "review_limits": review_limits,
     }
     _write_atomic_text(path, json.dumps(payload, indent=2))
 

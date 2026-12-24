@@ -944,6 +944,7 @@ def build_triage_user_prompt(
     retry_note: str = "",
     criteria: Sequence[str] = (),
     facts: str = "",
+    limits: str = "",
 ) -> str:
     parts = [
         f"AUTHOR_GOAL:\n{message}\n",
@@ -951,6 +952,8 @@ def build_triage_user_prompt(
     ]
     if criteria:
         parts.append("REVIEW_CRITERIA:\n" + "\n".join(f"- {c}" for c in criteria) + "\n")
+    if limits:
+        parts.append(f"REVIEW_LIMITS:\n{limits}\n")
     if facts:
         parts.append(f"COMPUTED_FACTS (exact; do not recount or measure):\n{facts}\n")
     parts.append(f"CONTEXT_FILES:\n{context_text or 'None provided.'}\n")

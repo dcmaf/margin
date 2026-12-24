@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 import threading
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -63,16 +64,23 @@ from api.services.review_pipeline import (
     build_run_context,
     choose_run_id,
     criteria_lines,
+    endpoint_history_chars,
     finalize_issue,
     harness_issues,
+    harness_private_text,
     init_review_session,
     is_composable,
     mechanical_findings,
     merge_composed,
     read_session_issues,
     read_session_summary,
+    review_limits,
     run_meta,
+    scope_note,
     session_issue_count,
+    set_aside_note,
+    settled_note,
+    split_set_aside,
     triage_issue,
 )
 from api.services.review_rank import rank_findings
@@ -505,9 +513,16 @@ class _Ranked:
 
 
 def _rank(ctx: RunContext, recorder: _RunRecorder, findings: List[Dict[str, Any]], show: Optional[int] = None) -> _Ranked:
+    """Findings in rank order. Those the author already settled, and those outside the review type,
+    go to the end of the held list instead of being ranked."""
     started = time.time()
+    findings, aside = split_set_aside(findings, ctx)
     result = rank_findings(findings, show=ctx.show if show is None else show, min_severity=ctx.min_severity,
                            section_weights=ctx.tpl.section_weights(), focus_text=ctx.author_focus, text=ctx.text)
+    if aside:
+        reasons = Counter(i["held_reason"] for i in aside)
+        result.funnel.update(reasons, found=result.funnel["found"] + len(aside), held=result.funnel["held"] + len(aside))
+        result.held.extend(aside)
     recorder.computed("rank", json.dumps(result.funnel), time.time() - started, funnel=result.funnel)
     return _Ranked(result.presented, result.held, result.funnel)
 
@@ -709,12 +724,23 @@ async def _triage_stage(st: _EndpointRun):
             yield _sse({"status": "thinking_chunk", "chunk": f"\n\n[{st.notes[-1]}]\n\n"})
 
 
+def _triage_limits(st: _EndpointRun) -> str:
+    return review_limits(st.ctx, endpoint_history_chars(st.window))
+
+
+def _add_set_aside_note(notes: List[str], funnel: Dict[str, Any]) -> None:
+    note = set_aside_note(funnel)
+    if note:
+        notes.append(note)
+
+
 def _plan_triage(st: _EndpointRun, criteria: List[str], facts: str):
     ctx, quota = st.ctx, st.ctx.found_cap
     whole = goal_needs_whole_chapter(ctx.goal) or (st.tier in ("whole", "windowed") and not st.stepped_down)
     fixed_chars = len(st.triage_sys) + len(build_triage_user_prompt(
         message=ctx.goal, quota=quota, context_text=st.context_text, reference_chapters_text="",
         chapter_path=st.chapter.path, numbered_text="", chunk_label="part 10 of 10", criteria=criteria, facts=facts,
+        limits=_triage_limits(st),
     )) + 60
     chunks, spare = fit_triage_chunks(st.chapter, quota, whole_chapter=whole, context_window=st.window,
                                       fixed_chars=fixed_chars, endpoint_name=st.ep_name)
@@ -754,7 +780,7 @@ async def _triage_chunk(st, chunk, part, reference, detector, criteria, facts):
         user_prompt = build_triage_user_prompt(
             message=st.ctx.goal, quota=chunk.quota, context_text=st.context_text, reference_chapters_text=reference,
             chapter_path=chapter.path, numbered_text=numbered, chunk_label=part, retry_note=retry_note,
-            criteria=criteria, facts=facts,
+            criteria=criteria, facts=facts, limits=_triage_limits(st),
         )
         result = CallResult()
         async for event in _triage_call(st, chunk, part, user_prompt, numbered, attempt, detector, result):
@@ -1070,6 +1096,7 @@ async def _present_stage(st: _EndpointRun, mechanical: List[Dict[str, Any]]):
     by_id = {issue["id"]: f for issue, f in zip(triaged, findings)}
     ranked = _rank(ctx, st.recorder, triaged + mechanical)
     st.funnel = ranked.funnel
+    _add_set_aside_note(st.notes, ranked.funnel)
     yield _sse({"status": "funnel", "funnel": ranked.funnel})
     pairs = [(i, by_id[i["id"]]) for i in ranked.presented
              if ctx.writes_suggestions and i["id"] in by_id and is_composable(i)]
@@ -1423,7 +1450,8 @@ def _bridge_directive_text(native: bool = False) -> str:
     )
 
 
-def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Path) -> Dict[str, Any]:
+def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Path,
+                       endpoint_active: bool = False) -> Dict[str, Any]:
     """The render context `harness_directive` expects (same header as Preview prompt shows)."""
     from api.services.review_templates import classify_workspace_folders, folder_roles_summary
     roles = classify_workspace_folders(workspace, set(settings.get("ignored_ref_files") or []))
@@ -1431,6 +1459,8 @@ def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Pat
         "tpl": ctx.tpl, "values": ctx.values, "settings": settings, "tier": ctx.tier, "text": ctx.text,
         "scope_label": ctx.scope_label, "focus_sections": ctx.focus_sections, "show": ctx.show,
         "min_severity": ctx.min_severity, "facts": ctx.facts, "roles_summary": folder_roles_summary(roles),
+        "scope_note": scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope),
+        "settled": settled_note(ctx, is_private=harness_private_text(endpoint_active)),
     }
 
 
@@ -1451,7 +1481,7 @@ def _harness_prompt(st: _HarnessRun) -> str:
         f"TARGET CHAPTER: {ctx.target}\n"
         f"WORKSPACE ROOT: {workspace}\n"
         + (f"{ws_index}\n\n" if ws_index else "\n")
-        + harness_directive(_directive_context(ctx, st.settings, st.workspace))
+        + harness_directive(_directive_context(ctx, st.settings, st.workspace, st.endpoint_active))
         + letter
         + searches
         + f"\nUSER REVIEW REQUEST:\n{ctx.request_text}\n\n"
@@ -1498,7 +1528,7 @@ def _write_markers(st: _HarnessRun, keep_issues: bool) -> None:
     write_shared_session_marker(run_id, st.workspace.resolve())
     try:
         init_review_session(st.workspace, run_id, cap=st.ctx.found_cap, show=st.ctx.show,
-                            summary_words=SUMMARY_WORD_LIMIT, keep_issues=keep_issues)
+                            summary_words=SUMMARY_WORD_LIMIT, keep_issues=keep_issues, review_limits=review_limits(st.ctx))
         if not keep_issues:
             review_search_check.clear_searches(st.workspace, run_id)
     except OSError as e:
@@ -1757,6 +1787,7 @@ async def _harness_results(st: _HarnessRun, mechanical: List[Dict[str, Any]]):
     ctx = st.ctx
     ranked = _rank(ctx, st.recorder, _recorded_findings(st) + mechanical)
     st.funnel = ranked.funnel
+    _add_set_aside_note(st.notes, ranked.funnel)
     yield _sse({"status": "funnel", "funnel": ranked.funnel})
     sink = _harness_sink(st)
     ready = [i for i in ranked.presented if not (ctx.writes_suggestions and is_composable(i))]
@@ -2279,6 +2310,7 @@ async def _continue_results(st: _HarnessRun, run: Dict[str, Any]):
     room = max(0, ctx.show - len(run["issues"]))
     ranked = _rank(ctx, st.recorder, fresh, show=room)
     st.funnel = ranked.funnel
+    _add_set_aside_note(st.notes, ranked.funnel)
     yield _sse({"status": "funnel", "funnel": ranked.funnel})
     st.queue = [finalize_issue(i, ctx, "queue") for i in ranked.presented]
     st.held = [finalize_issue(i, ctx, "held") for i in ranked.held]
