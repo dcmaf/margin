@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Loader2,
   RotateCcw,
+  Scissors,
   Sparkles,
   Trash2,
   Search,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react'
 import { useReviewIssueStore, type ReviewIssue, type ReviewSourceRef } from '../../stores/reviewIssueStore'
 import { useEditorStore, type FileEntry } from '../../stores/editorStore'
-import { resolveIssueAnchor } from '../../lib/anchorResolver'
+import { caretPosition } from '../../lib/reviewCut'
 import { isClosedIssue, visibleQueueIssues } from '../../lib/queueView'
 import { useFoldedIssues, useHideClosedIssues } from '../../lib/useQueueView'
 import { IssueFoldButton, QueueViewControls } from './QueueViewControls'
@@ -33,7 +34,7 @@ import { ReviewLetter } from './ReviewLetter'
 import { ReviewHeldList } from './ReviewHeldList'
 import { ReviewRunPicker } from './ReviewRunPicker'
 import { groupQueueIssues, hasNamedGroups, sortQueueIssues } from '../../lib/reviewQueue'
-import { canAcceptIssue, hasSuggestedReplacement } from '../../lib/reviewIssueMigration'
+import { canAcceptIssue, hasSuggestedReplacement, hasSuggestion, isCut } from '../../lib/reviewIssueMigration'
 import { canContinueRun } from '../../lib/reviewQueue'
 import { QUEUE_VIEW, useThreadStore } from '../../stores/threadStore'
 import { ReviewThreadTabs } from './ReviewThreadTabs'
@@ -45,7 +46,8 @@ import { ReviewThreadView } from './ReviewThreadView'
 import { ReviewSelectionRouter } from './ReviewSelectionRouter'
 import { QueueCardLocations } from './IssueLocations'
 import { isMultiLocation, issueLocations } from '../../lib/issueLocations'
-import { goToIssueLocation } from '../../lib/issueNavigation'
+import { goToIssueLocation, resolvePrimaryRange } from '../../lib/issueNavigation'
+import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
 
 export interface ReviewPanelProps {
   latestReviewLog?: AssistLogEntry | null
@@ -117,6 +119,8 @@ export function ReviewPanel({ latestReviewLog, onOpenTelemetry, onOpenRunTelemet
   } = useReviewIssueStore()
 
   const activeRunId = useReviewIssueStore(s => s.activeRunId)
+  const revisionStatus = useReviewIssueStore(s => s.revisionStatus)
+  const writingCount = Object.values(revisionStatus).filter(status => status === 'write').length
   const heldCount = useReviewIssueStore(s => s.held.length)
   const hasLetter = useReviewIssueStore(s => Boolean(s.summaryMarkdown))
   const isLoadingRun = useReviewIssueStore(s => s.isLoadingRun)
@@ -376,8 +380,7 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
       const liveEditor = editor || (typeof window !== 'undefined' ? (window as any).__marginEditor : null)
       let range = issue.range
       if (!range && liveEditor) {
-        const targetQuote = issue.status === 'applied' ? issue.suggested_replacement : issue.exact_quote
-        range = resolveIssueAnchor(liveEditor, issue.prefix, targetQuote, issue.suffix)
+        range = resolvePrimaryRange(liveEditor, issue)
         if (range) updateIssueRange(issue.id, range)
       }
       if (liveEditor && range) {
@@ -398,7 +401,7 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
         }
         // The cursor goes to the passage, which its highlight already marks. Selecting the text
         // would look like the author's own selection and open the selection router.
-        liveEditor.commands.setTextSelection(range.from)
+        liveEditor.commands.setTextSelection(caretPosition(liveEditor.state.doc, range.from))
         liveEditor.commands.syncReviewDecorations?.()
       }
     }
@@ -423,14 +426,13 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
 
     if (!isSameChapter) {
       handleCardClick(issue)
-      toast.info(`Switched to ${issue.chapter.split('/').pop()}. Click Accept to apply.`)
+      toast.info(`Switched to ${issue.chapter.split('/').pop()}. Click ${isCut(issue) ? 'Cut' : 'Accept'} to apply.`)
       return
     }
 
     let range = issue.range
     if (!range) {
-      const targetQuote = issue.status === 'applied' ? issue.suggested_replacement : issue.exact_quote
-      range = resolveIssueAnchor(liveEditor, issue.prefix, targetQuote, issue.suffix)
+      range = resolvePrimaryRange(liveEditor, issue)
       if (range) updateIssueRange(issue.id, range)
     }
     if (!range) {
@@ -440,9 +442,11 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
 
     const applied = liveEditor.commands.applyReviewIssue(issue.id)
     if (applied) {
-      toast.success(issue.status === 'applied' ? 'Replacement updated.' : 'Suggestion applied.')
+      toast.success(isCut(issue) ? 'Passage cut.' : issue.status === 'applied' ? 'Replacement updated.' : 'Suggestion applied.')
       if (selectedIssueId === issue.id) setSelectedIssueId(null)
       liveEditor.commands.syncReviewDecorations?.()
+    } else if (isCut(issue)) {
+      toast.error('Could not cut this passage automatically.')
     } else {
       try {
         const { from, to } = range
@@ -661,6 +665,16 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
           )}
 
 
+          {writingCount > 0 && (
+            <div
+              data-testid="review-writing-indicator"
+              className="flex items-center gap-1.5 mx-1 px-2 py-1 rounded-[6px] bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)]"
+            >
+              <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-brown)] shrink-0" />
+              <span>Writing suggestions · {writingCount} to go</span>
+            </div>
+          )}
+
           {activeRunId && <ReviewThreadTabs />}
 
           {!onThread && pendingChangesetCount > 0 && (
@@ -846,6 +860,9 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                       // Open issues (pending, in_discussion, affected) keep their actions
                       const isPending = issue.status === 'pending' || issue.status === 'in_discussion' || issue.status === 'affected'
                       const threadRunning = runningThreads.has(issue.id)
+                      const isWriting = revisionStatus[issue.id] === 'write'
+                      const cut = isCut(issue)
+                      const mustDecide = issue.suggestionAction === 'discuss'
                       const isFolded = folded.has(issue.id)
 
                       return (
@@ -1000,14 +1017,14 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                           ) : (
                           <div
                             data-testid={`quote-snippet-${issue.id}`}
-                            data-quote-style={hasSuggestedReplacement(issue) ? 'struck' : 'plain'}
+                            data-quote-style={hasSuggestion(issue) ? 'struck' : 'plain'}
                             onMouseEnter={e => {
                               e.stopPropagation()
-                              handleSnippetMouseEnter(e, hasSuggestedReplacement(issue) ? 'original' : 'quote', issue.exact_quote)
+                              handleSnippetMouseEnter(e, hasSuggestion(issue) ? 'original' : 'quote', issue.exact_quote)
                             }}
                             onMouseLeave={handleSnippetMouseLeave}
                             className={`font-mono text-[10.5px] line-clamp-1 opacity-80 hover:opacity-100 transition-opacity cursor-pointer ${
-                              hasSuggestedReplacement(issue) ? 'text-[var(--danger)] line-through' : 'text-[var(--text-secondary)]'
+                              hasSuggestion(issue) ? 'text-[var(--danger)] line-through' : 'text-[var(--text-secondary)]'
                             }`}
                           >
                             {issue.exact_quote}
@@ -1038,8 +1055,11 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                             </div>
                           )}
 
+                          <SuggestionStatus issue={issue} writing={isWriting} />
+                          {cut && <SuggestionReason issue={issue} />}
+
                           {/* Replacement Snippet (hoverable full text preview) */}
-                          {canAcceptIssue(issue) && (
+                          {canAcceptIssue(issue) && hasSuggestedReplacement(issue) && (
                           <div
                             data-testid={`replacement-snippet-${issue.id}`}
                             onMouseEnter={e => {
@@ -1087,11 +1107,11 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                                   handleAcceptIssue(issue)
                                 }}
                                 className="px-2 py-0.5 bg-[var(--text-accent)] text-[var(--text-inverse)] hover:opacity-90 rounded text-[10.5px] font-medium flex items-center gap-1 cursor-pointer"
-                                title="Accept suggestion"
+                                title={cut ? 'Cut these words' : 'Accept suggestion'}
                               >
-                                <Check className="w-2.5 h-2.5" />
-                                <span>Accept</span>
-                              </button> : (issue.kind ?? 'span') === 'span' ? <button
+                                {cut ? <Scissors className="w-2.5 h-2.5" /> : <Check className="w-2.5 h-2.5" />}
+                                <span>{cut ? 'Cut' : 'Accept'}</span>
+                              </button> : (issue.kind ?? 'span') === 'span' && !isWriting && !mustDecide ? <button
                                 data-testid={`write-suggestion-${issue.id}`}
                                 onClick={e => {
                                   e.stopPropagation()
@@ -1110,7 +1130,9 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                                     e.stopPropagation()
                                     openThread(issue.id)
                                   }}
-                                  className="px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] rounded text-[10.5px] flex items-center gap-1 cursor-pointer"
+                                  className={mustDecide
+                                    ? 'px-2 py-0.5 bg-[var(--text-accent)] text-[var(--text-inverse)] hover:opacity-90 rounded text-[10.5px] font-medium flex items-center gap-1 cursor-pointer'
+                                    : 'px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] rounded text-[10.5px] flex items-center gap-1 cursor-pointer'}
                                   title="Talk this issue through in its own thread"
                                 >
                                   <MessagesSquare className="w-2.5 h-2.5" />
@@ -1171,10 +1193,10 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
                                   handleAcceptIssue(issue)
                                 }}
                                 className="px-2 py-0.5 bg-[var(--text-accent)] text-[var(--text-inverse)] hover:opacity-90 rounded text-[10.5px] font-medium flex items-center gap-1 cursor-pointer"
-                                title="Accept suggestion"
+                                title={cut ? 'Cut these words' : 'Accept suggestion'}
                               >
-                                <Check className="w-2.5 h-2.5" />
-                                <span>Accept</span>
+                                {cut ? <Scissors className="w-2.5 h-2.5" /> : <Check className="w-2.5 h-2.5" />}
+                                <span>{cut ? 'Cut' : 'Accept'}</span>
                               </button>}
                             </div>
                           ) : null}

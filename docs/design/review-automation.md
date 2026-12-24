@@ -1,6 +1,6 @@
 # Faster, better reviews: design proposal
 
-Status: design agreed, 2026-12-24. Nothing here is built yet.
+Status: design agreed, 2026-12-24. Step 1a is built (see [Build order](#build-order)); the rest is not.
 
 ## Summary
 
@@ -340,7 +340,7 @@ Each step can be its own pull request and is useful alone.
 
 | Step | Contents | Move on when |
 |---|---|---|
-| **1a** | One prompt per finding, cuts, `discuss` and the code checks, for harnesses | Clearly more first suggestions are used on a real chapter |
+| **1a** (built) | One prompt per finding, cuts, `discuss` and the code checks, for harnesses | Clearly more first suggestions are used on a real chapter |
 | **1b** | The endpoint path, and sending only explicit passages to it | A mixed chapter no longer waits on the endpoint for ordinary passages |
 | **2a** | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
 | **2b** | Batch apply and undo | |

@@ -68,6 +68,7 @@ from api.services.review_pipeline import (
     finalize_issue,
     harness_issues,
     harness_private_text,
+    has_suggestion,
     init_review_session,
     is_composable,
     mechanical_findings,
@@ -84,6 +85,8 @@ from api.services.review_pipeline import (
     triage_issue,
 )
 from api.services.review_rank import rank_findings
+from api.services.review_suggest import without_replacement
+from api.services.suggestion_writer import Outcome, SuggestionPool, SuggestionWriter, prioritize
 from api.services.error_text import safe_error, scrub_paths
 from pydantic import ValidationError
 from api.services.review_service import (
@@ -278,8 +281,8 @@ NATIVE_BRIDGE_PERSISTENCE = (
     "5. Structured Issues Persistence:\n"
     "   - RECORD AS YOU GO: call `margin_record_review_issues(chapter_file=\"chapters/...\", issues=[...])` for each finding as soon as you "
     "identify it (one finding or a few per call), with the `exact_quote` copied verbatim from the chapter file, a `category`, a `severity` "
-    "(minor, major or critical) and a one- or two-sentence `diagnosis`. `suggested_replacement` is optional: Margin asks for suggestions for the "
-    "findings it presents afterwards. If the tool reports `unanchored_count`, a quote was not verbatim: copy it exactly and record that finding again. "
+    "(minor, major or critical) and a one- or two-sentence `diagnosis`. Only find the problems: do not write replacement text. Margin asks for the "
+    "fix of each finding it presents afterwards, one at a time. If the tool reports `unanchored_count`, a quote was not verbatim: copy it exactly and record that finding again. "
     "Never hold findings back to compile, compare or rank them at the end.\n"
     "   - MARGIN COUNTS, MEASURES AND RANKS: word counts, repetition counts and length checks are given to you as COMPUTED FACTS, and Margin ranks "
     "your findings and decides which ones the author sees. Never count words, measure length, write scripts to tally anything, or rank and re-rank findings.\n"
@@ -365,13 +368,20 @@ def _suppress_nsfw_endpoint_directions(prompt: str, native_bridge: bool = False)
     )
     direct_json_output_text = (
         "5. Structured Issues Array (JSON):\n"
-        "   - At the very end of your response, output all actionable editorial issues and suggested revisions directly as a JSON array inside a ```json ... ``` code fence.\n"
+        "   - At the very end of your response, output all actionable editorial issues directly as a JSON array inside a ```json ... ``` code fence.\n"
         "   - If the user only requested analysis/feedback and no line edits are needed, or if no issues were found, output `[]`.\n"
-        "   - Give each issue a `severity` (minor, major or critical); `suggested_replacement` is optional. List findings in the order you found them: Margin counts, measures and ranks them, so never rank, recount or measure length yourself.\n"
+        "   - Give each issue a `severity` (minor, major or critical). Only find the problems: do not write replacement text; Margin asks for each fix afterwards. List findings in the order you found them: Margin counts, measures and ranks them, so never rank, recount or measure length yourself.\n"
         "   - If the review asks for a letter, write it above the JSON fence, briefly (at most 1,500 words).\n\n"
     )
     prompt = persistence_pattern.sub(lambda _m: NATIVE_BRIDGE_PERSISTENCE if native_bridge else direct_json_output_text, prompt)
-    return prompt
+    return _findings_only(prompt)
+
+
+def _findings_only(prompt: str) -> str:
+    """The review only finds problems: each suggestion gets a prompt of its own afterwards."""
+    prompt = re.sub(r'^ *"(?:suggested_replacement|alternatives)": .*\n', "", prompt, flags=re.MULTILINE)
+    prompt = re.sub(r"\n*ALTERNATIVE SUGGESTIONS:\n(?:- .*(?:\n|$))+", "\n", prompt)
+    return prompt.replace("A suggested replacement is optional.", "Do not write a replacement.")
 
 
 
@@ -1419,6 +1429,7 @@ class _HarnessRun:
         self.queue: List[Dict[str, Any]] = []
         self.held: List[Dict[str, Any]] = []
         self.letter_md = ""
+        self.saved = False
         self.turns = 0
         self.required_searches = 0
         self.turn_output_start = 0                             # where the current turn's text starts in `output`
@@ -1471,6 +1482,7 @@ def _harness_prompt(st: _HarnessRun) -> str:
     native = st.mcp_cfg_path is not None and not st.endpoint_active
     if not st.endpoint_active:
         system_prompt = _suppress_nsfw_endpoint_directions(system_prompt, native_bridge=native)
+    request_text = ctx.request_text if st.endpoint_active else _findings_only(ctx.request_text)
     workspace = str(st.workspace.resolve())
     ws_index = _workspace_index_line()
     searches = review_search_check.requirement(ctx.target, st.required_searches) if st.required_searches else ""
@@ -1484,7 +1496,7 @@ def _harness_prompt(st: _HarnessRun) -> str:
         + harness_directive(_directive_context(ctx, st.settings, st.workspace, st.endpoint_active))
         + letter
         + searches
-        + f"\nUSER REVIEW REQUEST:\n{ctx.request_text}\n\n"
+        + f"\nUSER REVIEW REQUEST:\n{request_text}\n\n"
         f"MAXIMUM ISSUES TO RETURN: {ctx.found_cap}\n"
         "-----------------------------------------\n\n"
     )
@@ -1678,8 +1690,9 @@ def _recorded_findings(st: _HarnessRun) -> List[Dict[str, Any]]:
         print(f"[Review] Failed reading local session issues file: {e}")
         recorded = []
     stdout_issues = st.earlier_stdout_issues + parse_review_issues(st.output[st.turn_output_start:], ctx.found_cap)
-    return harness_issues(recorded + stdout_issues, ctx.target, resolve_file_with_path, ctx.tpl,
-                          ctx.focus_sections, limit=ctx.found_cap)
+    found = harness_issues(recorded + stdout_issues, ctx.target, resolve_file_with_path, ctx.tpl,
+                           ctx.focus_sections, limit=ctx.found_cap)
+    return found if st.endpoint_active else [without_replacement(i) for i in found]
 
 
 def _findings_for(chapter: NumberedChapter, issues: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], TriageFinding]]:
@@ -1714,55 +1727,102 @@ async def _bridge_suggestions(st: _HarnessRun, pairs, sink):
         yield event
 
 
-def _harness_compose_call(st: _HarnessRun, chapter: NumberedChapter, findings: List[TriageFinding],
-                          result: CallResult) -> Tuple[str, str]:
-    """One resumed turn of the review's own session that writes the presented suggestions."""
-    system_prompt = _load_writing_prompt("review-compose.md")
-    window = _harness_context_window(st.settings, st.harness_id)
-    base = build_compose_user_prompt(st.ctx.goal, "", chapter, findings)
-    story_budget = int(window * CHARS_PER_TOKEN * 0.5) - len(system_prompt) - len(base)
-    chapter_view, _ = compose_story_context(chapter, findings, "", max(0, story_budget))
-    user_prompt = build_compose_user_prompt(st.ctx.goal, "", chapter, findings, chapter_text=chapter_view)
-    _run_harness_call(st.harness_id, system_prompt, user_prompt, result,
-                      timeout_s=HARNESS_SUGGESTIONS_TIMEOUT_S, resume_id=st.session_id,
-                      mcp_config_path=str(st.mcp_cfg_path) if st.mcp_cfg_path else None, bridge_session=st.ctx.run_id)
-    return system_prompt, user_prompt
-
-
-async def _resumed_suggestions(st: _HarnessRun, pairs, sink):
-    chapter = number_sentences(st.ctx.target, st.ctx.full_text)
-    yield _sse({"status": "progress", "message": f"Writing suggestions for {len(pairs)} finding(s)..."})
-    result = CallResult()
+def _suggestion_bridge(harness_id: str, run_id: str, name: Optional[str] = None) -> Optional[Path]:
+    """The bridge for suggestion turns: the same tools, with those that record or change issues refusing."""
     try:
-        system_prompt, user_prompt = await asyncio.to_thread(_harness_compose_call, st, chapter, [f for _, f in pairs], result)
-    except (RuntimeError, ValueError) as e:
-        result.tripped = result.tripped or f"call failed: {safe_error(e)}"
-        st.recorder.add_call("compose", result)
-        st.notes.append(f"Suggestions were not written ({safe_error(e, log=False)}); Regenerate writes one per issue.")
-        return
-    st.recorder.add_call("compose", result, system_prompt, user_prompt)
-    composed = parse_compose_output(result.content) or parse_compose_output(result.thinking)
-    written = [sink(merge_composed(issue, built)) for issue, f in pairs
-               if f.ref in composed and (built := build_issue(chapter, f, composed[f.ref]))]
-    if written:
-        yield _sse({"status": "issues", "issues": written})
+        return create_ephemeral_mcp_config(run_id, harness_id=harness_id, native=True, read_only=True, name=name)
+    except OSError as e:
+        print(f"[Review] Could not attach the MCP bridge: {type(e).__name__}")
+        return None
+
+
+def _suggestion_writer(run_id: str, harness_id: str, review_session: Optional[str], stop: threading.Event,
+                       cfg: Optional[Path]) -> SuggestionWriter:
+    def call(prompt: str, result: CallResult, session: Optional[str], fork: bool) -> None:
+        _run_harness_call(harness_id, "", prompt, result, timeout_s=HARNESS_SUGGESTIONS_TIMEOUT_S,
+                          resume_id=session, fork=fork, stop_event=stop,
+                          mcp_config_path=str(cfg) if cfg else None, bridge_session=run_id)
+
+    return SuggestionWriter(run_id, harness_id, call, stop, storage, bridge=cfg is not None, review_session=review_session)
+
+
+def _log_suggestion(run_id: str, harness_id: str, out: Outcome) -> Optional[Dict[str, Any]]:
+    """One telemetry entry per suggestion, with every attempt it took."""
+    results = [r for _, r in out.calls]
+    if not results:
+        return None
+    issue = out.issue or {}
+    tokens = [_usage_tokens(r, "", prompt) for prompt, r in out.calls]
+    prompt_tokens, completion_tokens = sum(t[0] for t in tokens), sum(t[1] for t in tokens)
+    answers = "\n\n".join(r.content for r in results if r.content)
+    try:
+        entry = _log_simple_assist(
+            mode="review_suggest", session_id=run_id, run_id=run_id, issue_id=out.issue_id, stage="suggest",
+            system_prompt="", user_prompt="\n\n--- RETRY ---\n".join(prompt for prompt, _ in out.calls),
+            response=answers if out.written else f"No suggestion written: {out.reason}\n\n{answers}",
+            instruction="Write a suggestion", selected_text=issue.get("exact_quote") or None,
+            duration_s=round(sum(r.duration for r in results), 2),
+            thinking_output="\n\n".join(r.thinking for r in results if r.thinking) or None,
+            model_used=_harness_model_label(storage.get_settings(), harness_id),
+            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens, success=out.written,
+        )
+    except Exception as e:  # telemetry is best-effort
+        print(f"[Review] Failed to log a suggestion: {type(e).__name__}")
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _record_suggestion(recorder: _RunRecorder, harness_id: str, out: Outcome) -> None:
+    for n, (prompt, result) in enumerate(out.calls):
+        recorder.add_call("suggest", result, "", prompt, retried=n > 0)
+    entry = _log_suggestion(recorder.run_id, harness_id, out)
+    if entry and entry.get("id") is not None:
+        recorder.log_ids.append(str(entry["id"]))
+
+
+def _unwritten_note(outcomes: List[Outcome], total: int, stopped: bool, gave_up: str) -> str:
+    left = total - sum(1 for o in outcomes if o.written or not o.reason)
+    if left <= 0:
+        return ""
+    why = "the review was stopped" if stopped else gave_up.rstrip(".") if gave_up else "the issue says why"
+    return (f"{left} of {total} suggestions {'was' if left == 1 else 'were'} not written ({why}); "
+            "Write suggestion on an issue tries again.")
+
+
+async def _written_suggestions(st: _HarnessRun, issue_ids: List[str]):
+    """One prompt per finding, several at a time. The findings are saved and shown before this starts."""
+    yield _sse({"status": "suggestions", "issue_ids": issue_ids})  # first: a stream closed here leaves no file behind
+    # The same file, so a resumed conversation finds the bridge it had; the last worker removes it
+    cfg = _suggestion_bridge(st.harness_id, st.ctx.run_id)
+    if cfg:
+        st.mcp_cfg_path = None
+    writer = _suggestion_writer(st.ctx.run_id, st.harness_id, st.session_id, st.stop_event, cfg)
+    pool = SuggestionPool(writer, issue_ids, on_finished=lambda: cleanup_ephemeral_mcp_config(cfg))
+    outcomes: List[Outcome] = []
+    async for out in pool.run(lambda: _disconnected(st.request)):
+        outcomes.append(out)
+        _record_suggestion(st.recorder, st.harness_id, out)
+        if out.issue:
+            st.queue = [out.issue if q["id"] == out.issue_id else q for q in st.queue]
+        yield _sse({"status": "suggestion", "issue_id": out.issue_id, "issue": out.issue})
+    note = _unwritten_note(outcomes, len(issue_ids), st.stop_event.is_set(), pool.gave_up)
+    if note:
+        st.notes.append(note)
+
+
+def _wants_suggestion(st: _HarnessRun, issue: Dict[str, Any]) -> bool:
+    return st.ctx.writes_suggestions and is_composable(issue)
 
 
 async def _harness_suggestions(st: _HarnessRun, presented: List[Dict[str, Any]], sink):
-    """Depth Full: write suggestions for presented findings recorded without one (design 9.2 step 3)."""
+    """Depth Full with an endpoint: write suggestions for presented findings recorded without one (design 9.2 step 3)."""
     if not st.ctx.writes_suggestions or st.stop_event.is_set():
         return
     pairs = _findings_for(number_sentences(st.ctx.target, st.ctx.full_text), [i for i in presented if is_composable(i)])
-    if not pairs:
-        return
-    if st.endpoint_active:
+    if pairs:
         async for event in _bridge_suggestions(st, pairs, sink):
             yield event
-    elif st.session_id:
-        async for event in _resumed_suggestions(st, pairs, sink):
-            yield event
-    else:
-        st.notes.append("The harness session id wasn't reported, so suggestions are written when you open an issue.")
 
 
 def _harness_letter(st: _HarnessRun, presented: List[Dict[str, Any]]) -> str:
@@ -1790,13 +1850,29 @@ async def _harness_results(st: _HarnessRun, mechanical: List[Dict[str, Any]]):
     st.funnel = ranked.funnel
     _add_set_aside_note(st.notes, ranked.funnel)
     yield _sse({"status": "funnel", "funnel": ranked.funnel})
-    sink = _harness_sink(st)
+    present = _bridge_presented if st.endpoint_active else _saved_presented
+    async for event in present(st, ranked):
+        yield event
+
+
+def _held_event(st: _HarnessRun, held: List[Dict[str, Any]]) -> Dict[str, str]:
+    st.held = [finalize_issue(i, st.ctx, "held") for i in held]
+    return _sse({"status": "held", "held": st.held})
+
+
+def _letter_event(st: _HarnessRun) -> Dict[str, str]:
+    st.letter_md = _harness_letter(st, _sorted_queue(st.queue))
+    return _sse({"status": "letter", "markdown": st.letter_md})
+
+
+async def _bridge_presented(st: _HarnessRun, ranked):
+    """Endpoint active: a finding is shown once the endpoint has written its suggestion."""
+    ctx, sink = st.ctx, _harness_sink(st)
     ready = [i for i in ranked.presented if not (ctx.writes_suggestions and is_composable(i))]
     if ready:
         yield _sse({"status": "issues", "issues": [sink(i) for i in ready]})
     if ranked.held:
-        st.held = [finalize_issue(i, ctx, "held") for i in ranked.held]
-        yield _sse({"status": "held", "held": st.held})
+        yield _held_event(st, ranked.held)
     pending = [i for i in ranked.presented if i not in ready]
     async for event in _harness_suggestions(st, pending, sink):
         yield event
@@ -1806,8 +1882,33 @@ async def _harness_results(st: _HarnessRun, mechanical: List[Dict[str, Any]]):
         # Findings still without a suggestion stay in the queue; Regenerate writes one on demand
         yield _sse({"status": "issues", "issues": [sink(i) for i in unsent]})
     if ctx.is_letter:
-        st.letter_md = _harness_letter(st, _sorted_queue(st.queue))
-        yield _sse({"status": "letter", "markdown": st.letter_md})
+        yield _letter_event(st)
+
+
+async def _saved_presented(st: _HarnessRun, ranked):
+    """No endpoint: everything is shown and saved first, then the suggestions fill in."""
+    sink = _harness_sink(st)
+    if ranked.presented:
+        yield _sse({"status": "issues", "issues": [sink(i) for i in ranked.presented]})
+    if ranked.held:
+        yield _held_event(st, ranked.held)
+    if st.ctx.is_letter:
+        yield _letter_event(st)
+    _save_results(st)
+    waiting = [i["id"] for i in _sorted_queue(st.queue) if _wants_suggestion(st, i)]
+    if waiting and st.recorder.ok and not st.stop_event.is_set():
+        async for event in _written_suggestions(st, waiting):
+            yield event
+
+
+def _save_results(st: _HarnessRun) -> None:
+    """Save the queue once. From then on the author and the suggestion workers change issues on disk,
+    and writing the whole list again would undo that."""
+    if st.saved:
+        return
+    st.saved = True
+    st.recorder.save(_sorted_queue(st.queue), st.held)
+    st.recorder.summary(st.letter_md)
 
 
 def _harness_sink(st: _HarnessRun):
@@ -2024,15 +2125,15 @@ async def _harness_failure(st: _HarnessRun, e: Exception, mechanical: List[Dict[
     salvaged = _has_recorded_findings(st)
     _finalize_tool_calls(st.tool_calls, error=msg)
     if salvaged:
-        async for event in _salvage_results(st, mechanical):
-            yield event
+        if not st.saved:
+            async for event in _salvage_results(st, mechanical):
+                yield event
         st.notes.append(f"The harness stopped with an error ({msg}); the findings it had recorded were kept. "
                         "Continue resumes the session.")
     _record_harness_stage(st)
     log_id, entry = _log_harness_run(st, False, st.output or f"Review failed: {msg}", goal)
-    st.recorder.save(_sorted_queue(st.queue), st.held)
+    _save_results(st)
     if salvaged:
-        st.recorder.summary(st.letter_md)
         st.recorder.finish("stopped", st.notes, st.funnel, log_id)
         yield _sse({"status": "complete", "total_issues": len(st.queue), "held": len(st.held), "log_id": log_id,
                     "log": entry if isinstance(entry, dict) else None, "run_id": st.ctx.run_id,
@@ -2066,8 +2167,7 @@ async def _harness_review(ctx: RunContext, harness_id: str, settings: Dict[str, 
         _enrich_cached_tool_calls(st)
         _record_harness_stage(st)
         log_id, entry = _log_harness_run(st, True, st.output, ctx.goal)
-        recorder.save(_sorted_queue(st.queue), st.held)
-        recorder.summary(st.letter_md)
+        _save_results(st)
         finished = True
         recorder.finish(_stopped_status(st), st.notes, st.funnel, log_id)
         yield _sse({"status": "complete", "total_issues": len(st.queue), "held": len(st.held), "log_id": log_id,
@@ -2081,7 +2181,8 @@ async def _harness_review(ctx: RunContext, harness_id: str, settings: Dict[str, 
         _unregister_stop(keys, stop_event)
         _clear_markers(st)
         if not finished:  # the client went away (cancelled stream): never leave the run `running`
-            recorder.save(_sorted_queue(st.queue), st.held)
+            stop_event.set()  # ends suggestion workers that are still busy
+            _save_results(st)
             recorder.finish("stopped", st.notes + ["Stopped: the stream closed before the review finished."],
                             st.funnel, None)
 
@@ -2197,7 +2298,7 @@ class _PromoteResult:
 
     @property
     def note(self) -> Optional[str]:
-        return None if (self.issue or {}).get("suggested_replacement") else f"No suggestion written: {self.reason}"
+        return None if has_suggestion(self.issue or {}) else f"No suggestion written: {self.reason}"
 
 
 async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request, out: _PromoteResult):
@@ -2219,21 +2320,21 @@ async def _promote_with_endpoint(ctx, client, settings, recorder, issue, request
         out.reason = f"the model call failed ({st.compose_error})."
 
 
-async def _promote_with_harness(ctx, harness_id, settings, recorder, issue) -> _PromoteResult:
-    st = _HarnessRun(ctx, harness_id, settings, recorder, threading.Event(), None)
-    chapter = number_sentences(ctx.target, ctx.full_text)
-    pairs = _findings_for(chapter, [issue])
-    if not pairs:
-        return _PromoteResult(reason=PROMOTE_QUOTE_MISSING)
-    result = CallResult()
+def _write_one_suggestion(meta: Dict[str, Any], harness_id: str, issue_id: str) -> Outcome:
+    """One suggestion outside a run: Promote and Write suggestion."""
+    run_id = meta["run_id"]
+    cfg = _suggestion_bridge(harness_id, run_id, name=f"{run_id}-{uuid.uuid4().hex[:8]}")
+    session = meta.get("harness_session_id") if meta.get("harness") == harness_id else None
     try:
-        system_prompt, user_prompt = await asyncio.to_thread(_harness_compose_call, st, chapter, [pairs[0][1]], result)
-    except (RuntimeError, ValueError) as e:
-        return _PromoteResult(reason=f"the harness call failed ({safe_error(e)}).")
-    recorder.add_call("compose", result, system_prompt, user_prompt)
-    composed = parse_compose_output(result.content) or parse_compose_output(result.thinking)
-    built = build_issue(chapter, pairs[0][1], composed["F1"]) if "F1" in composed else None
-    return _PromoteResult(issue=merge_composed(issue, built) if built else None)
+        return _suggestion_writer(run_id, harness_id, session, threading.Event(), cfg).write(issue_id)
+    finally:
+        cleanup_ephemeral_mcp_config(cfg)
+
+
+async def _promote_with_harness(meta, harness_id, recorder, issue) -> _PromoteResult:
+    out = await asyncio.to_thread(_write_one_suggestion, meta, harness_id, issue["id"])
+    _record_suggestion(recorder, harness_id, out)
+    return _PromoteResult(issue=out.issue, reason=out.reason or PROMOTE_UNUSABLE)
 
 
 def _promote_harness_id(meta: Dict[str, Any]) -> Optional[str]:
@@ -2262,7 +2363,7 @@ async def _promote_events(run: Dict[str, Any], issue: Dict[str, Any], settings: 
         if is_composable(issue) and ctx.tpl.output != "letter":
             yield _sse({"status": "progress", "message": "Writing a suggestion for the promoted finding..."})
             if use_harness:
-                out = await _promote_with_harness(ctx, harness_id, settings, recorder, issue)
+                out = await _promote_with_harness(run["run"], harness_id, recorder, issue)
             else:
                 out = _PromoteResult()
                 async for event in _promote_with_endpoint(ctx, resolve_simple_assist_client(), settings,
@@ -2280,7 +2381,7 @@ async def _promote_events(run: Dict[str, Any], issue: Dict[str, Any], settings: 
     recorder.flush_stages()
     yield _sse({"status": "issues", "issues": [final]})
     yield _sse({"status": "complete", "run_id": ctx.run_id, "issue_id": final["id"],
-                "written": bool(final.get("suggested_replacement")), "note": note})
+                "written": has_suggestion(final), "note": note})
 
 
 def _anchor_keys(issue: Dict[str, Any]) -> List[Tuple[Any, Any]]:
@@ -2321,12 +2422,17 @@ async def _continue_results(st: _HarnessRun, run: Dict[str, Any]):
         yield _sse({"status": "held", "held": st.held})
     st.recorder.append(st.queue, "queue")
     st.recorder.append(st.held, "held")
+    st.saved = True
     if ctx.is_letter:
         all_presented = list(run.get("issues") or []) + st.queue
         letter = _harness_letter(st, all_presented)
         if letter:
             st.recorder.summary(letter)
             yield _sse({"status": "letter", "markdown": letter})
+    waiting = [i["id"] for i in st.queue if _wants_suggestion(st, i)]
+    if waiting and not st.endpoint_active and not st.stop_event.is_set():
+        async for event in _written_suggestions(st, waiting):
+            yield event
 
 
 def _merge_funnels(old: Any, new: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -2384,6 +2490,7 @@ async def _continue_stream(run: Dict[str, Any], settings: Dict[str, Any], reques
         _unregister_stop(keys, stop_event)
         _clear_markers(st)
         if not finished:  # the client went away: leave the run `stopped`, not `running`
+            stop_event.set()
             recorder.finish("stopped", st.notes + ["Stopped: the stream closed before Continue finished."],
                             _merge_funnels(meta.get("funnel"), st.funnel), None)
 
@@ -2419,6 +2526,7 @@ async def continue_review_run(run_id: str, request: Request):
 
 # A harness revision is one agent turn: slower than an endpoint call, so it gets longer
 HARNESS_REVISION_TIMEOUT_S = 300.0
+HARNESS_STOP_POLL_S = 0.25
 
 
 def _harness_context_window(settings: dict, harness_id: str) -> int:
@@ -2447,18 +2555,19 @@ def _parse_harness_line(stream: str, line: str, state: dict) -> list:
 
 def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, result: CallResult,
                       timeout_s: float = HARNESS_REVISION_TIMEOUT_S, resume_id: Optional[str] = None,
-                      mcp_config_path: Optional[str] = None, bridge_session: str = "") -> None:
+                      mcp_config_path: Optional[str] = None, bridge_session: str = "", fork: bool = False,
+                      stop_event: Optional[threading.Event] = None) -> None:
     """One harness turn for a single-shot task, with its reply, thinking and usage in `result`.
 
-    Runs in chat mode (opencode's read-only plan agent); `resume_id` continues that harness session
-    (a review's own session, for its suggestions). A resumed session that had the MCP bridge must
+    Runs in chat mode (opencode's read-only plan agent), with file edits refused where the CLI can; `resume_id` continues that harness session, or
+    with `fork` a copy of it. `stop_event` ends the call early (`result.tripped`). A resumed session that had the MCP bridge must
     get it again through `mcp_config_path`: Claude Code otherwise records its tools as removed, and
     the issue threads forked from that session then believe they cannot mark an issue resolved.
     Raises RuntimeError when the CLI exits non-zero, with what it printed.
     """
     workspace = str(storage.workspace_dir.resolve())
-    argv = _resolve_harness_argv(harness_id, f"{system_prompt}\n\n{user_prompt}", workspace, mode="chat",
-                                 resume_id=resume_id, mcp_config_path=mcp_config_path)
+    argv = _resolve_harness_argv(harness_id, f"{system_prompt}\n\n{user_prompt}".strip(), workspace, mode="chat",
+                                 resume_id=resume_id, mcp_config_path=mcp_config_path, fork=fork, read_only=True)
     extra_env = {
         "MARGIN_SESSION_ID": bridge_session, "MARGIN_WORKSPACE_DIR": workspace,
         **harness_mcp_env(harness_id, mcp_config_path),
@@ -2473,6 +2582,8 @@ def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, res
                 result.content += val
             elif kind == "thinking":
                 result.thinking += val
+            elif kind == "session":
+                result.session_id = result.session_id or str(val)
             elif kind == "usage":
                 usage["prompt_tokens"] += val.get("prompt_tokens", 0)
                 usage["completion_tokens"] += val.get("completion_tokens", 0)
@@ -2486,11 +2597,20 @@ def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, res
         raw, buf, state, returncode = "", "", {}, 0
         try:
             while True:
-                try:
-                    kind, val = await asyncio.wait_for(queue.get(), timeout=max(0.1, deadline - loop.time()))
-                except asyncio.TimeoutError:
+                if stop_event is not None and stop_event.is_set():
+                    result.tripped = "stopped"
+                    break
+                left = deadline - loop.time()
+                if left <= 0:
                     result.tripped = f"exceeded {int(timeout_s)}s"
                     break
+                try:
+                    kind, val = await asyncio.wait_for(queue.get(), timeout=min(left, HARNESS_STOP_POLL_S))
+                except asyncio.TimeoutError:
+                    if task.done() and queue.empty():
+                        task.result()  # it ended without saying so: raise its error instead of waiting it out
+                        break
+                    continue
                 if kind == "chunk":
                     raw += val
                     if not stream:
@@ -2516,10 +2636,30 @@ def _run_harness_call(harness_id: str, system_prompt: str, user_prompt: str, res
     returncode, raw = asyncio.run(collect())
     result.duration = time.time() - started
     result.usage = usage
-    if returncode != 0:
+    if returncode != 0 and not result.tripped:
         printed = (result.content.strip() or _strip_ansi(raw).strip()).splitlines()
         name = HARNESS_DESCRIPTORS[harness_id].get("name", harness_id)
         raise RuntimeError(f"{name} exited with code {returncode}: " + ("\n".join(printed[-5:])[:800] or "no output"))
+
+
+def _write_suggestion(run_id: str, issue_id: str, harness_id: str):
+    """Write suggestion on a saved issue: the review's own suggestion prompt and checks."""
+    run = _load_run(run_id)
+    if all(i.get("id") != issue_id for i in run["issues"] + run["held"]):
+        raise HTTPException(status_code=404, detail="Review run or issue not found.")
+    out = _write_one_suggestion(run["run"], harness_id, issue_id)
+    log = _log_suggestion(run_id, harness_id, out)
+    log_id = str(log["id"]) if log and log.get("id") is not None else None
+    if out.written:
+        return {"issue": out.issue, "log_id": log_id, "log": log}
+    detail = f"No suggestion written: {out.reason or 'the issue already has one, or was closed.'}"
+    return JSONResponse(status_code=500, content={"detail": detail, "issue": out.issue, "log_id": log_id, "log": log})
+
+
+@router.post("/review/runs/{run_id}/issues/{issue_id}/prioritize")
+def prioritize_suggestion(run_id: str, issue_id: str):
+    """The author opened an issue whose suggestion is still waiting its turn: write it next."""
+    return {"moved": prioritize(run_id, issue_id)}
 
 
 @router.post("/review/regenerate")
@@ -2539,6 +2679,9 @@ def review_regenerate_endpoint(payload: ReviewRegenerateRequest):
     harness_id = payload.harness if payload.harness in HARNESS_DESCRIPTORS else None
     use_harness = harness_id is not None and not is_endpoint_configured()
     client = None
+    first_suggestion = not payload.user_guidance.strip() and not payload.previous_replacement.strip()
+    if use_harness and first_suggestion and payload.run_id and payload.issue_id:
+        return _write_suggestion(payload.run_id, payload.issue_id, harness_id)
     if use_harness:
         context_window = _harness_context_window(settings, harness_id)
     else:

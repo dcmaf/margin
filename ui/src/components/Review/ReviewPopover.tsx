@@ -12,6 +12,7 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
+  Scissors,
   Search,
   ExternalLink,
 } from 'lucide-react'
@@ -19,9 +20,9 @@ import { RewriteIcon } from '../Editor/brandIcons'
 import { AssistTelemetryModal, type AssistLogEntry } from '../AssistTelemetryModal'
 import { immediateIssueLog, pickIssueLog } from '../../lib/issueTelemetry'
 import { isConflictIssue, isMultiLocation, issueLocations, locationProgress, progressText, rightAnchorIndex, stepLocation } from '../../lib/issueLocations'
-import { editIssueLocation, goToIssueLocation, resolveLocationRange, scrollRangeIntoView } from '../../lib/issueNavigation'
+import { editIssueLocation, goToIssueLocation, resolveLocationRange, resolvePrimaryRange, scrollRangeIntoView } from '../../lib/issueNavigation'
 import { ConflictChoice, IssueLocationList, LocationNavigator } from './IssueLocations'
-import { recountIssue } from '../../lib/reviewApi'
+import { recountIssue, WRITE_SUGGESTION_TIMEOUT_MS } from '../../lib/reviewApi'
 import { flushActiveFile } from '../../lib/saveFile'
 import { acceptLocationSuggestion, suggestForLocation } from '../../lib/locationSuggest'
 import { CitationPreviewModal, parseSourceRef } from './CitationPreviewModal'
@@ -31,7 +32,8 @@ import { useSettingsStore } from '../../stores/settingsStore'
 import { API_BASE } from '../../lib/api'
 import { toast } from '../../stores/toastStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
-import { canAcceptIssue, hasSuggestedReplacement } from '../../lib/reviewIssueMigration'
+import { canAcceptIssue, hasSuggestedReplacement, hasSuggestion, isCut, issueFromApi } from '../../lib/reviewIssueMigration'
+import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
 import { getSurroundingSnippet } from './reviewContextExtractor'
 import { useThreadStore } from '../../stores/threadStore'
 
@@ -42,13 +44,14 @@ const REFINE_INPUT_MAX_HEIGHT = 160
 
 function versionLabel(history: SuggestionVersion[], index: number): string {
   const version = history[index]
+  const cut = version.action === 'cut' ? ' (a cut)' : ''
   if (version.source === 'refine') return version.guidance ? `Refined: ${version.guidance}` : 'Refined'
   if (version.source === 'regenerate') return 'Regenerated'
   if (version.source === 'alternative') {
     const rank = history.slice(0, index + 1).filter(v => v.source === 'alternative').length + 1
     return `Review's option ${rank}`
   }
-  return history.some(v => v.source === 'alternative') ? "Review's pick" : 'Original suggestion'
+  return history.some(v => v.source === 'alternative') ? `Review's pick${cut}` : `Original suggestion${cut}`
 }
 
 function getSurroundingContext(
@@ -134,6 +137,9 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
   const revisionStatus = useReviewIssueStore(s => (activeIssue ? s.revisionStatus[activeIssue.id] : undefined))
   const isRegenerating = revisionStatus === 'regenerate'
   const isRefiningLoading = revisionStatus === 'refine'
+  // The review is still on its way to this issue's first suggestion
+  const isWriting = revisionStatus === 'write'
+  const isBusy = isRegenerating || isRefiningLoading || isWriting
   // Read when a request finishes, to tell whether its issue is still the one on screen
   const selectedIssueIdRef = useRef(selectedIssueId)
   selectedIssueIdRef.current = selectedIssueId
@@ -220,10 +226,9 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
 
     // A multi-location issue sits at the location the navigator is on
     const locationIndex = isMultiLocation(activeIssue) ? selectedAnchorIndex : 0
-    const targetQuote = activeIssue.status === 'applied' ? activeIssue.suggested_replacement : activeIssue.exact_quote
     const effectiveRange = isMultiLocation(activeIssue)
       ? resolveLocationRange(editor, activeIssue, locationIndex, currentFilePath)
-      : activeIssue.range || resolveIssueAnchor(editor, activeIssue.prefix, targetQuote, activeIssue.suffix)
+      : resolvePrimaryRange(editor, activeIssue)
 
     if (!effectiveRange) {
       // If the user switched to a different unanchored/stale issue, clear stale coords
@@ -453,8 +458,11 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
   const isStale = activeIssue.status === 'stale'
   // Nothing to accept until a replacement is written; the Regenerate button then reads "Write suggestion"
   const canAccept = canAcceptIssue(activeIssue)
-  // Struck through only when a replacement would take its place
-  const quoteStruck = hasSuggestedReplacement(activeIssue)
+  // Struck through only when a replacement would take its place, or when it is to be cut
+  const quoteStruck = hasSuggestion(activeIssue)
+  const cut = isCut(activeIssue)
+  const mustDecide = activeIssue.suggestionAction === 'discuss'
+  const showSuggestion = cut || isBusy || (mustDecide ? false : isSpanIssue || hasSuggestedReplacement(activeIssue))
   const { beforeText: beforeSnippet, afterText: afterSnippet } = getSurroundingSnippet(
     activeIssue,
     editor,
@@ -466,15 +474,14 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
     if (!editor || !canAccept) return
     const wasApplied = activeIssue.status === 'applied'
     if (!activeIssue.range) {
-      const targetQuote = wasApplied ? activeIssue.suggested_replacement : activeIssue.exact_quote
-      const resolved = resolveIssueAnchor(editor, activeIssue.prefix, targetQuote, activeIssue.suffix)
+      const resolved = resolvePrimaryRange(editor, activeIssue)
       if (resolved) {
         useReviewIssueStore.getState().updateIssueRange(activeIssue.id, resolved)
       }
     }
     const applied = editor.commands.applyReviewIssue(activeIssue.id)
     if (applied) {
-      toast.success(wasApplied ? 'Replacement updated.' : 'Suggestion applied.')
+      toast.success(cut ? 'Passage cut.' : wasApplied ? 'Replacement updated.' : 'Suggestion applied.')
       setSelectedIssueId(null)
       editor.commands.syncReviewDecorations?.()
     } else {
@@ -502,7 +509,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
 
   // Threads belong to a saved run (design 5.3): span issues get "Discuss ›", the rest lead with it
   const canDiscuss = Boolean(activeIssue.runId)
-  const discussFirst = canDiscuss && (activeIssue.kind ?? 'span') !== 'span'
+  const discussFirst = canDiscuss && (mustDecide || (activeIssue.kind ?? 'span') !== 'span')
   const handleDiscuss = () => {
     useThreadStore.getState().openThread(activeIssue.id)
     setSelectedIssueId(null)
@@ -521,7 +528,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
         : 'flex items-center gap-1 px-2 py-1 bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] rounded-[5px] transition-all cursor-pointer'}
       title="Talk this issue through in its own thread"
     >
-      <span>Discuss ›</span>
+      <span className="whitespace-nowrap">Discuss ›</span>
     </button>
   )
 
@@ -614,8 +621,17 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
     setFallbackTelemetryLog(log)
   }
 
+  /** Takes the saved issue that came back with its first suggestion, or with why there is none. */
+  const takeWritten = (issueId: string, raw: unknown) => {
+    const written = raw ? issueFromApi(raw, { fallbackRunId: activeIssue.runId }) : null
+    if (written) useReviewIssueStore.getState().finishWriting(issueId, written)
+  }
+
   const handleRegenerate = async () => {
     const issueId = activeIssue.id
+    // A saved finding's first suggestion can be a cut or a question. Once it was "discuss", the
+    // author asking anyway wants wording.
+    const isFirst = Boolean(activeIssue.runId) && !quoteStruck && !mustDecide
     setRevisionInFlight(issueId, 'regenerate')
     let succeeded = false
     const { precedingContext, followingContext } = getSurroundingContext(
@@ -626,11 +642,17 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
     )
 
     try {
+      if (isFirst) {
+        // It is written from the saved run and the saved chapter
+        await flushActiveFile(currentFilePath ?? undefined)
+        await useReviewIssueStore.getState().flushIssuePatches()
+      }
       const res = await fetch(`${API_BASE}/api/assist/review/regenerate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(REVISION_TIMEOUT_MS),
+        signal: AbortSignal.timeout(isFirst ? WRITE_SUGGESTION_TIMEOUT_MS : REVISION_TIMEOUT_MS),
         body: JSON.stringify({
+          ...(isFirst ? { run_id: activeIssue.runId, issue_id: issueId } : {}),
           active_file: activeIssue.chapter || currentFilePath,
           quote: activeIssue.exact_quote,
           diagnosis: activeIssue.diagnosis,
@@ -654,13 +676,19 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
         try {
           const data = await res.json()
           showRevisionLog(issueId, data?.log)
+          takeWritten(issueId, data?.issue)
           if (data?.detail) errDetail = data.detail
         } catch { /* ignore */ }
         throw new Error(errDetail)
       }
 
       const data = await res.json()
-      if (data?.suggested_replacement) {
+      if (data?.issue) {
+        showRevisionLog(issueId, data.log)
+        takeWritten(issueId, data.issue)
+        toast.success(data.issue.suggestion_action === 'discuss' ? 'This one needs a decision first.' : 'Suggestion written.')
+        succeeded = true
+      } else if (data?.suggested_replacement) {
         showRevisionLog(issueId, data.log)
         applyRevision(data, 'regenerate')
         toast.success('Alternative generated.')
@@ -840,6 +868,8 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
             title={
               activeTelemetryLog?.mode === 'review_computed'
                 ? 'View how Margin counted this (no model call)'
+                : activeTelemetryLog?.mode === 'review_suggest'
+                  ? 'View telemetry for the call that wrote this suggestion'
                 : activeTelemetryLog?.mode === 'review_refine' || activeTelemetryLog?.mode === 'review_regenerate'
                   ? 'View telemetry for last regenerate or refine'
                   : hasTelemetry
@@ -943,6 +973,8 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
         </div>
       </div>
 
+      {!isBusy && <SuggestionStatus issue={activeIssue} writing={false} />}
+
       {/* Source Citation Badge */}
       {activeIssue.source_ref && (() => {
         const { filePath, lineHint } = parseSourceRef(activeIssue.source_ref)
@@ -999,7 +1031,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
       <div className="flex flex-col gap-2 bg-[var(--bg)] border border-[var(--border-subtle)] rounded-[6px] p-2.5 font-mono text-[11px] leading-relaxed max-h-[220px] overflow-y-auto select-text">
         <div className="flex flex-col gap-1">
           <span className={`text-[9.5px] uppercase font-sans tracking-wide opacity-70 font-semibold select-none ${quoteStruck ? 'text-[var(--danger)]' : 'text-[var(--text-secondary)]'}`}>
-            {quoteStruck ? 'Original Text:' : 'Quoted Text:'}
+            {cut ? (activeIssue.status === 'applied' ? 'Text Cut:' : 'Text to Cut:') : quoteStruck ? 'Original Text:' : 'Quoted Text:'}
           </span>
           <div className="break-words whitespace-pre-wrap leading-relaxed select-text">
             {beforeSnippet && (
@@ -1021,11 +1053,11 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
             )}
           </div>
         </div>
-        {(isSpanIssue || Boolean(activeIssue.suggested_replacement.trim())) && (
+        {showSuggestion && (
         <div className="border-t border-[var(--border-subtle)] pt-1.5 flex flex-col gap-1">
           <div className="flex items-center justify-between">
             <span className="text-[9.5px] uppercase font-sans tracking-wide text-[var(--text-accent)] opacity-70 font-semibold select-none">
-              Suggested Replacement:
+              {cut ? 'Suggested Cut:' : 'Suggested Replacement:'}
             </span>
             {canBrowseHistory ? (
               <div data-testid="suggestion-history-nav" className="flex items-center gap-0.5 select-none font-sans">
@@ -1037,7 +1069,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                     e.stopPropagation()
                   }}
                   onClick={() => handleSelectVersion(historyIndex - 1)}
-                  disabled={historyIndex <= 0 || isRegenerating || isRefiningLoading}
+                  disabled={historyIndex <= 0 || isBusy}
                   className="p-0.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                   title="Previous suggestion"
                   aria-label="Previous suggestion"
@@ -1058,7 +1090,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                     e.stopPropagation()
                   }}
                   onClick={() => handleSelectVersion(historyIndex + 1)}
-                  disabled={historyIndex >= history.length - 1 || isRegenerating || isRefiningLoading}
+                  disabled={historyIndex >= history.length - 1 || isBusy}
                   className="p-0.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                   title="Next suggestion"
                   aria-label="Next suggestion"
@@ -1066,7 +1098,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                   <ChevronRight className="w-3 h-3" />
                 </button>
               </div>
-            ) : (
+            ) : !cut && !isBusy && (
               <span className="text-[9px] text-[var(--text-muted)] opacity-60 select-none font-sans">
                 Editable
               </span>
@@ -1081,11 +1113,15 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
               {versionLabel(history, historyIndex)}
             </span>
           )}
-          {isRegenerating || isRefiningLoading ? (
+          {isBusy ? (
             <div className="flex items-center gap-2 py-1 text-[var(--text-muted)] italic font-sans text-[11px]">
               <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent-brown)] shrink-0" />
-              <span>{isRefiningLoading ? 'Refining replacement...' : 'Generating alternative...'}</span>
+              <span>{isRefiningLoading ? 'Refining replacement...' : canAccept ? 'Generating alternative...' : 'Writing suggestion…'}</span>
             </div>
+          ) : cut ? (
+            <p data-testid="review-cut-note" className="font-sans text-[11px] text-[var(--text)]">
+              {activeIssue.status === 'applied' ? 'These words were cut. Revert puts them back.' : 'Take these words out, with nothing in their place.'}
+            </p>
           ) : (
             <div className="relative">
               <textarea
@@ -1103,6 +1139,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
               />
             </div>
           )}
+          {!isBusy && <SuggestionReason issue={activeIssue} />}
         </div>
         )}
       </div>
@@ -1177,7 +1214,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
         <div className="flex items-center gap-1.5">
           {activeIssue.status === 'applied' ? (
             <>
-              <button
+              {!cut && <button
                 type="button"
                 data-testid="review-update-button"
                 onMouseDown={e => {
@@ -1190,7 +1227,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
               >
                 <Check className="w-3 h-3" />
                 <span>Update</span>
-              </button>
+              </button>}
               <button
                 type="button"
                 data-testid="review-revert-button"
@@ -1217,10 +1254,10 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                 }}
                 onClick={handleAccept}
                 className="flex items-center gap-1 px-2.5 py-1 bg-[var(--text-accent)] hover:opacity-90 text-[var(--text-inverse)] rounded-[5px] font-medium transition-all cursor-pointer active:scale-[0.95]"
-                title="Accept change (Ctrl+Z to undo)"
+                title={cut ? 'Cut these words (Ctrl+Z to undo)' : 'Accept change (Ctrl+Z to undo)'}
               >
-                <Check className="w-3 h-3" />
-                <span>Accept</span>
+                {cut ? <Scissors className="w-3 h-3" /> : <Check className="w-3 h-3" />}
+                <span>{cut ? 'Cut' : 'Accept'}</span>
               </button>}
               <button
                 type="button"
@@ -1249,10 +1286,10 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                 }}
                 onClick={handleAccept}
                 className="flex items-center gap-1 px-2.5 py-1 bg-[var(--text-accent)] hover:opacity-90 text-[var(--text-inverse)] rounded-[5px] font-medium transition-all cursor-pointer active:scale-[0.95]"
-                title="Accept change (Ctrl+Z to undo)"
+                title={cut ? 'Cut these words (Ctrl+Z to undo)' : 'Accept change (Ctrl+Z to undo)'}
               >
-                <Check className="w-3 h-3" />
-                <span>Accept</span>
+                {cut ? <Scissors className="w-3 h-3" /> : <Check className="w-3 h-3" />}
+                <span>{cut ? 'Cut' : 'Accept'}</span>
               </button>}
               {canWriteSpan && (
                 <>
@@ -1264,12 +1301,12 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                       e.stopPropagation()
                     }}
                     onClick={handleRegenerate}
-                    disabled={isRegenerating || isRefiningLoading}
+                    disabled={isBusy}
                     className="flex items-center gap-1 px-2 py-1 bg-[var(--bg-hover)] hover:bg-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] rounded-[5px] transition-all cursor-pointer disabled:opacity-50"
                     title={canAccept ? 'Generate alternative replacement' : 'Write a replacement for this passage'}
                   >
-                    <RefreshCw className={`w-3 h-3 ${isRegenerating ? 'animate-spin' : ''}`} />
-                    <span>{isRegenerating ? (canAccept ? 'Regenerating...' : 'Writing...') : (canAccept ? 'Regenerate' : 'Write suggestion')}</span>
+                    <RefreshCw className={`w-3 h-3 ${isRegenerating || isWriting ? 'animate-spin' : ''}`} />
+                    <span>{isRegenerating || isWriting ? (canAccept ? 'Regenerating...' : 'Writing...') : (canAccept ? 'Regenerate' : 'Write suggestion')}</span>
                   </button>
                   <button
                     type="button"
@@ -1287,7 +1324,7 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
                         return next
                       })
                     }}
-                    disabled={isRegenerating || isRefiningLoading}
+                    disabled={isBusy}
                     className={`flex items-center gap-1 px-2 py-1 rounded-[5px] transition-all cursor-pointer disabled:opacity-50 ${
                       isRefining
                         ? 'bg-[var(--accent-brown)] text-[var(--text-inverse)]'

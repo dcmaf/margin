@@ -415,8 +415,13 @@ def merge_composed(issue: Dict[str, Any], built: Dict[str, Any]) -> Dict[str, An
     return out
 
 
+def has_suggestion(issue: Dict[str, Any]) -> bool:
+    """New wording, a cut, or what has to be discussed first."""
+    return issue.get("suggestion_action") in ("cut", "discuss") or bool(str(issue.get("suggested_replacement") or "").strip())
+
+
 def is_composable(issue: Dict[str, Any]) -> bool:
-    return issue.get("kind") in ("span", "passage") and not str(issue.get("suggested_replacement") or "").strip()
+    return issue.get("kind") in ("span", "passage") and not has_suggestion(issue)
 
 
 # ---------------------------------------------------------------------------

@@ -151,7 +151,7 @@ Each finding is an **issue**. The queue groups issues by letter section and sort
 
 Click an issue in the queue, or its highlight in the editor, to open the popover.
 
-Only open issues stay highlighted in the text. Once an issue is applied, resolved or dismissed, its highlight and underlines go away, so the text you have already dealt with reads clean. Open it from the queue to see where it was: while it is open, its text is marked again (green for an applied replacement, grey for a dismissed issue), and the popover offers **Revert** or **Reopen**. Editing the text of a resolved or dismissed issue doesn't make the issue go stale. An applied issue still goes stale if you edit its replacement, because Revert could no longer put the original back.
+Only open issues stay highlighted in the text. Once an issue is applied, resolved or dismissed, its highlight and underlines go away, so the text you have already dealt with reads clean. Open it from the queue to see where it was: while it is open, its text is marked again (green for an applied replacement, grey for a dismissed issue), and the popover offers **Revert** or **Reopen**. Words you cut leave nothing to mark, so a small dashed line shows where they were. Editing the text of a resolved or dismissed issue doesn't make the issue go stale. An applied issue still goes stale if you edit its replacement, because Revert could no longer put the original back.
 
 To make room in a long queue:
 
@@ -183,15 +183,22 @@ For these conflicts (continuity, consistency, a character acting against their s
 
 ### The popover
 
-- **Accept:** put the suggested replacement into the manuscript. Ctrl+Z (Cmd+Z on a Mac) undoes it, and **Revert** puts the original text back.
-- **Regenerate:** write a different suggestion. If an issue has no suggestion yet (as with *Quick* depth), this button reads **Write suggestion**. Until it has one, the quoted text is shown plainly, labelled *Quoted Text*, in both the popover and the queue card: it marks what the finding is about, not words to delete. Once a suggestion is written, the quote is struck through as the text the suggestion would replace.
+Most suggestions are new wording, but not all. On a harness, a suggestion can also be one of these:
+
+- **A cut.** The words are struck through and nothing takes their place. The button reads **Cut** instead of **Accept**. If the cut takes out a whole paragraph, the empty line goes with it.
+- **Something to decide first.** Some problems have no right wording until you settle a question, such as what Ada knew when she left the lighthouse. The popover says what has to be decided, and **Discuss ›** is the main button. If you want wording anyway, click **Write suggestion**.
+
+A short line under the suggestion says why it works.
+
+- **Accept** (or **Cut**)**:** put the suggested replacement into the manuscript. Ctrl+Z (Cmd+Z on a Mac) undoes it, and **Revert** puts the original text back. Revert also works after you close and reopen the chapter. For a cut it needs the text on either side to be much as it was, because that is how Margin finds the place.
+- **Regenerate:** write a different suggestion. If an issue has no suggestion yet (as with *Quick* depth, or when you stopped the review), this button reads **Write suggestion**. Until it has one, the quoted text is shown plainly, labelled *Quoted Text*, in both the popover and the queue card: it marks what the finding is about, not words to delete. Once a suggestion is written, the quote is struck through as the text the suggestion would replace or cut.
 - **Refine:** tell the reviewer how to change the suggestion, for example *"Keep it under ten words and use the lamp."*
 - **‹ ›:** step through earlier suggestions. You can also edit the suggestion by hand before you accept it.
 - **Ref:** where the issue cites another file, open that file at the cited passage, even if the file's line numbers have changed since.
 - **Discuss ›:** open the issue's thread. This is the main action for passage, chapter and cross-file issues, which have no single replacement to accept.
 - **Dismiss:** take the issue off the queue. **Reopen** brings it back.
 
-The popover's telemetry button shows the exact calls behind the issue: its latest Regenerate or Refine, or else the review run that found it. Findings Margin counts itself (repetition, rhythm) made no model call, so they show what was counted and where.
+The popover's telemetry button shows the exact calls behind the issue: the call that wrote its suggestion, its latest Regenerate or Refine, or else the review run that found it. Findings Margin counts itself (repetition, rhythm) made no model call, so they show what was counted and where.
 
 ### Issue status
 
@@ -372,6 +379,15 @@ Review mode runs on an agent harness (Claude Code, Codex, OpenCode, Antigravity)
 ### Agent harness
 
 The harness reads the chapter and whatever reference files it needs, records findings as it goes, and in threads edits files directly. Each thread keeps its own harness session, so later turns resume the conversation.
+
+The review itself only looks for problems. Then each finding in the queue gets a suggestion of its own (at *Full* depth), three at a time:
+
+- The findings appear first, marked *Writing suggestion…*, and fill in as each one is ready. You can start on the queue straight away. Opening an issue that is still waiting moves it to the front.
+- Margin checks each answer before you see it. The words to change must be in that paragraph, and the new wording must not repeat a word or phrase the chapter already uses close by. An answer that fails goes back once. The second answer may repeat a single word, but if it fails in any other way, the issue says why it has no suggestion.
+- **Stop** keeps the suggestions that are finished. The other issues offer **Write suggestion**.
+- When you open the issue's thread, it carries on from the conversation that wrote the suggestion, so you can ask "why not cut it?" straight away.
+
+This uses more tokens than one prompt for everything. If the endpoint is on for explicit content, suggestions still come from the endpoint in batches, and there are no cuts.
 
 Every harness review and thread gets Margin's MCP bridge, so the harness can use these tools:
 

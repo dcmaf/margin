@@ -60,6 +60,9 @@ class ReviewRegenerateRequest(BaseModel):
     category: str = ""
     session_id: Optional[str] = None
     harness: Optional[str] = None
+    # The saved issue this is for: a harness then writes its suggestion as the review itself does
+    run_id: Optional[str] = None
+    issue_id: Optional[str] = None
 
 
 # Echo detection: 8-word runs copied from the manuscript, measured over the latest thinking window
@@ -1670,6 +1673,7 @@ class CallResult:
         self.finish_reason: Optional[str] = None
         self.usage: Dict[str, Any] = {}
         self.duration = 0.0
+        self.session_id: Optional[str] = None  # the harness conversation, when the call was a harness turn
 
     @property
     def ran_out(self) -> bool:

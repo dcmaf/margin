@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useReviewIssueStore, PATCH_DEBOUNCE_MS, type ReviewIssue } from './reviewIssueStore'
 import { recountIssue } from '../lib/reviewApi'
-import { canAcceptIssue } from '../lib/reviewIssueMigration'
+import { canAcceptIssue, issueFromApi } from '../lib/reviewIssueMigration'
+import { applyReviewRunEvent } from '../lib/reviewRunEvents'
 
 describe('reviewStore', () => {
   beforeEach(() => {
@@ -716,5 +717,81 @@ describe('reviewStore Phase 3a runs', () => {
     useReviewIssueStore.setState({ selectedCategory: 'continuity' })
     await useReviewIssueStore.getState().loadRun('rev_cat')
     expect(useReviewIssueStore.getState().selectedCategory).toBe('all')
+  })
+})
+
+describe('suggestions written one by one', () => {
+  const CH = 'chapters/ch1.md'
+  const raw = (extra: Record<string, unknown> = {}) => ({
+    id: 'w1', run_id: 'rev_w', chapter: CH, exact_quote: 'She was afraid. ', prefix: '', suffix: '', suggested_replacement: '', ...extra,
+  })
+  const load = (extra: Record<string, unknown> = {}) => {
+    useReviewIssueStore.setState({ issues: [issueFromApi(raw(extra))!], activeRunId: 'rev_w', revisionStatus: {}, selectedIssueId: null })
+  }
+  const store = () => useReviewIssueStore.getState()
+  const issue = () => store().issues[0]
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useReviewIssueStore.setState({ issues: [], activeRunId: null, revisionStatus: {}, selectedIssueId: null })
+  })
+
+  it('fills an issue in when its suggestion arrives, and keeps what the author did meanwhile', () => {
+    load()
+    applyReviewRunEvent('suggestions', { issue_ids: ['w1', 'w2'] }, CH)
+    expect(store().revisionStatus).toEqual({ w1: 'write', w2: 'write' })
+    store().resolveIssue('w1', 'dismissed')
+    applyReviewRunEvent('suggestion', { issue_id: 'w1', issue: raw({ suggestion_action: 'cut', status: 'pending' }) }, CH)
+    expect(issue()).toMatchObject({ suggestionAction: 'cut', status: 'dismissed' })
+    applyReviewRunEvent('suggestion', { issue_id: 'w2', issue: null }, CH)
+    expect(store().revisionStatus).toEqual({})
+  })
+
+  it("does not replace the author's own wording with a late suggestion", () => {
+    load()
+    store().startWriting(['w1'])
+    store().updateIssueReplacement('w1', 'Mine.')
+    store().finishWriting('w1', issueFromApi(raw({ suggested_replacement: 'Theirs.' })))
+    expect(issue().suggested_replacement).toBe('Mine.')
+    expect(store().revisionStatus).toEqual({})
+  })
+
+  it('leaves nothing marked as being written when the review ends, but keeps a Regenerate in flight', () => {
+    load()
+    store().startWriting(['w1'])
+    store().setRevisionStatus('other', 'regenerate')
+    store().stopWriting()
+    expect(store().revisionStatus).toEqual({ other: 'regenerate' })
+  })
+
+  it('moves an issue the author opens to the front, once', () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{"moved": true}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    load()
+    store().startWriting(['w1'])
+    store().setSelectedIssueId('w1')
+    store().setSelectedIssueId('w1')
+    const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/prioritize'))
+    expect(calls.map(([url]) => String(url).replace(/^.*\/api/, '/api'))).toEqual(['/api/assist/review/runs/rev_w/issues/w1/prioritize'])
+  })
+
+  it('steps between a cut and other wordings with their action', () => {
+    load({
+      suggestion_action: 'cut', suggestion_reason: 'Repeats.',
+      alternatives: [{ prefix: '', exact_quote: 'afraid', suffix: '.', suggested_replacement: 'cold' }],
+    })
+    expect(issue().history?.map(v => v.action)).toEqual(['cut', undefined])
+    store().selectSuggestionVersion('w1', 1)
+    expect(issue()).toMatchObject({ suggestionAction: 'replace', suggested_replacement: 'cold', exact_quote: 'afraid' })
+    store().selectSuggestionVersion('w1', 0)
+    expect(issue()).toMatchObject({ suggestionAction: 'cut', suggestionReason: 'Repeats.', suggested_replacement: '' })
+  })
+
+  it('reads an older run as replacements', () => {
+    load({ suggested_replacement: 'She shook. ' })
+    expect(issue().suggestionAction).toBeUndefined()
+    expect(canAcceptIssue(issue())).toBe(true)
+    store().addSuggestionVersion('w1', { suggested_replacement: 'New.', prefix: '', exact_quote: 'She', suffix: '', source: 'regenerate' })
+    expect(issue().suggestionAction).toBeUndefined()
   })
 })

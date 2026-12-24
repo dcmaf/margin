@@ -53,6 +53,13 @@ export function applyReviewRunEvent(status: string, data: EventData, fallbackFil
     case 'held':
       store.addHeld(reviewIssuesFromEvent(data.held, fallbackFile))
       return true
+    case 'suggestions':
+      store.startWriting(readStringArray(data.issue_ids))
+      store.setReviewProgress('Writing suggestions…')
+      return true
+    case 'suggestion':
+      store.finishWriting(readString(data.issue_id), issueFromApi(data.issue, { fallbackFile, fallbackRunId: store.activeRunId }))
+      return true
     case 'letter':
       store.setSummaryMarkdown(readString(data.markdown) || null)
       return true
@@ -78,6 +85,7 @@ export function adoptFinalRunId(data: EventData) {
  * never saved it (it failed to start), the issues stay in localStorage instead of being dropped.
  */
 export function confirmRunSaved() {
+  useReviewIssueStore.getState().stopWriting()
   const runId = useReviewIssueStore.getState().activeRunId
   if (runId) void useReviewIssueStore.getState().verifyRunSaved(runId)
 }

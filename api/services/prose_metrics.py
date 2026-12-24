@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -31,6 +32,11 @@ SENTENCE_RUN_MIN = 5
 CONTEXT_WORDS = 5
 MAX_ANCHORS = 100
 MAX_ITEMS_PER_KIND = 25
+# "Nearby" for a suggestion's new wording: this many words either side of the passage it changes.
+# A longer phrase is an echo the first time; a word pair or a single word can be plain coincidence.
+NEARBY_WORDS = 300
+NEARBY_USES = {5: 1, 4: 1, 3: 1, 2: 2, 1: 3}  # words in the phrase -> uses nearby that make it a repeat
+NEARBY_WORD_MIN_LETTERS = 5
 
 STOP_WORDS = frozenset("""
 a about above after again against all almost also although am an and any are aren't as at away be
@@ -45,6 +51,16 @@ they'd they'll they're they've this those though through to too under until up u
 wasn't we we'd we'll we're we've were weren't what what's when when's where where's which while who
 who's whom why why's will with won't would wouldn't yet you you'd you'll you're you've your yours
 yourself yourselves back around again
+""".split())
+
+# Too ordinary for one new use to read as an echo; they still count inside a phrase
+_PLAIN_WORDS = frozenset("""
+always another anything asked before behind being beside better beyond called could enough every
+everything first found front going heard herself house inside knew known later leave little looked
+looking maybe moment never night nothing other people place point right round seemed short
+small someone something started stood stopped their thing things think thought today together told
+toward towards tried turned under voice waited walked wanted water where while whole without words
+world would years
 """.split())
 
 _WORD = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)*")
@@ -254,6 +270,41 @@ def _repeated_phrases(text: str, tokens: List[_Token], words: int) -> List[Repea
                 found.setdefault(key, []).append((grams[0].start, grams[-1].end))
     items = [RepeatedItem(k, "phrase", len(v), limit, v) for k, v in found.items() if len(v) >= limit]
     return _sorted_items(_drop_subsumed(items))
+
+
+def _phrases(tokens: Sequence[_Token], n: int, names: set) -> List[str]:
+    """Phrases of `n` words that could be noticed as repeated (a single word, when n is 1)."""
+    if n == 1:
+        return [t.low for t in tokens if _is_content(t.low) and t.low not in _PLAIN_WORDS and t.low not in names
+                and len(t.low) >= NEARBY_WORD_MIN_LETTERS]
+    grams = (tokens[i:i + n] for i in range(len(tokens) - n + 1))
+    return [" ".join(t.low for t in g) for g in grams
+            if _ngram_ok(g) and sum(_is_content(t.low) and t.low not in names for t in g) >= 2]
+
+
+def _word_tokens(text: str) -> List[_Token]:
+    return _tokens(text, _sentence_spans(text))
+
+
+def nearby_repeats(text: str, start: int, end: int, revised: str, single_words: bool = True) -> List[str]:
+    """Distinctive words and phrases `revised` would add to [start, end) that `text` already uses
+    close by. Names and wording the passage already had are not counted."""
+    tokens = _word_tokens(text)
+    before = [t for t in tokens if t.end <= start][-NEARBY_WORDS:]
+    after = [t for t in tokens if t.start >= end][:NEARBY_WORDS]
+    original, new = _word_tokens(text[start:end]), _word_tokens(revised)
+    names = _name_like(tokens, {i for i, t in enumerate(tokens) if i == 0 or tokens[i - 1].sentence != t.sentence})
+    found: List[str] = []
+    for n, limit in NEARBY_USES.items():
+        if n == 1 and not single_words:
+            continue
+        nearby = Counter(_phrases(before, n, names) + _phrases(after, n, names))
+        had = set(_phrases(original, n, names))
+        for phrase in dict.fromkeys(_phrases(new, n, names)):
+            known = phrase in had or any(phrase in longer for longer in found)
+            if not known and nearby[phrase] >= limit:
+                found.append(phrase)
+    return found
 
 
 def _drop_subsumed(items: List[RepeatedItem]) -> List[RepeatedItem]:

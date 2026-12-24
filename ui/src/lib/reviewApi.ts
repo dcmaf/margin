@@ -1,6 +1,7 @@
 import { API_BASE } from './api'
 import { streamSSE } from './stream-sse'
-import type { IssueAnchor, IssueKind, IssuePlacement, IssueSeverity, IssueStatus, ReviewIssue, SuggestionVersion } from '../stores/reviewIssueStore'
+import type { IssueAnchor, IssueKind, IssuePlacement, IssueSeverity, IssueStatus, ReviewIssue, SuggestionAction, SuggestionVersion } from '../stores/reviewIssueStore'
+import type { CutContext } from './reviewCut'
 import { anchorToApi, issueFromApi, issuesFromApi, unwrapIssueRecord } from './reviewIssueMigration'
 import {
   asRecord,
@@ -26,8 +27,10 @@ import {
 
 const REVIEW_BASE = '/api/assist/review'
 export const REVIEW_API_TIMEOUT_MS = 15000
-/** Promote writes a suggestion with one model call, so it gets longer than a plain read. */
-export const REVIEW_PROMOTE_TIMEOUT_MS = 180000
+/** Writing one suggestion: a model call of up to five minutes, and one retry when its answer can't be used. */
+export const WRITE_SUGGESTION_TIMEOUT_MS = 660000
+/** Promote writes a suggestion too. */
+export const REVIEW_PROMOTE_TIMEOUT_MS = WRITE_SUGGESTION_TIMEOUT_MS
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -234,6 +237,12 @@ export interface IssuePatch {
   anchors?: IssueAnchor[]
   history?: SuggestionVersion[]
   historyIndex?: number
+  suggestionAction?: SuggestionAction
+  /** Null clears it. */
+  suggestionReason?: string | null
+  suggestionError?: string | null
+  /** The text beside an applied cut, to find its place again; null once the words are back. */
+  cutContext?: CutContext | null
 }
 
 // ── Errors ───────────────────────────────────────────────────────
@@ -576,6 +585,10 @@ export function issuePatchToApi(patch: IssuePatch): JsonRecord {
   if (patch.anchors !== undefined) out.anchors = patch.anchors.map(anchorToApi)
   if (patch.history !== undefined) out.history = patch.history
   if (patch.historyIndex !== undefined) out.history_index = patch.historyIndex
+  if (patch.suggestionAction !== undefined) out.suggestion_action = patch.suggestionAction
+  if (patch.suggestionReason !== undefined) out.suggestion_reason = patch.suggestionReason
+  if (patch.suggestionError !== undefined) out.suggestion_error = patch.suggestionError
+  if (patch.cutContext !== undefined) out.cut_context = patch.cutContext
   return out
 }
 
@@ -617,6 +630,12 @@ export async function patchIssue(
   const body = issuePatchToApi(patch)
   const raw = await sendJson('PATCH', `/runs/${enc(runId)}/issues/${enc(issueId)}`, body, { keepalive: opts.keepalive })
   return issueFromApi(unwrapIssueRecord(raw), { fallbackRunId: runId })
+}
+
+/** Has a waiting suggestion written next, because the author opened its issue. */
+export async function prioritizeSuggestion(runId: string, issueId: string): Promise<boolean> {
+  const raw = asRecord(await sendJson('POST', `/runs/${enc(runId)}/issues/${enc(issueId)}/prioritize`, {}))
+  return readBoolean(raw.moved)
 }
 
 export interface RecountResult {

@@ -96,6 +96,7 @@ def env(tmp_path):
     patches = [patch(f"{mod}.storage", e.st) for mod in (
         "api.routers.review", "api.services.review_service", "api.services.review_runs", "api.routers.assist",
         "api.services.review_capabilities", "api.routers.review_runs",
+        "api.services.review_threads", "api.services.harness_mcp",
     )]
     patches.append(patch("api.routers.review._log_simple_assist", side_effect=e.fake_log))
     for p in patches:
@@ -791,16 +792,18 @@ def test_scenes_endpoint(env):
     assert env.client.get("/api/assist/review/scenes", params={"file": "../x.md"}).status_code == 403
 
 
-def test_full_depth_harness_writes_suggestions_in_one_resumed_turn(env):
+def test_full_depth_harness_writes_each_suggestion_in_a_fork_of_the_review(env):
     calls = []
 
     async def fake(argv, cwd, stop_event, queue, extra_env=None):
-        argv_list = list(argv)
-        calls.append(argv_list)
-        if "--resume" in argv_list:
+        args = list(argv)
+        calls.append(args)
+        if "--fork-session" in args:
             prompt = argv.stdin_data.decode("utf-8")
-            assert "FINDINGS:" in prompt and "[F1] sentence:" in prompt
-            reply = {"issues": [{"ref": "F1", "diagnosis": "Plainer.", "revised_passage": "Mara listened to the rings and did not move."}]}
+            assert "MODE: Suggest" in prompt and "\ncounted the rings\n" in prompt
+            reply = {"action": "replace", "passage": "Mara counted the rings and did not move.",
+                     "revised": "Mara listened to the rings and did not move.", "alternatives": [],
+                     "reason": "Plainer.", "change": "stock_phrase", "restates": None}
             await queue.put(("chunk", claude_text(json.dumps(reply))))
         else:
             await queue.put(("chunk", json.dumps({"type": "system", "session_id": "sess-full"}) + "\n"))
@@ -808,10 +811,12 @@ def test_full_depth_harness_writes_suggestions_in_one_resumed_turn(env):
         await queue.put(("done", 0))
 
     events = run_harness_review(env, fake, template_id="line-edit", show=2, depth="full")
-    assert len(calls) == 2 and "sess-full" in calls[1]
-    issues = [i for e in of(events, "issues") for i in e["issues"]]
-    written = [i for i in issues if i.get("suggested_replacement")]
-    assert written and written[0]["exact_quote"] == "counted"
+    assert len(calls) == 2 and calls[1][calls[1].index("--resume") + 1] == "sess-full"
+    shown = [i for e in of(events, "issues") for i in e["issues"]]
+    assert shown and not any(i.get("suggested_replacement") for i in shown)  # shown before any is written
+    written = [e["issue"] for e in of(events, "suggestion")]
+    assert len(written) == 1 and written[0]["exact_quote"] == "counted"
+    assert written[0]["suggestion_action"] == "replace" and written[0]["suggestion_reason"] == "Plainer."
     assert events[-1]["status"] == "complete"
 
 
@@ -956,20 +961,23 @@ def test_the_suggestion_turn_keeps_the_bridge_the_review_had(env):
     async def fake(argv, cwd, stop_event, queue, extra_env=None):
         args = [str(a) for a in argv]
         config = args[args.index("--mcp-config") + 1] if "--mcp-config" in args else None
-        seen.append({"resumed": "--resume" in args, "config": config, "env": extra_env or {},
+        seen.append({"resumed": "--resume" in args, "forked": "--fork-session" in args, "config": config, "env": extra_env or {},
                      "attached": bool(config and Path(config).exists()),
-                     "allowed": "--allowedTools=mcp__margin-nsfw-bridge" in args})
+                     "allowed": "--allowedTools=mcp__margin-nsfw-bridge" in args,
+                     "permissions": args[args.index("--permission-mode") + 1]})
         if "--resume" not in args:
             record_issue(env, "rev_bridge", "Mara counted the rings")
             await queue.put(("chunk", json.dumps({"type": "system", "session_id": "sess-b"}) + "\n"))
         await queue.put(("done", 0))
 
     run_harness_review(env, fake, session_id="rev_bridge", template_id="line-edit", depth="full")
-    review, suggestions = seen
-    assert suggestions["resumed"] and suggestions["attached"] and suggestions["allowed"]
-    assert suggestions["config"] == review["config"]
-    assert suggestions["env"]["MARGIN_SESSION_ID"] == "rev_bridge"
-    assert suggestions["env"]["ENABLE_TOOL_SEARCH"] == "false"
+    review, *suggestions = seen
+    assert suggestions[0]["resumed"] and suggestions[0]["forked"]
+    for turn in suggestions:  # the fork, and the retry its empty answer brings
+        assert turn["attached"] and turn["allowed"] and turn["config"] == review["config"]
+        assert turn["env"]["MARGIN_SESSION_ID"] == "rev_bridge"
+        assert turn["env"]["ENABLE_TOOL_SEARCH"] == "false"
+        assert turn["permissions"] == "default" and review["permissions"] == "acceptEdits"  # may not edit files
     assert not Path(review["config"]).exists()  # still cleaned up when the run ends
 
 

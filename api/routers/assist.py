@@ -66,7 +66,7 @@ def _encode_harness_prompt(prompt_stdin: str, prompt: str) -> bytes:
 def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "edit",
                          resume_id: Optional[str] = None,
                          mcp_config_path: Optional[str] = None,
-                         fork: bool = False) -> HarnessArgv:
+                         fork: bool = False, read_only: bool = False) -> HarnessArgv:
     """Build argv for a harness, honoring custom executable paths in settings
     (`harnesses: { "<id>": { "executable": "/custom/path" } }`).
 
@@ -74,6 +74,7 @@ def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "e
     maps to one harness session) instead of starting cold: no assembled
     history is needed in the prompt and the agent keeps its file context.
     mcp_config_path passes a transient MCP server configuration file to the harness.
+    read_only has the CLI refuse file edits, where it can (Antigravity has no such mode).
     The prompt is returned in `.stdin_data`, not argv (see HarnessArgv).
     """
     desc = HARNESS_DESCRIPTORS.get(harness_id)
@@ -125,8 +126,9 @@ def _resolve_harness_argv(harness_id: str, prompt: str, cwd: str, mode: str = "e
     # arg, so prompt_args must always be last.
     if desc.get("workspace_flag"):
         argv += [desc["workspace_flag"], cwd]
-    if desc.get("extra_args"):
-        argv += list(desc["extra_args"])
+    extra = (desc.get("read_only_args") if read_only else None) or desc.get("extra_args")
+    if extra:
+        argv += list(extra)
     if desc.get("cwd_flag"):
         argv += [desc["cwd_flag"], cwd]
     argv += list(desc.get("prompt_args") or [])

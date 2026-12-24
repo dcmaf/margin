@@ -19,7 +19,7 @@ import uuid
 from glob import escape as glob_escape
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from api.services.atomic_replace import replace_file
 from api.services.file_storage import storage
@@ -31,9 +31,11 @@ OPEN_STATUSES = ("pending", "in_discussion", "stale", "affected")
 PLACEMENTS = ("queue", "held")
 RUN_STATUSES = ("running", "complete", "stopped", "failed")
 ISSUE_KINDS = ("span", "passage", "chapter", "cross_file")
+SUGGESTION_ACTIONS = ("replace", "cut", "discuss")  # an issue without one (older runs) is a `replace`
 PATCHABLE_FIELDS = (
     "status", "placement", "resolution", "suggested_replacement", "anchors", "history", "history_index", "thread_id",
     "diagnosis", "title", "severity", "parent_issue_id", "affected_by_issue_id", "metric",
+    "suggestion_action", "suggestion_reason", "suggestion_error", "cut_context",
 )
 RUN_META_FIELDS = (
     "run_id", "template_id", "template_name", "template_source", "template_hash", "target", "scope",
@@ -374,14 +376,18 @@ def _validate_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Invalid resolution")
     if "metric" in clean and not isinstance(clean["metric"], dict):
         raise ValueError("Invalid metric")
+    if clean.get("suggestion_action") is not None and clean["suggestion_action"] not in SUGGESTION_ACTIONS:
+        raise ValueError("Invalid suggestion_action")
+    if clean.get("cut_context") is not None and not isinstance(clean["cut_context"], dict):
+        raise ValueError("Invalid cut_context")
     if "severity" in clean and clean["severity"] not in ("minor", "major", "critical"):
         raise ValueError("Invalid severity")
     for str_field in ("diagnosis", "title"):
         if str_field in clean and not isinstance(clean[str_field], str):
             raise ValueError(f"Invalid {str_field}")
-    for opt_id in ("parent_issue_id", "affected_by_issue_id"):
-        if opt_id in clean and clean[opt_id] is not None and not isinstance(clean[opt_id], str):
-            raise ValueError(f"Invalid {opt_id}")
+    for opt_str in ("parent_issue_id", "affected_by_issue_id", "suggestion_reason", "suggestion_error"):
+        if clean.get(opt_str) is not None and not isinstance(clean[opt_str], str):
+            raise ValueError(f"Invalid {opt_str}")
     return clean
 
 
@@ -394,6 +400,9 @@ def update_issue(run_id: str, issue_id: str, patch: Dict[str, Any]) -> Dict[str,
         where, idx = _find_issue(data, issue_id)
         issue = dict(data[where][idx])
         issue.update(clean)
+        if str(clean.get("suggested_replacement") or "").strip() and "suggestion_action" not in clean \
+                and issue.get("suggestion_action"):
+            issue["suggestion_action"] = "replace"  # new wording takes the place of a cut or a `discuss`
         if "anchors" in clean:
             _mirror_legacy(issue)
         target = issue.get("placement") if issue.get("placement") in PLACEMENTS else where
@@ -405,6 +414,25 @@ def update_issue(run_id: str, issue_id: str, patch: Dict[str, Any]) -> Dict[str,
             data[target].append(issue)
         _store_issues(run_id, data)
         return issue
+
+
+def change_issue(run_id: str, issue_id: str,
+                 change: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """Store `change(issue as saved now)` in its place; nothing is written when it returns None.
+
+    Read and write happen under one lock, so concurrent writers (suggestions being written, the
+    author's own edits) keep each other's changes.
+    """
+    with _lock:
+        data = _load_issues(run_id)
+        where, idx = _find_issue(data, issue_id)
+        changed = change(dict(data[where][idx]))
+        if changed is None:
+            return None
+        _mirror_legacy(changed)
+        data[where][idx] = changed
+        _store_issues(run_id, data)
+        return changed
 
 
 def get_run(run_id: str) -> Dict[str, Any]:
