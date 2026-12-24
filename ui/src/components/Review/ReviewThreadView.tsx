@@ -23,6 +23,7 @@ import { useInputHeight } from '../../hooks/useInputHeight'
 import { InputResizeHandle } from '../InputResizeHandle'
 import { ChangesetCard } from '../threads/ChangesetCard'
 import { AuthorBubble, LiveTurn, SelectionQuote, ThreadNotices } from '../threads/ThreadParts'
+import { RiskLabel } from './RiskLabel'
 import { ClampedText } from './ClampedText'
 
 const THREAD_INPUT_HEIGHT_KEY = 'margin-thread-input-height'
@@ -233,6 +234,7 @@ function ThreadHeader({ issueId, issue, onJump }: { issueId: string; issue: Revi
         {issue.priority !== undefined && <span className="normal-case font-mono text-[var(--accent-brown)]">#{issue.priority}</span>}
         <span className="truncate">{issue.category || 'Issue'}</span>
         {issue.severity && <span className="normal-case">· {issue.severity}</span>}
+        <RiskLabel issue={issue} />
         <span data-testid="thread-issue-status" className="ml-auto normal-case text-[var(--text-muted)]">{issue.status.replace('_', ' ')}</span>
       </div>
       {issue.title && <div className="text-[11.5px] font-medium text-[var(--text-heading)]">{issue.title}</div>}

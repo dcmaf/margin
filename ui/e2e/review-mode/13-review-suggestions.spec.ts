@@ -147,6 +147,14 @@ test('tc-review-suggest-3: Write suggestion asks about that one finding, and its
     expect(prompt(1)).toContain('MODE: Suggest')
     expect(prompt(1)).toContain('Told feeling')
 
+    // Nothing says what the cut repeats, so it is High until the author says otherwise
+    expect(saved).toMatchObject({ risk: 'high' })
+    const label = page.getByTestId('review-popover').getByTestId('risk-w')
+    await expect(label).toHaveAttribute('title', /^High risk: .*not what/)
+    await label.selectOption('low')
+    await expect.poll(async () => (await getRun('rev_write')).issues[0].risk_override).toBe('low')
+    await expect(page.getByTestId('risk-filter-low')).toHaveText('Low risk (1)')
+
     // The thread picks that conversation up, so it isn't told about the issue again
     await page.getByTestId('review-discuss-button').click()
     await sendThreadMessage(page, 'discuss', 'Why cut it?')

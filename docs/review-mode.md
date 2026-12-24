@@ -190,6 +190,18 @@ Most suggestions are new wording, but not all. A suggestion can also be one of t
 
 A short line under the suggestion says why it works.
 
+Each suggestion also has a **risk label**, in the queue, the popover and the thread. It says how likely the fix is to change what the story says, which is not the same as how serious the problem is:
+
+| Label | What gets it |
+|---|---|
+| **Low risk** | Grammar, stock phrases, filler, and cuts of narration that repeats something in the same paragraph or the one next to it |
+| **Medium risk** | Rhythm, voice, images, facts, any dialogue, a name, number or time added or dropped, a "not" added or removed, wording from **Regenerate** or **Refine**, and cuts of something said elsewhere in the same scene |
+| **High risk** | Why someone acts, structure, explicit passages, the last three paragraphs of the chapter, anything in another file, repeats of an earlier scene or chapter, and anything you have to decide first |
+
+The AI names the kind of fix. Margin then checks the text and can only raise the level: also one step each for a critical finding, more than 40 words, a cut of more than one sentence, or a passage where you dismissed or resolved an earlier finding. Point at the label to see the reasons.
+
+To change a label, choose another level from it. New wording gets a new label. The chips above the queue show one level at a time. The labels are information only: Margin applies nothing by itself. Suggestions from older reviews have no label.
+
 - **Accept** (or **Cut**)**:** put the suggested replacement into the manuscript. Ctrl+Z (Cmd+Z on a Mac) undoes it, and **Revert** puts the original text back. Revert also works after you close and reopen the chapter. For a cut it needs the text on either side to be much as it was, because that is how Margin finds the place.
 - **Regenerate:** write a different suggestion. If an issue has no suggestion yet (as with *Quick* depth, after the first five on an endpoint, or when you stopped the review), this button reads **Write suggestion**. Until it has one, the quoted text is shown plainly, labelled *Quoted Text*, in both the popover and the queue card: it marks what the finding is about, not words to delete. Once a suggestion is written, the quote is struck through as the text the suggestion would replace or cut.
 - **Refine:** tell the reviewer how to change the suggestion, for example *"Keep it under ten words and use the lamp."*
