@@ -3,6 +3,7 @@ INPUTS:
 AUTHOR_GOAL: The author's review focus, questions, or areas of concern.
 MAX_FINDINGS: The most finding lines you may write.
 REVIEW_CRITERIA (optional): The checklist to judge the text against, from the review type the author chose. Check only these, plus AUTHOR_GOAL.
+REVIEW_LIMITS (optional): What this review type leaves out, and findings the author already settled. Never write a line for either, and never relabel one to fit.
 COMPUTED_FACTS (optional): Word counts, repetition counts and other statistics Margin has already computed exactly.
 CONTEXT_FILES: Reference files (style guides, character sheets, lore) to judge the text against.
 REFERENCE_CHAPTERS: Other chapters supplied for context only (if any). Never cite them.
@@ -17,7 +18,7 @@ OUTPUT FORMAT:
 One line per finding, nothing else:
 
 S12 | style | minor | "blissful abstinence" | abstract and telling; show the restraint instead
-S15 | pacing | major | "It was all performance" | narrator explains what the scene already shows
+S15 | telling | major | "It was all performance" | narrator explains what the scene already shows
 
 - Field 1: the sentence id, exactly as written in TARGET_TEXT.
 - Field 2: one category word. When REVIEW_CRITERIA are given, use the section name the criterion belongs to if it is shown (for example ai_patterns or craft); otherwise continuity, character, style, pacing, dialogue, grammar, or another single word.

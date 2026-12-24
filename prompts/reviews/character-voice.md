@@ -14,6 +14,7 @@ context:
   characters: mentioned
   styles: active
   earlier_scenes: 4
+out_of_scope: [pacing, structure, plot, timeline, grammar, repetition]
 sections:
   - { key: dialogue, label: Dialogue voice, to: issues, kind: span, weight: 3 }
   - { key: narration, label: Point-of-view voice, to: issues, kind: span, weight: 2 }

@@ -382,6 +382,12 @@ class ReviewTemplate:
         return _str_list(self.front.get("hedge_words"))
 
     @property
+    def out_of_scope(self) -> List[str]:
+        """Topics other review types cover: left out of the craft checks, named in the prompt, and
+        held back when a finding's category is one of them."""
+        return _str_list(self.front.get("out_of_scope"))
+
+    @property
     def requires(self) -> List[str]:
         return _str_list(self.front.get("requires"))
 
@@ -918,17 +924,42 @@ def _craft_skips(front: Dict[str, Any], tier: Optional[str]) -> Set[str]:
     return {_slug(s) for s in _str_list(endpoint.get("skip"))}
 
 
-def craft_module_text(text: str, tier: Optional[str] = None) -> str:
-    """A craft module's body, minus bullets its front matter skips on this tier."""
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+def _names_topic(text: str, topics: Sequence[str]) -> bool:
+    """Whether `text` contains one of the topics as whole words."""
+    padded = f" {_plain(text)} "
+    return any(_plain(t) and f" {_plain(t)} " in padded for t in topics)
+
+
+def active_out_of_scope(tpl: ReviewTemplate, author_focus: str = "") -> List[str]:
+    """The template's out-of-scope topics, minus any the author's focus asks about."""
+    return [t for t in tpl.out_of_scope if not _names_topic(author_focus, [t])]
+
+
+def is_out_of_scope(category: str, tpl: ReviewTemplate, topics: Sequence[str]) -> bool:
+    """Whether a finding's category is an out-of-scope topic ("pacing", "pacing-tension"), and not
+    one of the template's own sections."""
+    cat = _plain(category)
+    if not cat or cat in {_plain(s["key"]) for s in tpl.sections}:
+        return False
+    return any(cat == t or cat.startswith(f"{t} ") for t in map(_plain, topics) if t)
+
+
+def craft_module_text(text: str, tier: Optional[str] = None, skip_topics: Sequence[str] = ()) -> str:
+    """A craft module's body, minus bullets its front matter skips on this tier and bullets whose
+    label names one of `skip_topics`."""
     front, body = split_front_matter(text)
     data = parse_front_matter(front)[0] if front else {}
     skips = _craft_skips(data, tier)
-    if not skips:
+    if not skips and not skip_topics:
         return body.strip()
     kept = []
     for line in body.split("\n"):
         m = _BULLET_LABEL.match(line)
-        if m and _slug(m.group(1)) in skips:
+        if m and (_slug(m.group(1)) in skips or _names_topic(m.group(1), skip_topics)):
             continue
         kept.append(line)
     return "\n".join(kept).strip()
@@ -950,14 +981,16 @@ def include_names(tpl: ReviewTemplate, genre: str) -> List[str]:
     return [_VAR.sub(lambda m: fill if m.group(1) == "genre" else "", inc) for inc in tpl.includes]
 
 
-def load_includes(tpl: ReviewTemplate, workspace_dir: Path, genre: str, tier: Optional[str] = None) -> str:
-    """Included craft modules joined; missing files are skipped."""
+def load_includes(tpl: ReviewTemplate, workspace_dir: Path, genre: str, tier: Optional[str] = None,
+                  author_focus: str = "") -> str:
+    """Included craft modules joined, without checks outside the template's scope; missing files are skipped."""
+    skip_topics = active_out_of_scope(tpl, author_focus)
     parts = []
     for name in include_names(tpl, genre):
         path = _resolve_include(name, Path(workspace_dir))
         text = _read_text(path) if path else None
         if text:
-            parts.append(craft_module_text(text, tier))
+            parts.append(craft_module_text(text, tier, skip_topics))
     return "\n\n".join(p for p in parts if p)
 
 
@@ -1215,5 +1248,5 @@ def build_template_values(
         "target_words": rs["target_words"],
         "author_focus": (author_focus or "").strip(),
         "known_tics": "\n".join(f"- {t}" for t in tics),
-        "craft": load_includes(tpl, workspace_dir, rs["genre"], tier),
+        "craft": load_includes(tpl, workspace_dir, rs["genre"], tier, author_focus or ""),
     }

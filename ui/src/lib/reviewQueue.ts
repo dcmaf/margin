@@ -78,8 +78,19 @@ export function rankHeld(held: ReviewIssue[]): ReviewIssue[] {
 /** "Show more" promotes the next five held findings by rank (design 9.3). */
 export const SHOW_MORE_COUNT = 5
 
+/** Why Margin set a finding aside instead of ranking it; other held reasons have no label. */
+const SET_ASIDE_LABELS: Record<string, string> = {
+  settled: 'Settled earlier',
+  out_of_scope: 'Outside this review',
+}
+
+export function setAsideLabel(issue: Pick<ReviewIssue, 'heldReason'>): string | null {
+  return SET_ASIDE_LABELS[issue.heldReason ?? ''] ?? null
+}
+
+/** Set-aside findings are only promoted one at a time, by choice. */
 export function nextHeldToPromote(held: ReviewIssue[], count = SHOW_MORE_COUNT): ReviewIssue[] {
-  return rankHeld(held).slice(0, count)
+  return rankHeld(held).filter(issue => setAsideLabel(issue) === null).slice(0, count)
 }
 
 /** One-line label for a held finding: the quote (or title), shortened. */

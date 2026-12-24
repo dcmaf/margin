@@ -11,12 +11,15 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from api.services import review_recount, review_runs
+from api.routers.assist import get_active_context_window
+from api.services import review_history, review_recount, review_runs
 from api.services.assist_helpers import load_simple_prompt
 from api.services.writing_preferences import with_preferences
 from api.services.file_storage import storage
 from api.services.prose_metrics import compute_metrics, metrics_facts
 from api.services.review_capabilities import review_capabilities, template_availability, values_budget
+from api.services.harness_mcp import is_endpoint_configured
+from api.services.review_pipeline import endpoint_history_chars, harness_private_text, scope_note
 from api.services.review_service import (
     COMPOSE_BATCH_SIZE,
     build_triage_user_prompt,
@@ -27,6 +30,7 @@ from api.services.review_service import (
 )
 from api.services.review_templates import (
     ReviewTemplate,
+    active_out_of_scope,
     load_known_tics,
     app_reviews_dir,
     build_template_values,
@@ -196,6 +200,9 @@ def harness_directive(ctx: Dict[str, Any]) -> str:
         "COMPUTED FACTS (from Margin; do not recount, re-rank or measure length):",
         ctx["facts"],
     ]
+    for block in (ctx.get("scope_note"), ctx.get("settled")):
+        if block:
+            lines += ["", block]
     if ctx["scope_label"] != "whole chapter":
         lines += ["", f"TEXT UNDER REVIEW ({ctx['scope_label']}):", ctx["text"]]
     if values.get("author_focus"):
@@ -216,7 +223,8 @@ def _triage_stage(ctx: Dict[str, Any]) -> Dict[str, Any]:
     numbered = render_numbered(chapter, first.sentences) if first else ""
     label = f"chunk 1 of {len(chunks)}" if len(chunks) > 1 else ""
     user = build_triage_user_prompt(goal, first.quota if first else quota, _context_text(values), "",
-                                    values["target"], numbered, chunk_label=label)
+                                    values["target"], numbered, chunk_label=label, limits="\n\n".join(
+                                        b for b in (ctx.get("scope_note"), ctx.get("settled")) if b))
     return _stage("triage", load_simple_prompt("review-triage.md"), user)
 
 
@@ -268,6 +276,17 @@ def _known_tics(values: Dict[str, str]) -> List[str]:
     return [line[2:] for line in (values.get("known_tics") or "").split("\n") if line.startswith("- ")]
 
 
+def _settled_preview(rel: str, text: str, under_review: str, scope_label: str, profile: Dict[str, Any]) -> str:
+    """The settled findings as this tier's first prompt lists them."""
+    agent = profile["tier"] == "agent"
+    limit = review_history.SETTLED_MAX_CHARS if agent else endpoint_history_chars(get_active_context_window(storage.get_settings()))
+    return review_history.settled_block(
+        review_history.load_settled(rel), text, limit,
+        under_review=None if scope_label == "whole chapter" else under_review,
+        is_private=harness_private_text(agent and is_endpoint_configured()),
+    )
+
+
 def _render_context(payload: RenderRequest) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     settings = storage.get_settings()
     tpl = _load_template(payload.template_id)
@@ -285,6 +304,8 @@ def _render_context(payload: RenderRequest) -> Tuple[Dict[str, Any], Dict[str, A
         "scope_label": scope_label, "focus_sections": payload.focus_sections,
         "show": payload.show or defaults["show"], "min_severity": payload.min_severity or defaults["min_severity"],
         "facts": metrics_facts(metrics, repetition=tpl.counts_repetition), "roles_summary": folder_roles_summary(roles),
+        "scope_note": scope_note(tpl, payload.focus_sections, active_out_of_scope(tpl, payload.author_focus)),
+        "settled": _settled_preview(rel, text, under_review, scope_label, profile),
     }
     return ctx, profile
 

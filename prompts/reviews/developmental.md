@@ -15,6 +15,7 @@ context:
   characters: mentioned
   reference: relevant
   neighbors: { before: 1 }
+out_of_scope: [style, prose, grammar, word choice]
 sections:
   - { key: verdict, label: Verdict, to: summary }
   - { key: structure, label: Structure, to: issues, kind: chapter, weight: 3 }

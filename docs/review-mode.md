@@ -208,6 +208,11 @@ The popover's telemetry button shows the exact calls behind the issue: its lates
 
 Margin finds broadly but shows narrowly. Findings that rank below your **Show** count, or below **Min** severity, wait in a collapsed list under the queue ("17 more lower-priority findings"). They have no editor highlights. **Promote** moves one into the queue and writes its suggestion (letter templates such as the Developmental pass move it without one; use **Write suggestion** if you want it). If a suggestion can't be written, the finding still moves and Margin says why (the model call failed, the quoted text has changed, or the reply wasn't usable); **Show more** promotes the next five by rank. Nothing is re-run to find more.
 
+Two kinds of finding are set aside in the same list, with a label, instead of being ranked. **Show more** skips them, but you can still **Promote** one:
+
+- **Settled earlier:** the finding repeats one you applied, resolved or dismissed in an earlier review of the same chapter. Each review is told what you already settled there, and Margin checks for repeats the model reports anyway. A different problem in the same passage still goes in the queue. So does a counted word whose count has grown since you settled it. Reopening the earlier issue, or deleting its run, lets it be raised again.
+- **Outside this review:** the finding is about something the review type leaves to another one, such as pacing in a *Line & AI-pattern edit*. If you ask about that topic in the focus box, it counts as part of the review.
+
 Issues that threads discover along the way are also held, marked *New, from thread …*, until you promote them. A run accepts at most 10 such additions, so threads can't grow the queue without limit.
 
 ### Runs
@@ -460,6 +465,7 @@ context:
   neighbors: { before: 1 }  # summary of the previous chapter
   earlier_scenes: 3         # endpoint runs: up to 3 earlier scenes from Margin's scene search (0-8, default 0)
   scene_searches: 2         # harness runs: at least 2 different scene searches, or Margin asks for more (0-10, default 0)
+out_of_scope: [pacing, plot]  # topics to leave to other review types (optional)
 sections:
   - { key: tags, label: Dialogue tags, to: issues, kind: span, weight: 2 }
   - { key: voice, label: Voice, to: issues, kind: passage, weight: 3 }

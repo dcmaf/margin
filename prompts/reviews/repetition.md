@@ -9,6 +9,7 @@ output: letter+issues
 scope: chapter
 show: 12
 min_severity: minor
+out_of_scope: [pacing, structure, plot, continuity, timeline, grammar]
 sections:
   - { key: summary, label: Summary, to: summary }
   - { key: repetition, label: Repetition, to: issues, kind: chapter, mechanical: true, weight: 2 }

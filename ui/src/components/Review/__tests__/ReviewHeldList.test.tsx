@@ -55,6 +55,16 @@ describe('ReviewHeldList', () => {
     useToastStore.setState({ toasts: [] })
   })
 
+  it('labels set-aside findings and offers only Promote for them', async () => {
+    useReviewIssueStore.setState({ held: [{ ...heldIssue('h1'), heldReason: 'settled' }] })
+    await act(async () => {
+      root.render(<ReviewHeldList />)
+    })
+    expect(container.querySelector('[data-testid="held-set-aside-h1"]')?.textContent).toBe('Settled earlier')
+    expect(container.querySelector('[data-testid="promote-held-h1"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="review-show-more-held"]')).toBeNull()
+  })
+
   it('shows a collapsed count that expands to one line per finding', async () => {
     useReviewIssueStore.setState({ panelCollapse: { letter: false, held: true } })
     await act(async () => {

@@ -15,6 +15,7 @@ context:
   styles: active
   reference: relevant
   neighbors: { before: 1 }
+out_of_scope: [pacing, structure, scene purpose, stakes, motivation, emotional logic, plot, continuity, timeline, repetition, chapter hook]
 sections:
   - { key: verdict, label: Verdict, to: summary }
   - { key: ai_patterns, label: AI & formula patterns, to: issues, kind: span, weight: 2 }
@@ -58,7 +59,8 @@ WHAT TO LOOK FOR
    - Telling over showing: a feeling or meaning named after the scene already shows it.
    - Flat rhythm and voice: runs of interchangeable sentences; narration that drifts from the point-of-view character's voice.
    - Hedging and filler: words that soften or pad without adding meaning.
-2. Craft: the checks below, judged against this chapter's purpose in the story.
+2. Craft, at the level of the sentence and the exchange: the checks below.
+Stay on the wording. Whether a scene stalls, belongs or pays off is for the Developmental pass, and facts that disagree are for the Continuity audit.
 {{#if characters}}
 
 CHARACTERS IN THIS CHAPTER:

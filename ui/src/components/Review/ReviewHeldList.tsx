@@ -1,7 +1,7 @@
 import { ArrowUpCircle, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useReviewIssueStore, type PromoteOutcome, type ReviewIssue } from '../../stores/reviewIssueStore'
 import { toast } from '../../stores/toastStore'
-import { heldLine, PROMOTE_UNAVAILABLE_MESSAGE, rankHeld, SHOW_MORE_COUNT } from '../../lib/reviewQueue'
+import { heldLine, nextHeldToPromote, PROMOTE_UNAVAILABLE_MESSAGE, rankHeld, setAsideLabel, SHOW_MORE_COUNT } from '../../lib/reviewQueue'
 
 /** Tells the author what happened to a Promote; a 501 leaves the item held with a gentle note. */
 function reportPromoteOutcome(outcome: PromoteOutcome) {
@@ -17,11 +17,12 @@ interface HeldItemProps {
 }
 
 function HeldItem({ issue, sourceLabel, promoting, onPromote }: HeldItemProps & { sourceLabel: string | null }) {
+  const setAside = setAsideLabel(issue)
   return (
     <li
       data-testid={`held-item-${issue.id}`}
       className="flex items-center gap-1.5 px-2 py-1 text-[10.5px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] first:border-t-0"
-      title={issue.heldReason ? `${issue.diagnosis}\nHeld: ${issue.heldReason}` : issue.diagnosis}
+      title={issue.heldReason ? `${issue.diagnosis}\nHeld: ${setAside ?? issue.heldReason}` : issue.diagnosis}
     >
       <span className="flex-1 min-w-0 truncate font-mono text-[var(--text)]">{heldLine(issue)}</span>
       {issue.newFromThread && (
@@ -31,6 +32,14 @@ function HeldItem({ issue, sourceLabel, promoting, onPromote }: HeldItemProps & 
           title={`New, from ${sourceLabel || issue.newFromThread}`}
         >
           New, from {sourceLabel || 'thread'}
+        </span>
+      )}
+      {setAside && (
+        <span
+          data-testid={`held-set-aside-${issue.id}`}
+          className="shrink-0 text-[9px] px-1 rounded bg-[var(--bg-hover)] text-[var(--text-muted)]"
+        >
+          {setAside}
         </span>
       )}
       <span className="shrink-0 capitalize">{issue.category}</span>
@@ -62,6 +71,7 @@ export function ReviewHeldList() {
   if (held.length === 0) return null
 
   const ranked = rankHeld(held)
+  const nextCount = nextHeldToPromote(held).length
   const newFromThreadCount = held.filter(i => Boolean(i.newFromThread)).length
   const labelForThread = (tid: string | null | undefined): string | null => {
     if (!tid) return null
@@ -108,15 +118,15 @@ export function ReviewHeldList() {
               />
             ))}
           </ul>
-          <button
+          {nextCount > 0 && <button
             type="button"
             data-testid="review-show-more-held"
             onClick={() => void showMore()}
             disabled={busy}
             className="self-start m-1.5 px-2 py-0.5 rounded text-[10.5px] text-[var(--accent-brown)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-wait"
           >
-            Show more ({Math.min(SHOW_MORE_COUNT, held.length)})
-          </button>
+            Show more ({nextCount})
+          </button>}
         </>
       )}
     </div>
