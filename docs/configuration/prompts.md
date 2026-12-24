@@ -11,6 +11,7 @@ Agent instructions are editable from **Settings > Context** (top section). Chang
 | Image Context | `image-context.md` | Endpoint path only. Picks which reference files describe what is visible in the scene, before the Image Prompt runs. Files named in the scene are always included. |
 | Harness Edit | `harness-edit.md` | Standing instructions for agent harnesses in Edit mode (OpenCode, Claude Code, Codex, Antigravity) — including the rule that changes land in files, not in the reply. |
 | Harness Plan Thread | `harness-plan-thread.md` | Briefing for an agent harness at the start of a planning conversation: which plans it is about, how to write them, what a chapter plan needs, and that it may only change files in `plans/`. |
+| Plan Interview | `plan-interview.md` | What a harness asks when you choose **Interview me** in a planning conversation, and where your answers go in the plan. Keep the `margin-interview` block, which Margin turns into the form. |
 | Harness Chat | `harness-chat.md` | Added to Chat for agent harnesses: propose wording but leave story files to Edit mode. |
 | Harness Draft | `harness-draft.md` | How a harness writes new story from a plan. Used by **Draft** in the Plans tab, and in Edit mode when the workspace has plans. |
 | Draft Beat | `draft-beat.md` | Endpoint path only. Writes one beat of a plan's Outline when you draft a chapter. |

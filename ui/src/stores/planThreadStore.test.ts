@@ -84,6 +84,19 @@ describe('planThreadStore', () => {
     expect(requests.find(r => r.url.endsWith('/turn'))?.body).toMatchObject({ mode: 'draft', harness: 'none', chapter: 'chapters/chapter-2.md' })
   })
 
+  it('starts an interview without a message, and holds saves only while answers are written', async () => {
+    await store().startThread(PLAN)
+    const writing: boolean[] = []
+    duringStream = () => writing.push(isWritingTurnActive())
+    streamed = [{ status: 'thread_done', issue_id: 'general', turn: { ...TURN, mode: 'interview' } }]
+    expect(await store().sendTurn(ID, '', 'interview')).toBe(true)
+    expect(requests.find(r => r.url.endsWith('/turn'))?.body).toMatchObject({ mode: 'interview', message: '' })
+    expect(writing.every(w => !w)).toBe(true)
+    writing.length = 0
+    expect(await store().sendTurn(ID, '1. Why?\nShe is afraid.', 'answers')).toBe(true)
+    expect(writing.some(Boolean)).toBe(true)
+  })
+
   it('sends an update turn, holds saves while it writes, and shows its change and warning', async () => {
     await store().startThread(PLAN)
     streamed = [

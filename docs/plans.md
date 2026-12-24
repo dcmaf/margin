@@ -49,7 +49,7 @@ A new chapter plan looks like this:
 
 Fill in the sections however suits you. These do a particular job:
 
-- **Background**: why people act as they do, for you and the AI only. Keeping it apart from the outline stops motives from leaking into the narration.
+- **Background**: why people act as they do, for you and the AI only. At a turning point, say what each person wants and what they get wrong. Keeping it apart from the outline stops motives from leaking into the narration.
 - **Facts**: dates, places, clothes and quoted lines the chapter relies on, with the chapter each comes from.
 - **Knowledge**: what each character knows, suspects or has wrong when the chapter opens.
 - **Outline**: a numbered list, one beat per item. Say what happens *and* how the other person answers it, so nobody just listens. Start from the first new moment. Beats that look back at the last chapter tend to come out as a retelling, so put what matters from it in *Background*, *Facts* or *Knowledge*.
@@ -96,6 +96,18 @@ At the start of a conversation the AI reads the plan, then the story arc, then y
 - **+** beside the plan's name adds another plan to the conversation, such as the story arc or an open topic.
 - Select text in your document, then click **Add selected text** to send it with your message.
 - **Turn into a plan**, under an ordinary chat, makes a new plan and carries that chat over, so you don't have to repeat yourself.
+
+### Be interviewed
+
+If you know what a chapter should do but the plan doesn't say it yet, click **Interview me** under the message box. The AI reads the plan, the characters' sheets and the chapters it builds on, then asks three to five questions about what's still missing: what each person wants or gets wrong at a turning point, readings a draft should avoid, what's new to whom, and how the chapter ends. It looks up facts instead of asking you for them.
+
+- Pick an answer, write your own, or do both. Leave a question empty to skip it.
+- **Send answers** records them in the plan as a change card, and may bring one or two more rounds. **Send and finish** records them and stops there.
+- With **Keep the plan updated** off, nothing is written until you click **Update plan**.
+- To steer the questions, type a note first, such as *ask about the ending*.
+- Answers you haven't sent are kept if you leave the conversation.
+
+It works for a story arc or an open topic too. Interviews need an agent harness, so **Interview me** isn't offered while an endpoint is selected. If you switch to an endpoint partway through, your answers wait until you switch back.
 
 Deleting a conversation never deletes a plan. Conversations are kept in `outputs/plans/`, which Margin's own Git setup ignores, so anything worth keeping belongs in the plan itself.
 
@@ -160,5 +172,5 @@ Keep your originals until you're happy with the plans. After that, update the pl
 ## Plans elsewhere in Margin
 
 - **Export**: plans are listed under **Plans** but never ticked for you, because they can give away what happens next. See [Exporting](./export.md).
-- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Harness Draft* and *Draft Beat* cover drafting. See [Prompts](./configuration/prompts.md).
+- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Plan Interview* holds the interview's questions. *Harness Draft* and *Draft Beat* cover drafting. See [Prompts](./configuration/prompts.md).
 - **Index**: `plans/PLANS.md` lists every plan, like the other folder manifests. Margin adds a line when it creates a plan; add your own line if you create a plan file by hand.

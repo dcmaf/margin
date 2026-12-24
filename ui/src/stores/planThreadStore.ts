@@ -14,6 +14,7 @@ import {
   type PlanThreadInfo,
 } from '../lib/planThreadApi'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
+import { INTERVIEW_REQUEST, interviewDraftPrefix } from '../lib/planInterview'
 import { isAbortError } from '../lib/reviewApi'
 import {
   editChangesetHunk as editHunkApi,
@@ -66,7 +67,7 @@ interface PlanThreadStoreState extends ChangeSource {
   deleteThread: (id: string) => Promise<boolean>
   setDraft: (id: string, text: string) => void
   setSelection: (id: string, text: string | null) => void
-  /** A Draft turn names its `chapter`, may have no message, and also runs on an endpoint */
+  /** An Interview turn may have no message. A Draft turn names its `chapter`, may have no message, and also runs on an endpoint */
   sendTurn: (id: string, message: string, mode: PlanMode, chapter?: string) => Promise<boolean>
   stopTurn: (id: string) => Promise<void>
   resolveChangeset: (csId: string, req: ResolveChangesetRequest) => Promise<void>
@@ -241,6 +242,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
         return false
       }
       get().setDraft(id, '')
+      for (const key of Object.keys(get().drafts)) if (key.startsWith(interviewDraftPrefix(id))) get().setDraft(key, '')
       set(s => ({ threads: s.threads.filter(t => t.id !== id), live: without(s.live, id), ...(s.runId === id ? CLOSED : {}) }))
       return true
     },
@@ -255,14 +257,16 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
     sendTurn: async (id, text, mode, chapter) => {
       const harness = planHarness(useSettingsStore.getState().settings?.default_harness)
       const trimmed = text.trim()
-      const ready = mode === 'draft' ? Boolean(chapter) : Boolean(trimmed && harness)
+      const ready = mode === 'draft' ? Boolean(chapter) : Boolean(harness && (trimmed || mode === 'interview'))
       if (!ready || get().live[id]?.running) return false
       const key = get().workspaceKey
+      const keepUpdated = get().threads.find(t => t.id === id)?.keepUpdated ?? true
+      const placeholder = mode === 'interview' ? INTERVIEW_REQUEST : `Draft ${chapter} from its plan.`
       const selectedText = get().selections[id] ?? null
       const controller = new AbortController()
       turnControllers.set(id, controller)
       patchLive(id, t => ({
-        ...t, running: true, pending: { message: trimmed || `Draft ${chapter} from its plan.`, selectedText }, streamText: '', streamThinking: '', tools: [],
+        ...t, running: true, pending: { message: trimmed || placeholder, selectedText }, streamText: '', streamThinking: '', tools: [],
         status: 'Sending…', warning: null, error: null,
       }))
       get().setSelection(id, null)
@@ -270,7 +274,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
       let ok = false
       const error = await streamThreadTurn({
         ownerId: id,
-        writes: mode !== 'discuss',
+        writes: mode === 'answers' ? keepUpdated : mode !== 'discuss' && mode !== 'interview',
         signal: controller.signal,
         isCurrent: () => get().workspaceKey === key,
         send: (onEvent, signal) => sendPlanTurn(id, {

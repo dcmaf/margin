@@ -294,7 +294,7 @@ def test_chapter_plans_have_the_sections_a_draft_needs():
     text = render_plan("T", "chapter", "chapter-9")
     assert [line[3:] for line in text.splitlines() if line.startswith("## ")][:5] == [
         "Purpose", "Background", "Facts", "Knowledge", "Outline"]
-    assert plan_threads.MODES == ("discuss", "update", "draft")
+    assert plan_threads.MODES == ("discuss", "update", "draft", "interview", "answers")
 
 
 # ---------------------------------------------------------------------------

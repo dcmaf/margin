@@ -27,7 +27,9 @@ from api.services.plan_docs import ARC_FILE, Plan, load_plans
 from api.services.review_templates import render_template
 
 KEY = threads.GENERAL          # each planning thread is its own home with a single conversation
-MODES = ("discuss", "update", "draft")
+MODES = ("discuss", "update", "draft", "interview", "answers")
+INTERVIEW_MODES = ("interview", "answers")
+INTERVIEW_REQUEST = "Interview me about this plan."
 MAX_TITLE_CHARS = 150
 MAX_DOCS = 8
 MAX_CHAT_CHARS = 20_000
@@ -262,6 +264,24 @@ MODE_LINES = {
 }
 
 
+def writes(mode: str, keep_updated: bool) -> bool:
+    """Whether a turn may change files. Interview answers go into the plan only while it is kept updated."""
+    return keep_updated if mode == "answers" else mode not in ("discuss", "interview")
+
+
+def interview_instructions(mode: str, keep_updated: bool) -> str:
+    """The MODE line and rules of an interview turn (prompts/plan-interview.md)."""
+    if mode == "interview":
+        line = "MODE: Interview. Ask the first round of questions. Do not edit, create or delete files."
+    elif writes(mode, keep_updated):
+        line = ("MODE: Interview answers. Record what the author settled in this thread's plans, writing only inside "
+                "plans/, and say briefly what you changed. Then ask the next round or finish.")
+    else:
+        line = ("MODE: Interview answers. The author is not updating the plan yet, so do not edit, create or delete "
+                "files. Ask the next round or finish.")
+    return f"{line}\n\n{load_simple_prompt('plan-interview.md').strip()}"
+
+
 def _conversation(turns: List[Dict[str, Any]]) -> str:
     """The latest turns within the limit, for an agent that has not seen them (a switch of helper)."""
     blocks: List[str] = []
@@ -305,9 +325,9 @@ def _doc_lines(docs: List[str]) -> List[str]:
 
 
 def message_text(meta: Dict[str, Any], mode: str, message: str, selected_text: Optional[str],
-                 active_file: Optional[str], changed: List[str], draft: str = "") -> str:
+                 active_file: Optional[str], changed: List[str], instructions: str = "") -> str:
     """The per-turn part of the prompt. The open chapter is never included, only text sent on purpose."""
-    parts = [draft or MODE_LINES.get(mode, MODE_LINES["discuss"]),
+    parts = [instructions or MODE_LINES.get(mode, MODE_LINES["discuss"]),
              "PLANS IN THIS THREAD:\n" + ("\n".join(_doc_lines(meta["docs"])) or "- none left; ask before creating one")]
     if changed:
         parts.append("CHANGED SINCE YOUR LAST TURN, by the author or by rejecting your edits (read again before "
@@ -326,9 +346,10 @@ def build_prompt(meta: Dict[str, Any], mode: str, message: str, selected_text: O
     bridge = (BRIDGE_FILTERED if ctx.endpoint else BRIDGE_NATIVE) if ctx.bridge else ""
     brief = "" if ctx.resume_id else briefing(meta, ctx.turns)
     since = ctx.turns[-1].get("at") if ctx.resume_id and ctx.turns else None
+    instructions = draft(ctx.bridge and ctx.endpoint) if draft else (
+        interview_instructions(mode, meta["keep_updated"]) if mode in INTERVIEW_MODES else "")
     text = message_text(meta, mode, message, selected_text, active_file,
-                        threads.changed_since(since, include_plans=True),
-                        draft(ctx.bridge and ctx.endpoint) if draft else "")
+                        threads.changed_since(since, include_plans=True), instructions)
     logged, parts = threads.logged_prompt(
         meta["id"], [("bridge", bridge, True), ("briefing", brief, True), ("message", text, False)])
     return "\n\n".join(p for p in (bridge, brief, text) if p), logged, parts

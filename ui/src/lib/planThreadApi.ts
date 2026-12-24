@@ -8,6 +8,8 @@ import { streamSSE } from './stream-sse'
 
 const PLANS_API = `${API_BASE}/api/plans`
 const REQUEST_TIMEOUT_MS = 10000
+/** The interviewer reads the plan's chapters before it asks */
+const INTERVIEW_TIMEOUT_MS = 12 * 60 * 1000
 /** A local model writes a chapter beat by beat, so a draft can take far longer than a reply */
 const DRAFT_TIMEOUT_MS = 2 * 60 * 60 * 1000
 
@@ -38,8 +40,11 @@ export interface PlanThreadDetail {
   changesets: ChangesetManifest[]
 }
 
-/** Discuss writes nothing; Update plan may write to `plans/`; Draft writes one chapter. */
-export type PlanMode = 'discuss' | 'update' | 'draft'
+/**
+ * Discuss writes nothing; Update plan may write to `plans/`; Draft writes one chapter. Interview asks the
+ * author questions, and Answers replies to them (written into the plan only while it is kept updated).
+ */
+export type PlanMode = 'discuss' | 'update' | 'draft' | 'interview' | 'answers'
 
 export interface PlanTurnRequest {
   message: string
@@ -50,6 +55,11 @@ export interface PlanTurnRequest {
   selectedText?: string | null
   content?: string
   activeFile?: string | null
+}
+
+function turnTimeout(mode: PlanMode): number {
+  if (mode === 'draft') return DRAFT_TIMEOUT_MS
+  return mode === 'interview' || mode === 'answers' ? INTERVIEW_TIMEOUT_MS : THREAD_TURN_TIMEOUT_MS
 }
 
 async function request(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -135,5 +145,5 @@ export async function sendPlanTurn(id: string, req: PlanTurnRequest, onEvent: (e
   await streamSSE(`${PLANS_API}${threadPath(id)}/turn`, body, (status, data) => {
     const event = threadEventFromSSE(status, data)
     if (event) onEvent(event)
-  }, timeoutSignal(signal, req.mode === 'draft' ? DRAFT_TIMEOUT_MS : THREAD_TURN_TIMEOUT_MS))
+  }, timeoutSignal(signal, turnTimeout(req.mode)))
 }
