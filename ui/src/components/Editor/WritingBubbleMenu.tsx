@@ -15,6 +15,7 @@ import { applyHarnessResult, type HarnessApplyResult } from '../../lib/applyHarn
 import { beginAiRun, endAiRun, isOnRunFile } from '../../lib/aiRunGuard'
 import { generateImage, insertStoredImageAt } from '../../lib/media'
 import { saveCurrentFile } from '../../lib/saveFile'
+import { crossesCells, ONE_CELL_ONLY, outputFor } from '../../lib/tableSelection'
 import { imageStyleOptions } from './imageStyleOptions'
 import { CueIcon, RewriteIcon, ImagineIcon, LinkIcon } from './brandIcons'
 import { Dropdown } from '../Dropdown'
@@ -504,6 +505,10 @@ export function WritingBubbleMenu() {
     // ── Fire rewrite ──────────────────────────────────────────────────────────
     const handleRewriteSubmit = useCallback(async () => {
         if (!selectedText || !selectionRange || isStreaming || !editor) return
+        if (harness === 'none' && crossesCells(editor.state.doc, selectionRange.from, selectionRange.to)) {
+            toast.info(ONE_CELL_ONLY)
+            return
+        }
 
         // Pre-AI Assist / Pre-Harness Execution Trigger
         await saveCurrentFile({ force: true })
@@ -556,7 +561,7 @@ export function WritingBubbleMenu() {
             } else if (outputText && editor && !harnessDone) {
                 editor.setEditable(true)
                 const beforeSize = editor.state.doc.content.size
-                editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, outputText).run()
+                editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, outputFor(editor.state.doc, from, outputText)).run()
                 const endPos = to + (editor.state.doc.content.size - beforeSize)
 
                 // Same review as an assistant edit: highlighted until accepted or rejected.

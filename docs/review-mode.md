@@ -116,7 +116,7 @@ Other markup is numbered the same way:
 - **Lists:** each item, nested ones too, has its own line, so a list numbers 9, 10, 11 with no gaps. The numbers sit in the same column as the paragraphs', clear of the bullets.
 - **Quotes:** each paragraph of a quote is numbered, not the quote as a whole.
 - **Headings, rules and code blocks:** each gets the number of its first line, and a code block's blank lines don't break it up.
-- **Tables:** the editor doesn't support tables yet. It shows a table as one paragraph, numbered by its first row.
+- **Tables:** a table has one number, that of its first row.
 - **Accepted suggestions that add a paragraph break:** until the chapter is reopened, the new paragraphs show as one, numbered by the first. The numbers after it already count both.
 
 The numbers are not part of your text: you can't select or copy them, and they never reach the file. They update a moment after you stop typing, so after an edit that adds or removes lines, a number in an older review may point a little off. They disappear when you leave review mode.

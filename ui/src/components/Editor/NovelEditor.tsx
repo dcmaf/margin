@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { PluginKey } from '@tiptap/pm/state'
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom'
 import StarterKit from '@tiptap/starter-kit'
+import { TableExtensions } from './TableExtensions'
 import { useEditorStore } from '../../stores/editorStore'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Markdown } from 'tiptap-markdown'
@@ -27,6 +28,7 @@ import { useReviewIssueStore } from '../../stores/reviewIssueStore'
 import { reapplyAiHighlight } from '../../lib/applyHarnessResult'
 import { saveCurrentFile } from '../../lib/saveFile'
 import { clearEditorHistory } from '../../lib/editorHistory'
+import { selectedPart } from '../../lib/tableSelection'
 import {
   importImageFromUrl,
   insertStoredImage,
@@ -219,6 +221,7 @@ export function NovelEditor({
         },
       }),
       MarginImage,
+      ...TableExtensions,
       Markdown.configure({ html: false, tightLists: true }),
       AiDiffHighlightExtension,
       ReviewHighlightExtension,
@@ -306,14 +309,13 @@ export function NovelEditor({
           s.setPendingEditSelection(null)
         }
       }
-      const { from, to, empty } = editor.state.selection
+      const { from, to, empty, text } = selectedPart(editor.state)
       setAnchorPosition(from)
       const s = useEditorStore.getState()
       if (empty) {
         if (s.selectedText !== '') setSelectedText('')
         if (s.selectionRange !== null) setSelectionRange(null)
       } else {
-        const text = editor.state.doc.textBetween(from, to, ' ')
         if (s.selectedText !== text) setSelectedText(text)
         if (!s.selectionRange || s.selectionRange.from !== from || s.selectionRange.to !== to) {
           setSelectionRange({ from, to })

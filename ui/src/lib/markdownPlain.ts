@@ -5,6 +5,8 @@
  * editor block that came from it.
  */
 
+import { tableRows, tableStartsAt } from './tableMarkdown'
+
 export function splitParas(text: string): string[] {
   return text.split(/\n\s*\n/).map((p) => p.trim()).filter((p) => p.length > 0)
 }
@@ -20,8 +22,9 @@ export type BlockKind =
   | 'list'
   | 'blockquote'
   | 'code'
+  | 'table'
 
-function stripInline(text: string): string {
+export function stripInline(text: string): string {
   return text
     .replace(/<br\s*\/?>/gi, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -47,7 +50,12 @@ function stripLineMarker(line: string): string {
 export function plainBlockText(sourcePara: string): string {
   const out: string[] = []
   let inFence = false
-  for (const rawLine of sourcePara.split('\n')) {
+  const lines = sourcePara.split('\n')
+  for (const [i, rawLine] of lines.entries()) {
+    if (!inFence && tableStartsAt(lines, i)) {
+      out.push(...tableRows(lines.slice(i)).map(cells => stripInline(cells.join(' '))))
+      break
+    }
     if (/^\s*```/.test(rawLine)) {
       inFence = !inFence
       continue
@@ -66,6 +74,8 @@ export function blockKind(sourcePara: string): BlockKind {
   const heading = /^\s{0,3}(#{1,6})\s+/.exec(first)
   if (heading) return `heading${heading[1].length}` as BlockKind
   if (/^\s*```/.test(first)) return 'code'
+  const lines = sourcePara.split('\n')
+  if (tableStartsAt(lines, lines.indexOf(first))) return 'table'
   if (/^\s{0,3}>/.test(first)) return 'blockquote'
   if (/^\s*[-*+]\s+/.test(first) || /^\s*\d+[.)]\s+/.test(first)) return 'list'
   return 'paragraph'

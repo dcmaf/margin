@@ -66,7 +66,7 @@ function isEmptyParagraph(node: ProseMirrorNode): boolean {
 /**
  * The document's numbered units, matching `sourceUnitLines`: every list item, and every
  * paragraph, heading or other leaf block that is not inside a list item. Lists and quotes are
- * containers: their contents are numbered, not they.
+ * containers: their contents are numbered, not they. A table has one number, for its first line.
  */
 export function docUnits(doc: ProseMirrorNode): DocUnit[] {
   const units: DocUnit[] = []
@@ -76,7 +76,7 @@ export function docUnits(doc: ProseMirrorNode): DocUnit[] {
       if (isListItem(node)) {
         units.push({ pos, node, span: 1 })
         walk(node, pos + 1, true)
-      } else if (node.isTextblock || node.isLeaf || node.isAtom) {
+      } else if (node.isTextblock || node.isLeaf || node.isAtom || node.type.name === 'table') {
         if (!inItem && !isEmptyParagraph(node)) units.push({ pos, node, span: spanOf(node) })
       } else {
         walk(node, pos + 1, inItem)

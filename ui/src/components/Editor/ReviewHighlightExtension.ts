@@ -3,7 +3,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { DecorationSet } from '@tiptap/pm/view'
 import type { ReviewState } from '../../lib/diffReview'
 import { applyHunkDecision, refreshReviewHunks } from '../../lib/applyHarnessResult'
-import { buildReviewDecorations, findHunkIdByGroupKey } from '../../lib/reviewDecorations'
+import { buildReviewDecorations, findHunkIdsByGroupKey } from '../../lib/reviewDecorations'
 import { useEditorStore } from '../../stores/editorStore'
 import { useReviewStore } from '../../stores/reviewStore'
 import { toast } from '../../stores/toastStore'
@@ -50,9 +50,7 @@ async function handleDecideGroup(groupKey: string, decision: 'accepted' | 'rejec
   refreshReviewHunks(review.key, review.baseContent, markdown)
   const fresh = useReviewStore.getState().reviews[review.key]
   if (!fresh) return
-  const hunkId = findHunkIdByGroupKey(fresh, groupKey)
-  if (!hunkId) return
-  await handleDecide(hunkId, decision)
+  for (const hunkId of findHunkIdsByGroupKey(fresh, groupKey)) await handleDecide(hunkId, decision)
 }
 
 /**

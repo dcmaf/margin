@@ -7,9 +7,10 @@ import { splitParas } from './changesetDiff'
 import { blockKind, normalizePlain, plainBlockText, type BlockKind } from './markdownPlain'
 import type { ChangesetDetail, ChangesetManifest } from './reviewChangesetApi'
 import { diffSequences } from './sequence'
+import { tableRows, tableStartsAt } from './tableMarkdown'
 import { tokenizeWords } from './wordDiff'
 
-/** One rendered block's worth of source text: a paragraph, a heading, one list item. */
+/** One rendered block's worth of source text: a paragraph, a heading, one list item, one table cell. */
 export interface SourceUnit {
   text: string
   key: string
@@ -57,7 +58,12 @@ function groupLines(para: string): string[] {
   const groups: string[][] = []
   let current: string[] | null = null
   let inFence = false
-  for (const line of para.split('\n')) {
+  const lines = para.split('\n')
+  for (const [i, line] of lines.entries()) {
+    if (!inFence && tableStartsAt(lines, i)) {
+      groups.push(...tableRows(lines.slice(i)).flat().map(cell => [cell]))
+      break
+    }
     const fence = FENCE.test(line)
     const blank = line.replace(/^\s*>\s?/, '').trim() === ''
     const startsBlock = !current || (!inFence && (fence || HEADING.test(line) || LIST_ITEM.test(line)))

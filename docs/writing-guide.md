@@ -136,6 +136,14 @@ Your chapter or manuscript files go in a folder of your choice (commonly `chapte
 
 Links stay editable: clicking a link places the cursor so you can edit it, while ⌘/Ctrl+Click follows it in a new tab.
 
+## Tables
+
+A Markdown table shows as a table, and you can edit its cells. **Tab** and **Shift+Tab** move between cells, and **Tab** in the last cell adds a row. **Enter** moves down a row.
+
+Rows you don't change are saved exactly as they were written. A row you edit is saved without the extra spaces that lined up its columns. To start a new table, write it in the Markdown file with another editor or ask an AI helper for one.
+
+A cell can hold only text and images. If an AI edit of a cell comes back as a list or with headings, Margin puts each line on its own line in the cell. With an endpoint you can edit one cell at a time; an agent harness can change several.
+
 ## Images
 
 Chapters can include images — maps, mood boards, character sketches, scene references. **Paste** an image or an image URL, **drag and drop** a file into the editor, or type `/image` and pick **Upload image** from the menu to choose a file from your device — margin files it into your workspace's `assets/` folder, no separate upload step, and no upload size limit. The `/` menu only appears at the start of an empty line, and it filters as you type — prefix matching across names and keywords finds the action without scrolling.

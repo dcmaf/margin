@@ -37,6 +37,9 @@ import { formatManifestTooltip } from '../lib/manifestValidator'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 import { CreateFileModal } from './CreateFileModal'
 import { CreatePlanModal } from './CreatePlanModal'
+import { RenameFollowUpModal } from './RenameFollowUpModal'
+import { followUpFrom, updateMentions, type PlanMention, type RenameFollowUp } from '../lib/planRename'
+import { usePlanThreadStore } from '../stores/planThreadStore'
 import { useReviewIssueStore } from '../stores/reviewIssueStore'
 import { openReviewFor } from '../lib/applyHarnessResult'
 import { retryDelay } from '../lib/backendRetry'
@@ -526,6 +529,8 @@ export function FileSidebar({
   const [inlineRename, setInlineRename] = useState<InlineRenameTarget | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [isRenaming, setIsRenaming] = useState(false)
+  const [renameFollowUp, setRenameFollowUp] = useState<RenameFollowUp | null>(null)
+  const followUpOpenRef = useRef(false)
   const renameSelectionRef = useRef<{ from: number; to: number } | null>(null)
   const renameSettledRef = useRef(false)
 
@@ -1050,7 +1055,9 @@ export function FileSidebar({
   const handleConfirmRename = useCallback(async (newName: string, path: string): Promise<boolean> => {
     if (refuseWhileAiBusy()) return false
 
-    if (useEditorStore.getState().currentFilePath === path && onSaveCurrentFile) {
+    // The rename may also change the plan that is open
+    const openPath = useEditorStore.getState().currentFilePath
+    if (onSaveCurrentFile && (openPath === path || openPath?.startsWith(`${PLANS_FOLDER}/`))) {
       await onSaveCurrentFile()
     }
 
@@ -1103,6 +1110,13 @@ export function FileSidebar({
           if (typeof plan === 'string') await syncFileFromDisk(plan)
         }
       }
+      const { note, mentions } = followUpFrom(data.follow_up)
+      if (note) toast.info(note)
+      if (mentions.length > 0) {
+        followUpOpenRef.current = true
+        setRenameFollowUp({ oldPath: path, newPath: data.path, mentions })
+      }
+      if (folder === PLANS_FOLDER) void usePlanThreadStore.getState().loadList()
       useReviewIssueStore.getState().handleDocumentRename(path, data.path)
       refreshWorkspaceStatus(true)
       return true
@@ -1113,6 +1127,23 @@ export function FileSidebar({
       setIsRenaming(false)
     }
   }, [setCurrentFilePath, onSaveCurrentFile])
+
+  const handleUpdateMentions = useCallback(async (mentions: PlanMention[]): Promise<boolean> => {
+    if (!renameFollowUp || refuseWhileAiBusy()) return false
+    try {
+      if (useEditorStore.getState().currentFilePath?.startsWith(`${PLANS_FOLDER}/`)) await onSaveCurrentFile?.()
+      const { updatedPlans, skipped } = await updateMentions({ ...renameFollowUp, mentions })
+      for (const plan of updatedPlans) await syncFileFromDisk(plan)
+      await syncManifestFile(PLANS_FOLDER)
+      void usePlanThreadStore.getState().loadList()
+      refreshWorkspaceStatus(true)
+      if (skipped > 0) toast.info(`${skipped === 1 ? 'One line wasn\'t' : `${skipped} lines weren't`} updated: the plan had changed in the meantime or couldn't be saved.`)
+      return true
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'The plans could not be updated.')
+      return false
+    }
+  }, [renameFollowUp, onSaveCurrentFile])
 
   const handleConfirmFolderRename = useCallback(async (folder: string, trimmed: string): Promise<boolean> => {
     if (refuseWhileAiBusy()) return false
@@ -1159,6 +1190,13 @@ export function FileSidebar({
     }
   }, [removeFile, addFile, setCurrentFilePath])
 
+  const closeRenameFollowUp = useCallback(() => {
+    followUpOpenRef.current = false
+    setRenameFollowUp(null)
+    restoreEditorSelection(true)
+    renameSelectionRef.current = null
+  }, [restoreEditorSelection])
+
   const commitInlineRename = useCallback(async () => {
     if (!inlineRename || renameSettledRef.current) return
     const target = inlineRename
@@ -1173,8 +1211,9 @@ export function FileSidebar({
       : await handleConfirmFolderRename(target.path, trimmed)
     setInlineRename(null)
     setRenameValue('')
-    restoreEditorSelection(true)
-    renameSelectionRef.current = null
+    // While the follow-up dialog is open the keyboard is its own; closing it gives the caret back
+    restoreEditorSelection(!followUpOpenRef.current)
+    if (!followUpOpenRef.current) renameSelectionRef.current = null
     if (!ok) renameSettledRef.current = false
   }, [inlineRename, renameValue, cancelInlineRename, handleConfirmRename, handleConfirmFolderRename, restoreEditorSelection])
 
@@ -2105,6 +2144,11 @@ export function FileSidebar({
           isFolder={false}
           isCreating={isCreatingFile}
         />
+      )}
+
+      {/* After a plan or chapter is renamed */}
+      {renameFollowUp && (
+        <RenameFollowUpModal followUp={renameFollowUp} onClose={closeRenameFollowUp} onUpdate={handleUpdateMentions} />
       )}
 
       {/* New plan modal */}
