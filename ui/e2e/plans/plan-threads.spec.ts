@@ -492,6 +492,23 @@ test('a review letter goes into the plan, and a new version is drafted from it',
   await expect.poll(() => editorText(page)).toContain('laughed at once')
 })
 
+test('a letter on a chapter that was renamed since still finds its plan', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const now = 'chapters/0207-the-letter.md'
+  writeWorkspaceFile(ws, now, OLD_VERSION)
+  writeWorkspaceFile(ws, 'plans/0207-plan.md', PLAN_TEXT.replace('chapter-2.md', '0207-the-letter.md'))
+  seedRun(ws, 'rev_before', 'chapters/0207.md', [{ id: 'iss_a', quote: 'laughed at once', diagnosis: 'She gives way too soon.' }])
+  writeWorkspaceFile(ws, 'outputs/reviews/rev_before/summary.md', '## Verdict\n\nShe gives way at the first try.\n')
+  await gotoApp(page)
+  await selectFileInSidebar(page, '0207-the-letter.md')
+  await enterReviewMode(page)
+  await page.getByTestId('review-run-picker-button').click()
+  await page.getByTestId('review-run-open-rev_before').click()
+  await page.getByTestId('review-letter-to-plan').click()
+  await expect(page.getByTestId('plan-letter-chip')).toContainText('Review letter on 0207-the-letter', { timeout: 15000 })
+  await expect(page.getByText(/already exists/i)).toHaveCount(0)
+})
+
 test('a letter makes a plan when the chapter has none, and can be left out again', async ({ page, testWorkspace }) => {
   const ws = testWorkspace.path
   writeWorkspaceFile(ws, CHAPTER_2, OLD_VERSION)

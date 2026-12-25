@@ -1075,6 +1075,8 @@ def rename_input_file(path: str, req: RenameFileRequest):
             record_rename_in_changesets(decoded_path, new_path)
             from api.services.plan_threads import record_rename
             record_rename(decoded_path, new_path)
+            from api.services import review_runs
+            review_runs.record_rename(decoded_path, new_path)
             followed = follow_rename(storage, decoded_path.replace("\\", "/"), new_path)
             res["updated_plans"] = list(dict.fromkeys([*res["updated_plans"], *followed.pop("updated_plans")]))
             res["follow_up"] = followed

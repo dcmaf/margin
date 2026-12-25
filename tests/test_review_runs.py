@@ -464,3 +464,56 @@ def test_session_file_writes_are_atomic(tmp_path):
         with pytest.raises(OSError):
             mcp._write_text_atomic(target, "{}")
     assert not target.exists() and not list(tmp_path.glob("s_issues*.tmp"))
+
+
+# ---------------------------------------------------------------------------
+# Renamed chapters
+# ---------------------------------------------------------------------------
+
+def _review_of(st, chapter, run_id="rev_old"):
+    rr.create_run({"run_id": run_id, "target": chapter})
+    away = {"file": "chapters/01.md", "prefix": "", "exact_quote": "z", "suffix": "", "role": "related"}
+    here = {"file": chapter, "prefix": "", "exact_quote": "q", "suffix": "", "role": "primary"}
+    rr.save_issues(run_id, [issue("i1", anchors=[here, away])], [issue("h1", anchors=[here])])
+
+
+def _names(run_id="rev_old"):
+    run = rr.get_run(run_id)
+    listed = next(r["target"] for r in rr.list_runs() if r["run_id"] == run_id)
+    return {run["run"]["target"], listed, run["issues"][0]["chapter"], run["issues"][0]["anchors"][0]["file"], run["held"][0]["chapter"]}
+
+
+def _write(st, *paths):
+    for rel in paths:
+        path = st.workspace_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Text.", encoding="utf-8")
+
+
+def test_a_saved_review_follows_its_renamed_chapter(st):
+    _review_of(st, "chapters/0207.md")
+    _review_of(st, "chapters/0205.md", "rev_other")
+    rr.record_rename("chapters\\0207.md", "chapters/0311.md")
+    assert _names() == {"chapters/0311.md"}
+    assert rr.get_run("rev_old")["issues"][0]["anchors"][1]["file"] == "chapters/01.md"
+    assert _names("rev_other") == {"chapters/0205.md"}
+
+
+@pytest.mark.parametrize("files, now", [
+    (["chapters/0207-The_Old_Boat.md", "chapters/0207b.md", "chapters/02071.md"], "chapters/0207-The_Old_Boat.md"),
+    (["chapters/0207.md", "chapters/0207-Other.md"], "chapters/0207.md"),
+    (["chapters/0207-One.md", "chapters/0207-Two.md"], "chapters/0207.md"),
+    (["chapters/0208.md", "notes/0207-After.md"], "chapters/0207.md"),
+])
+def test_a_review_saved_before_a_rename_finds_the_only_chapter_with_its_number(st, files, now):
+    _review_of(st, "chapters/0207.md")
+    _write(st, *files)
+    assert _names() == {now}
+
+
+def test_what_was_settled_before_a_rename_still_counts(st):
+    from api.services.review_history import load_settled
+    _review_of(st, "chapters/0207.md")
+    rr.update_issue("rev_old", "i1", {"status": "dismissed"})
+    _write(st, "chapters/0207-The_Old_Boat.md")
+    assert [s.file for s in load_settled("chapters/0207-The_Old_Boat.md")] == ["chapters/0207-The_Old_Boat.md"]

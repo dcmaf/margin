@@ -1719,7 +1719,11 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       renamed.push(next)
       return next
     }
-    set(state => ({ issues: state.issues.map(rename), held: state.held.map(rename) }))
+    set(state => ({
+      issues: state.issues.map(rename),
+      held: state.held.map(rename),
+      ...(state.runMeta && pathsMatch(state.runMeta.target, oldPath) ? { runMeta: { ...state.runMeta, target: normNew } } : {}),
+    }))
     for (const issue of renamed) queuePatch(issue, { anchors: issueAnchors(issue) })
     persistState(get())
   },

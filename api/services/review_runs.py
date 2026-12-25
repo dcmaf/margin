@@ -18,7 +18,7 @@ import threading
 import uuid
 from glob import escape as glob_escape
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from api.services.atomic_replace import replace_file
@@ -26,6 +26,8 @@ from api.services.file_storage import storage
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,80}$")
 ISSUE_ID_RE = re.compile(r"^[A-Za-z0-9_\-.:]{1,120}$")
+#: A chapter's leading number: "0207" in 0207-after.md, but nothing in 0207b.md.
+_CHAPTER_NUMBER = re.compile(r"\d+(?![0-9A-Za-z])")
 ISSUE_STATUSES = ("pending", "in_discussion", "applied", "resolved", "dismissed", "stale", "affected")
 OPEN_STATUSES = ("pending", "in_discussion", "stale", "affected")
 PLACEMENTS = ("queue", "held")
@@ -122,6 +124,68 @@ def _now() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Renamed chapters
+# ---------------------------------------------------------------------------
+
+def _posix(rel: Any) -> str:
+    return str(rel or "").replace("\\", "/")
+
+
+def _chapter_now(rel: Any) -> Any:
+    """`rel`, or the file it seems to have become: the only one in its folder with the same number, when
+    `rel` itself is gone. For runs saved before a rename was recorded in them, or renamed outside Margin."""
+    path = PurePosixPath(_posix(rel))
+    numbered = _CHAPTER_NUMBER.match(path.name)
+    if not numbered or path.is_absolute() or ".." in path.parts or (storage.workspace_dir / path).is_file():
+        return rel
+    folder = storage.workspace_dir / path.parent
+    if not folder.is_dir():
+        return rel
+    number = numbered.group()
+    same = [f.name for f in folder.glob(f"{number}*.md") if (m := _CHAPTER_NUMBER.match(f.name)) and m.group() == number]
+    return (path.parent / same[0]).as_posix() if len(same) == 1 else rel
+
+
+def _point_issues(issues: Dict[str, List[Dict[str, Any]]], now: Callable[[Any], Any]) -> bool:
+    """Replace every file the issues name with `now(file)`; whether anything changed."""
+    named = [(issue, "chapter") for key in PLACEMENTS for issue in issues[key]]
+    named += [(a, "file") for issue, _ in list(named) for a in issue.get("anchors") or [] if isinstance(a, dict)]
+    moves = {rel: now(rel) for rel in {part.get(key) for part, key in named} if isinstance(rel, str) and rel}
+    changed = False
+    for part, key in named:
+        new = moves.get(part.get(key), part.get(key))
+        if new != part.get(key):
+            part[key] = new
+            changed = True
+    return changed
+
+
+def record_rename(old_path: str, new_path: str) -> None:
+    """Point saved runs, and what they found, at a renamed chapter."""
+    old, new = _posix(old_path), _posix(new_path)
+
+    def now(rel: Any) -> Any:
+        return new if _posix(rel) == old else rel
+
+    with _lock:
+        runs = _load_index()
+        for entry in runs:
+            entry["target"] = now(entry.get("target"))
+            try:
+                folder = run_dir(entry["run_id"])
+                meta = _read_json(folder / "run.json", None)
+                if isinstance(meta, dict) and now(meta.get("target")) != meta.get("target"):
+                    _write_json(folder / "run.json", {**meta, "target": new})
+                issues = _saved_issues(entry["run_id"])
+                if _point_issues(issues, now):
+                    _write_json(folder / "issues.json", issues)
+            except (OSError, ValueError) as exc:
+                print(f"review_runs: {entry['run_id']} keeps the old chapter name: {type(exc).__name__}")
+        if runs:
+            _save_index(runs)
+
+
+# ---------------------------------------------------------------------------
 # Issues
 # ---------------------------------------------------------------------------
 
@@ -166,11 +230,17 @@ def normalize_issue(issue: Dict[str, Any], run_id: str, placement: Optional[str]
     return out
 
 
-def _load_issues(run_id: str) -> Dict[str, List[Dict[str, Any]]]:
+def _saved_issues(run_id: str) -> Dict[str, List[Dict[str, Any]]]:
     data = _read_json(run_dir(run_id) / "issues.json", {})
     queue = data.get("queue") if isinstance(data, dict) else None
     held = data.get("held") if isinstance(data, dict) else None
     return {"queue": list(queue or []), "held": list(held or [])}
+
+
+def _load_issues(run_id: str) -> Dict[str, List[Dict[str, Any]]]:
+    issues = _saved_issues(run_id)
+    _point_issues(issues, _chapter_now)
+    return issues
 
 
 def _counts(issues: Dict[str, List[Dict[str, Any]]]) -> Dict[str, int]:
@@ -301,6 +371,8 @@ def _load_meta(run_id: str) -> Dict[str, Any]:
     meta = _read_json(path, None)
     if not isinstance(meta, dict):
         raise RunNotFound(run_id)
+    if meta.get("target"):
+        meta["target"] = _chapter_now(meta["target"])
     return meta
 
 
@@ -459,7 +531,10 @@ def get_run(run_id: str) -> Dict[str, Any]:
 def list_runs() -> List[Dict[str, Any]]:
     """Index entries, newest first."""
     with _lock:
-        return sorted(_load_index(), key=lambda r: (str(r.get("created_at") or ""), r["run_id"]), reverse=True)
+        runs = _load_index()
+        now = {rel: _chapter_now(rel) for rel in {r.get("target") for r in runs} if rel}
+        runs = [{**r, "target": now.get(r.get("target"), r.get("target"))} for r in runs]
+        return sorted(runs, key=lambda r: (str(r.get("created_at") or ""), r["run_id"]), reverse=True)
 
 
 def _other_run_ids(run_id: str) -> List[str]:

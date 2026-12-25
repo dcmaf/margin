@@ -105,6 +105,19 @@ def _file_name(title: str, plan_type: str, chapter: str) -> str:
     return f"{stem}-plan.md" if plan_type == "chapter" or stem == PLANS_FOLDER else f"{stem}.md"
 
 
+def plan_in_the_way(storage, title: str, plan_type: str, chapter: str) -> str:
+    """Why a plan could not be created when its file already exists."""
+    rel = f"{PLANS_FOLDER}/{_file_name(title, plan_type, chapter)}"
+    try:
+        named = parse_plan(rel, storage.read_input_file(rel)).chapters
+    except (OSError, UnicodeError, ValueError):
+        named = ()
+    if plan_type != "chapter" or not chapter or chapter_path(chapter) in named:
+        return "That plan already exists. Open it from the plans folder."
+    return (f"{rel} already exists, but its Chapters line doesn't name this chapter. "
+            f"Add {Path(chapter_path(chapter)).stem} to that line, then try again.")
+
+
 def create_plan(storage, title: str, plan_type: str, chapter: str = "") -> Dict[str, str]:
     """Create a plan from its template and list it in the index (made with the first plan)."""
     if plan_type not in PLAN_TYPES:
