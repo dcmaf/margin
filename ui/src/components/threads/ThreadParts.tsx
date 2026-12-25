@@ -13,7 +13,7 @@ export function SelectionQuote({ text }: { text: string }) {
 
 export function AuthorBubble({ message, selectedText }: PendingTurn) {
   return (
-    <div className="self-end max-w-[90%] flex flex-col gap-1 px-2 py-1.5 rounded-[8px] bg-[var(--bg-bubble)] text-[11.5px] text-[var(--text-heading)]">
+    <div data-author-message className="self-end max-w-[90%] flex flex-col gap-1 px-2 py-1.5 rounded-[8px] bg-[var(--bg-bubble)] text-[11.5px] text-[var(--text-heading)]">
       {selectedText && <SelectionQuote text={selectedText} />}
       <div className="whitespace-pre-wrap select-text">{message}</div>
     </div>
@@ -22,6 +22,8 @@ export function AuthorBubble({ message, selectedText }: PendingTurn) {
 
 export function LiveTurn({ thread }: { thread: ThreadState }) {
   if (!thread.pending) return null
+  // The server's own progress line, or a plain one, so the turn never looks idle while it runs
+  const status = thread.status ?? (thread.error ? null : thread.streamText ? 'Writing…' : 'Working…')
   return (
     <div data-testid="thread-live-turn" className="flex flex-col gap-1.5">
       <AuthorBubble {...thread.pending} />
@@ -39,10 +41,10 @@ export function LiveTurn({ thread }: { thread: ThreadState }) {
       {thread.streamText && (
         <div className="text-[11.5px] leading-relaxed text-[var(--text-heading)] markdown-body">{renderMarkdown(thread.streamText)}</div>
       )}
-      {thread.status && (
-        <div data-testid="thread-status" className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+      {status && (
+        <div data-testid="thread-status" role="status" className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
           <Loader2 className="w-3 h-3 animate-spin" />
-          <span>{thread.status}</span>
+          <span>{status}</span>
         </div>
       )}
     </div>

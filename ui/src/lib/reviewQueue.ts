@@ -75,8 +75,8 @@ export function rankHeld(held: ReviewIssue[]): ReviewIssue[] {
     .map(e => e.issue)
 }
 
-/** "Show more" promotes the next five held findings by rank (design 9.3). */
-export const SHOW_MORE_COUNT = 5
+/** "Promote top 5" moves the five highest-ranked held findings into the queue (design 9.3). */
+export const PROMOTE_TOP_COUNT = 5
 
 /** Why Margin set a finding aside instead of ranking it; other held reasons have no label. */
 const SET_ASIDE_LABELS: Record<string, string> = {
@@ -89,9 +89,30 @@ export function setAsideLabel(issue: Pick<ReviewIssue, 'heldReason'>): string | 
   return SET_ASIDE_LABELS[issue.heldReason ?? ''] ?? null
 }
 
-/** Set-aside findings are only promoted one at a time, by choice. */
-export function nextHeldToPromote(held: ReviewIssue[], count = SHOW_MORE_COUNT): ReviewIssue[] {
-  return rankHeld(held).filter(issue => setAsideLabel(issue) === null).slice(0, count)
+/** The server's codes for why a finding is held (review_rank.py, review_pipeline.py), in the author's terms. */
+const HELD_REASONS: Record<string, string> = {
+  rank: 'It ranked below the number of findings you chose to show.',
+  diversity: 'The queue already has enough findings about the same paragraph.',
+  below_severity: 'It is less severe than the minimum you set.',
+  settled: 'You settled this in an earlier review.',
+  out_of_scope: 'It is about something this type of review leaves to another one.',
+  against_ruling: 'It argues against one of your rulings.',
+}
+
+/** What pointing at a held finding shows: the finding, then why it isn't in the queue. An unknown code is left out. */
+export function heldTooltip(issue: Pick<ReviewIssue, 'diagnosis' | 'heldReason'>): string {
+  const reason = HELD_REASONS[issue.heldReason ?? '']
+  return reason ? `${issue.diagnosis}\n\nNot in the queue: ${reason}` : issue.diagnosis
+}
+
+/**
+ * What the button under the held list promotes: the highest-ranked findings, passing over set-aside ones.
+ * Near the end of the list (few left, or only set-aside ones) it is everything that is left.
+ */
+export function nextHeldToPromote(held: ReviewIssue[], count = PROMOTE_TOP_COUNT): ReviewIssue[] {
+  const all = rankHeld(held)
+  const ranked = all.filter(issue => setAsideLabel(issue) === null)
+  return all.length <= count || ranked.length === 0 ? all : ranked.slice(0, count)
 }
 
 /** One-line label for a held finding: the quote (or title), shortened. */

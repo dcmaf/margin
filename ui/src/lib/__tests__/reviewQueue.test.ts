@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { canContinueRun, groupQueueIssues, heldLine, nextHeldToPromote, rankHeld, setAsideLabel, sortQueueIssues } from '../reviewQueue'
+import { canContinueRun, groupQueueIssues, heldLine, heldTooltip, nextHeldToPromote, rankHeld, setAsideLabel, sortQueueIssues } from '../reviewQueue'
 import type { ReviewIssue } from '../../stores/reviewIssueStore'
 
 function issue(id: string, extra: Partial<ReviewIssue> = {}): ReviewIssue {
@@ -61,15 +61,29 @@ describe('held ranking', () => {
     expect(rankHeld(held).map(i => i.id)).toEqual(['y', 'x', 'z'])
   })
 
-  it('takes the next five for Show more', () => {
+  it('takes the next five for Promote top 5', () => {
     const held = Array.from({ length: 7 }, (_, i) => issue(`h${i}`))
     expect(nextHeldToPromote(held).map(i => i.id)).toEqual(['h0', 'h1', 'h2', 'h3', 'h4'])
   })
 
-  it('leaves set-aside findings out of Show more', () => {
+  it('passes over set-aside findings until the list is nearly empty', () => {
     const held = [issue('settled', { heldReason: 'settled' }), issue('ranked', { heldReason: 'rank' }), issue('off', { heldReason: 'out_of_scope' })]
-    expect(nextHeldToPromote(held).map(i => i.id)).toEqual(['ranked'])
+    expect(nextHeldToPromote(held, 2).map(i => i.id)).toEqual(['ranked'])
+    expect(nextHeldToPromote(held).map(i => i.id)).toEqual(['settled', 'ranked', 'off'])
+    const settled = Array.from({ length: 8 }, (_, i) => issue(`s${i}`, { heldReason: 'settled' }))
+    expect(nextHeldToPromote(settled)).toHaveLength(8)
     expect(held.map(setAsideLabel)).toEqual(['Settled earlier', null, 'Outside this review'])
+  })
+
+  it('says why a finding is held in plain words, never as a code', () => {
+    const tip = (heldReason?: string) => heldTooltip(issue('a', { diagnosis: 'Flat line.', heldReason }))
+    for (const code of ['rank', 'diversity', 'below_severity', 'settled', 'out_of_scope', 'against_ruling']) {
+      expect(tip(code)).toMatch(/^Flat line\.\n\nNot in the queue: [A-Z].+\.$/)
+      expect(tip(code)).not.toContain(`: ${code}`)
+    }
+    expect(tip('rank')).toContain('It ranked below the number of findings you chose to show.')
+    expect(tip('some_new_code')).toBe('Flat line.')
+    expect(tip()).toBe('Flat line.')
   })
 
   it('shortens the one-line label', () => {

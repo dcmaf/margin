@@ -1,7 +1,7 @@
 import { ArrowUpCircle, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useReviewIssueStore, type PromoteOutcome, type ReviewIssue } from '../../stores/reviewIssueStore'
 import { toast } from '../../stores/toastStore'
-import { heldLine, nextHeldToPromote, PROMOTE_UNAVAILABLE_MESSAGE, rankHeld, setAsideLabel, SHOW_MORE_COUNT } from '../../lib/reviewQueue'
+import { heldLine, heldTooltip, nextHeldToPromote, PROMOTE_UNAVAILABLE_MESSAGE, rankHeld, setAsideLabel, PROMOTE_TOP_COUNT } from '../../lib/reviewQueue'
 
 /** Tells the author what happened to a Promote; a 501 leaves the item held with a gentle note. */
 function reportPromoteOutcome(outcome: PromoteOutcome) {
@@ -22,7 +22,7 @@ function HeldItem({ issue, sourceLabel, promoting, onPromote }: HeldItemProps & 
     <li
       data-testid={`held-item-${issue.id}`}
       className="flex items-center gap-1.5 px-2 py-1 text-[10.5px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] first:border-t-0"
-      title={issue.heldReason ? `${issue.diagnosis}\nHeld: ${setAside ?? issue.heldReason}` : issue.diagnosis}
+      title={heldTooltip(issue)}
     >
       <span className="flex-1 min-w-0 truncate font-mono text-[var(--text)]">{heldLine(issue)}</span>
       {issue.newFromThread && (
@@ -61,7 +61,7 @@ function HeldItem({ issue, sourceLabel, promoting, onPromote }: HeldItemProps & 
 
 /**
  * Held findings (design 9.3): collapsed under the queue, one line each, no editor highlights.
- * Promote moves one into the queue; Show more promotes the next five by rank.
+ * Promote moves one into the queue; the button below moves the top five, or all that are left.
  */
 export function ReviewHeldList() {
   const held = useReviewIssueStore(s => s.held)
@@ -72,6 +72,7 @@ export function ReviewHeldList() {
 
   const ranked = rankHeld(held)
   const nextCount = nextHeldToPromote(held).length
+  const promotesAll = nextCount === held.length
   const newFromThreadCount = held.filter(i => Boolean(i.newFromThread)).length
   const labelForThread = (tid: string | null | undefined): string | null => {
     if (!tid) return null
@@ -81,7 +82,7 @@ export function ReviewHeldList() {
   }
   const busy = Object.keys(promotingIds).length > 0
   const promote = async (id: string) => reportPromoteOutcome(await useReviewIssueStore.getState().promoteHeld(id))
-  const showMore = async () => reportPromoteOutcome(await useReviewIssueStore.getState().promoteNextHeld(SHOW_MORE_COUNT))
+  const promoteTop = async () => reportPromoteOutcome(await useReviewIssueStore.getState().promoteNextHeld(PROMOTE_TOP_COUNT))
 
   return (
     <div data-testid="review-held-section" className="shrink-0 flex flex-col border border-dashed border-[var(--border)] rounded-[8px] bg-[var(--bg)]">
@@ -118,14 +119,16 @@ export function ReviewHeldList() {
               />
             ))}
           </ul>
-          {nextCount > 0 && <button
+          {held.length > 1 && <button
             type="button"
-            data-testid="review-show-more-held"
-            onClick={() => void showMore()}
+            data-testid="review-promote-top-held"
+            onClick={() => void promoteTop()}
             disabled={busy}
-            className="self-start m-1.5 px-2 py-0.5 rounded text-[10.5px] text-[var(--accent-brown)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+            title={promotesAll ? 'Move every finding left here into the queue, including any with a label' : `Move the ${nextCount === 1 ? 'highest-ranked finding' : `${nextCount} highest-ranked findings`} into the queue. Findings with a label, such as Settled earlier, stay here.`}
+            className="self-start flex items-center gap-1 m-1.5 px-2 py-0.5 rounded text-[10.5px] text-[var(--accent-brown)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50 disabled:cursor-wait"
           >
-            Show more ({nextCount})
+            <ArrowUpCircle className="w-2.5 h-2.5" />
+            <span>{promotesAll ? `Promote all ${nextCount}` : nextCount === 1 ? 'Promote the top one' : `Promote top ${nextCount}`}</span>
           </button>}
         </>
       )}

@@ -225,9 +225,9 @@ The popover's telemetry button shows the exact calls behind the issue: the call 
 
 ### Held findings
 
-Margin finds broadly but shows narrowly. Findings that rank below your **Show** count, or below **Min** severity, wait in a collapsed list under the queue ("17 more lower-priority findings"). They have no editor highlights. **Promote** moves one into the queue and writes its suggestion (letter templates such as the Developmental pass move it without one; use **Write suggestion** if you want it). If a suggestion can't be written, the finding still moves and Margin says why (the model call failed, the quoted text has changed, or the reply wasn't usable); **Show more** promotes the next five by rank. Nothing is re-run to find more.
+Margin finds broadly but shows narrowly. Findings that rank below your **Show** count, or below **Min** severity, wait in a collapsed list under the queue ("17 more lower-priority findings"). They have no editor highlights. Point at one to read the whole finding and why it isn't in the queue. **Promote** moves one into the queue and writes its suggestion (letter templates such as the Developmental pass move it without one; use **Write suggestion** if you want it). If a suggestion can't be written, the finding still moves and Margin says why (the model call failed, the quoted text has changed, or the reply wasn't usable). **Promote top 5**, under the list, does the same for the five that rank highest. When five or fewer are left, it becomes **Promote all** and takes every one. The list already shows every held finding, and nothing is re-run to find more.
 
-Three kinds of finding are set aside in the same list, with a label, instead of being ranked. **Show more** skips them, but you can still **Promote** one:
+Three kinds of finding are set aside in the same list, with a label, instead of being ranked. **Promote top 5** skips them, but you can still **Promote** one, or use **Promote all** once only these are left:
 
 - **Settled earlier:** the finding repeats one you applied, resolved or dismissed in an earlier review of the same chapter. Each review is told what you already settled there, and Margin checks for repeats the model reports anyway. A different problem in the same passage still goes in the queue. So does a counted word whose count has grown since you settled it. Reopening the earlier issue, or deleting its run, lets it be raised again.
 - **Outside this review:** the finding is about something the review type leaves to another one, such as pacing in a *Line & AI-pattern edit*. If you ask about that topic in the focus box, it counts as part of the review.
@@ -244,6 +244,8 @@ Each review is a **run**, saved under `outputs/reviews/` in your workspace with 
 ## Issue threads
 
 A thread is a separate conversation about one issue. Open one with **Discuss ›** on an issue, or with the thread button on its queue row. Open threads appear as tabs next to **Queue**. A tab whose thread finishes while you are on another tab gets a badge. A message you've started but not sent stays in its thread when you switch tabs, and Margin keeps it if you close the app. The issue's description at the top of a thread shows three lines; hover over it to read the rest.
+
+When you send a message it moves to the top of the thread, with a line under it that shows the AI is working. The reply follows below, and the thread doesn't scroll by itself, so you can read from the start. Opening a thread shows your latest message and its reply the same way.
 
 The **General** tab holds the conversation about the whole review, such as *"Which of these issues are about Tom?"* or *"Outline what chapter 3 should resolve."*
 
