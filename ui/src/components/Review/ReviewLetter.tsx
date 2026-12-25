@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, FileText } from 'lucide-react'
 import { useReviewIssueStore } from '../../stores/reviewIssueStore'
 import { renderMarkdown } from '../markdownNodes'
+import { RevisePlanButton } from './RevisePlanButton'
 
 /**
  * The run's letter (design 4.3), collapsible, above the queue. The run notes come first so an old
@@ -33,6 +34,7 @@ export function ReviewLetter() {
             </p>
           )}
           {renderMarkdown(summary)}
+          <RevisePlanButton />
         </div>
       )}
     </div>

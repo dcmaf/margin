@@ -160,6 +160,7 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
   onOpenTelemetry: (log: AssistLogEntry) => void
 }) {
   const thread = usePlanThreadStore(s => s.live[info.id]) ?? emptyThread()
+  const letter = usePlanThreadStore(s => s.letters[info.id])
   const loadThread = usePlanThreadStore(s => s.loadThread)
   const formRef = useRef<HTMLDivElement>(null)
   const busy = thread.running || info.running
@@ -189,7 +190,7 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
             Loading conversation…
           </div>
         )}
-        {thread.loaded && !thread.error && thread.turns.length === 0 && !thread.running && !detached && hasHelper && (
+        {thread.loaded && !thread.error && thread.turns.length === 0 && !thread.running && !detached && hasHelper && !letter && (
           <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
             Say what you want to work out, or choose Interview me to be asked about what the plan leaves open. The agent reads the plan, the story arc and the chapters it needs. What you settle goes into the plan, where you can accept or reject each change.
           </p>

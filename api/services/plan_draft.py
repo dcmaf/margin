@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from api.routers import assist
+from api.services import draft_versions
 from api.services.assist_helpers import load_simple_prompt
 from api.services.file_storage import storage
 from api.services.folder_rules import NOT_ESTABLISHED_FOLDERS, top_folder
@@ -78,20 +79,28 @@ def draft_plan(docs: Sequence[str], plans: Sequence[Plan], chapter: str) -> Plan
 def check_empty(chapter: str, unsaved: Optional[str] = None) -> None:
     """DraftError when the chapter already has story text, on disk or in the open editor."""
     if has_story_text(read_file(chapter) or "") or has_story_text(unsaved or ""):
-        raise DraftError(f"{chapter} already has text. Use Edit mode to revise it, or clear it first to draft it again.")
+        raise DraftError(f"{chapter} already has text. Use New version to draft it again, or Edit mode to revise it.")
 
 
-def chapters_to_draft(plan: Plan) -> List[str]:
-    """The plan's chapters that a Draft turn would accept: in a story folder, and without text."""
-    ready = []
+def current_text(chapter: str, unsaved: Optional[str] = None) -> str:
+    """The text a new version replaces, with the author's unsaved edits (DraftError when there is none)."""
+    text = (unsaved if unsaved is not None else read_file(chapter) or "").replace("\r\n", "\n")
+    if not has_story_text(text):
+        raise DraftError(f"{chapter} has no text yet. Use Draft to write it.")
+    return text
+
+
+def chapters_to_draft(plan: Plan) -> Tuple[List[str], List[str]]:
+    """The plan's chapters in a story folder: those without text (Draft), and those with it (New version)."""
+    empty: List[str] = []
+    written: List[str] = []
     for chapter in plan.chapters:
         try:
             draft_plan([plan.path], [plan], chapter)
-            check_empty(chapter)
+            (written if has_story_text(read_file(chapter) or "") else empty).append(chapter)
         except DraftError:
             continue
-        ready.append(chapter)
-    return ready
+    return empty, written
 
 
 def sections(text: str) -> Dict[str, str]:
@@ -202,8 +211,22 @@ def beat_length(plan: Plan, beats: int, written: Sequence[str]) -> int:
 # Agent harness
 # ---------------------------------------------------------------------------
 
-def harness_instructions(chapter: str, plan: Plan, filtered: bool) -> str:
-    """What a Draft turn adds to the conversation's prompt. `filtered`: the bridge hides explicit text."""
+def _earlier_block(earlier: Sequence[str], filtered: bool) -> str:
+    """How to use the versions this draft can draw on (prompts/draft-again.md)."""
+    if not earlier:
+        return ""
+    named = "EARLIER VERSION: " + ", ".join(f"`{rel}`" for rel in earlier)
+    if len(earlier) > 1:
+        named += " (the first is the latest)"
+    if filtered:
+        named += (". Read it with `margin_get_sanitized_document`. A passage you see only as a placeholder can't be "
+                  "carried over: write that beat new, and name it in your report")
+    return f"{load_simple_prompt('draft-again.md').strip()}\n\n{named}."
+
+
+def harness_instructions(chapter: str, plan: Plan, filtered: bool, replaced: str = "") -> str:
+    """What a Draft turn adds to the conversation's prompt. `filtered`: the bridge hides explicit text.
+    `replaced`: the kept copy of the text a new version is written over."""
     writing = with_preferences(load_simple_prompt("harness-draft.md").strip(), storage.workspace_dir,
                                storage.get_settings())
     task = (f"MODE: Draft. Write the whole chapter from `{plan.path}` into `{chapter}`, not into your reply. For this "
@@ -213,23 +236,30 @@ def harness_instructions(chapter: str, plan: Plan, filtered: bool) -> str:
     if plan.length:
         task += (f" LENGTH: aim for about {plan.length:,} words. This is a soft limit: up to about "
                  f"{plan.length_max:,} is fine when the scene needs it. Follow any note on the plan's Length line.")
+    if replaced:
+        task += (" The chapter still holds the earlier version. Write the new one over all of it, so that nothing of "
+                 "the old text is left except what you chose to carry over.")
     if filtered:
         task += " If you delegate a scene with `margin_draft_scene`, create the chapter with its heading first."
+    named = draft_versions.named_versions(read_file(plan.path) or "")
+    earlier = _earlier_block(list(dict.fromkeys(rel for rel in [replaced, *named] if rel)), filtered)
     bridge = assist._bridge_directive("the AUTHOR message").strip() if filtered else ""
-    return "\n\n".join(p for p in (bridge, task, writing, assist._workspace_index_line()) if p)
+    return "\n\n".join(p for p in (bridge, task, writing, earlier, assist._workspace_index_line()) if p)
 
 
-def with_word_count(record: Dict[str, Any], chapter: str, plan: Plan) -> Dict[str, Any]:
-    """A finished harness Draft turn with the chapter's real length added to its reply."""
+def with_word_count(record: Dict[str, Any], chapter: str, plan: Plan, replaced: Optional[str] = None) -> Dict[str, Any]:
+    """A finished harness Draft turn with the chapter's real length added to its reply.
+    `replaced`: the text a new version was to replace."""
     try:
         text = read_file(chapter) or ""
     except DraftError:
         return record
-    if not has_story_text(text):
+    if not has_story_text(text) or text == replaced:
         return record
     words = len(words_of(text))
     target = f"; the plan's Length is about {plan.length:,}" if plan.length else ""
-    count = f"**Counted by Margin:** {words:,} words{target}."
+    was = f"; the version before had {len(words_of(replaced)):,}" if replaced else ""
+    count = f"**Counted by Margin:** {words:,} words{target}{was}."
     return {**record, "reply": f"{record.get('reply') or ''}\n\n{count}".strip()}
 
 

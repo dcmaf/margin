@@ -10,7 +10,7 @@ import { PlanInterviewForm } from '../Plans/PlanInterviewForm'
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const INFO = { id: 'pln_1', title: 'T', docs: ['plans/a.md'], keepUpdated: true, updatedAt: '', turns: 1, running: false }
-const QUESTIONS = [{ question: 'Who sent it?', why: '', options: ['Tom', 'Her sister'] }]
+const QUESTIONS = [{ question: 'Who sent it?', why: '', options: ['Tom', 'Her sister'], passages: [] }]
 
 describe('PlanInterviewForm', () => {
   const originalSend = usePlanThreadStore.getState().sendTurn

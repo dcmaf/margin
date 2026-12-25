@@ -1,12 +1,12 @@
 """Planning documents: list and create plans in the workspace's `plans/` folder."""
 from dataclasses import asdict
-from typing import Literal
+from typing import Any, Dict, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from api.services.file_storage import storage
-from api.services.plan_docs import create_plan
+from api.services.plan_docs import Plan, create_plan
 from api.services.plan_draft import chapters_to_draft
 from api.services.plan_threads import workspace_plans
 
@@ -20,10 +20,16 @@ class CreatePlanRequest(BaseModel):
     chapter: str = Field(default="", max_length=300)
 
 
+def _listed(plan: Plan) -> Dict[str, Any]:
+    to_draft, to_redraft = chapters_to_draft(plan)
+    return {**asdict(plan), "word_limit": plan.word_limit, "to_draft": to_draft, "to_redraft": to_redraft}
+
+
 @router.get("")
 def list_plans():
-    """Every plan with the status, chapters and size read from its file, and the chapters still to be written."""
-    return {"plans": [{**asdict(p), "word_limit": p.word_limit, "to_draft": chapters_to_draft(p)} for p in workspace_plans()]}
+    """Every plan with the status, chapters and size read from its file, the chapters still to be written, and
+    those that can get a new version."""
+    return {"plans": [_listed(p) for p in workspace_plans()]}
 
 
 @router.post("")

@@ -4,7 +4,7 @@ import type { ThreadTurn } from '../reviewThreadApi'
 
 const block = (body: string) => `Two gaps.\n\n\`\`\`margin-interview\n${body}\n\`\`\``
 const REPLY = block('{"questions":[{"question":"What does she want?","why":"Sets the tone.","options":["Truth","Truth",""," Escape "]},{"why":"no question"}]}')
-const QUESTION = { question: 'What does she want?', why: 'Sets the tone.', options: ['Truth', 'Escape'] }
+const QUESTION = { question: 'What does she want?', why: 'Sets the tone.', options: ['Truth', 'Escape'], passages: [] }
 const turn = (n: number, mode: string, reply: string, status = 'ok') => ({ turn: n, mode, reply, status }) as unknown as ThreadTurn
 
 describe('planInterview', () => {
@@ -41,6 +41,17 @@ describe('planInterview', () => {
     expect(answerText({ option: null, text: 'She says wait... then goes' })).toBe('She says wait... then goes')
     const text = answersMessage([QUESTION, { ...QUESTION, question: 'Who knows?' }], { 0: { option: 'Escape', text: '' } }, true)
     expect(text).toBe("1. What does she want?\nEscape\n\n2. Who knows?\n(skipped)\n\nThat's enough questions. Finish the interview.")
+  })
+
+  it('asks about passages of an earlier draft, and sends what to keep, leave out and decide', () => {
+    const { questions } = parseInterview(block('{"questions":[{"question":"What stays?","passages":["The bell","The bell","The gull","The rope"],"options":["x"]}]}'))
+    expect(questions).toEqual([{ question: 'What stays?', why: '', options: [], passages: ['The bell', 'The gull', 'The rope'] }])
+    const choices = { 'The bell': 'keep', 'The gull': 'leave' } as const
+    expect(answersMessage(questions, { 0: { option: null, text: 'And the lamp.', choices } }, false))
+      .toBe('1. What stays?\nKeep:\n- The bell\nLeave out:\n- The gull\nYou decide:\n- The rope\nAnd the lamp.')
+    expect(answersMessage(questions, { 0: { option: null, text: '', choices: {} } }, false)).toContain('(skipped)')
+    const saved = { 0: { option: null, text: '', choices: { ...choices, 'The rope': 'maybe' } } }
+    expect(readAnswers(JSON.stringify(saved))[0].choices).toEqual(choices)
   })
 
   it('reads saved answers back, and starts over when they are damaged', () => {

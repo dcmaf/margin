@@ -34,7 +34,7 @@ function sse() {
 }
 
 function reply(url: string, method: string): unknown {
-  if (url.endsWith('/api/plans')) return { plans: [{ path: PLAN, title: 'The letter', status: 'Exploring', words: 40, word_limit: 600 }] }
+  if (url.endsWith('/api/plans')) return { plans: [{ path: PLAN, title: 'The letter', status: 'Exploring', words: 40, word_limit: 600, chapters: ['chapters/chapter-2.md'], to_redraft: ['chapters/chapter-2.md'] }] }
   if (url.endsWith('/threads')) return method === 'POST' ? META : { threads: [{ ...META, turns: 1 }] }
   if (url.includes('/changesets/')) return { ...CHANGE, files: [{ ...CHANGE.files[0], before: 'a', after: 'b', current: 'b' }] }
   return { ...META, turns: [TURN], changesets: [CHANGE] }
@@ -173,6 +173,34 @@ describe('planThreadStore', () => {
     vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ detail: 'Busy' }) } as Response)
     await store().updateThread(ID, { keepUpdated: false })
     expect(store().threads[0].keepUpdated).toBe(true)
+  })
+
+  describe('a review letter', () => {
+    const letter = { reviewRun: 'rev_1', chapter: 'chapters/chapter-2.md' }
+
+    it('is attached to the conversation about its chapter, and only goes along with Revise', async () => {
+      expect(await store().openPlanWithLetter({ ...letter, chapter: 'chapters/chapter-9.md' })).toBe(false)
+      expect(await store().openPlanWithLetter(letter)).toBe(true)
+      expect(store().runId).toBe(ID)
+      expect(store().letters[ID]).toEqual(letter)
+      streamed = [{ status: 'thread_done', turn: { ...TURN, mode: 'revise' } }]
+      expect(await store().sendTurn(ID, '', 'revise')).toBe(true)
+      expect(requests.find(r => r.url.endsWith('/turn'))?.body).toMatchObject({ mode: 'revise', message: '', review_run: 'rev_1' })
+      expect(store().letters[ID]).toBeUndefined()
+    })
+
+    it('stays attached when the turn did not finish', async () => {
+      await store().openPlanWithLetter(letter)
+      streamed = [{ status: 'thread_done', turn: { ...TURN, mode: 'revise', status: 'stopped' } }]
+      await store().sendTurn(ID, '', 'revise')
+      expect(store().letters[ID]).toEqual(letter)
+    })
+  })
+
+  it('needs an agent helper for a new version', async () => {
+    useSettingsStore.setState({ settings: { default_harness: 'none' } as never })
+    expect(await store().sendTurn(ID, '', 'redraft', 'chapters/chapter-2.md')).toBe(false)
+    expect(requests.some(r => r.url.endsWith('/turn'))).toBe(false)
   })
 })
 

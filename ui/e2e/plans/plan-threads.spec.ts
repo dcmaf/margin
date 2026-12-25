@@ -1,13 +1,17 @@
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, gotoApp, selectFileInSidebar, test } from '../telemetry-inspector/helpers'
 import {
   editorText,
+  enterReviewMode,
   fakeHarnessCalls,
   installFakeHarness,
   patchSettings,
   readWorkspaceFile,
   restoreSettings,
   scriptFakeHarness,
+  seedRun,
   snapshotSettings,
   useFakeHarness,
   writeWorkspaceFile,
@@ -432,4 +436,120 @@ test('a long chapter plan is flagged only when an endpoint is selected', async (
   await patchSettings({ default_harness: 'none', endpoints: [{ name: 'Local', url: 'http://127.0.0.1:9/v1', model: 'm' }], active_endpoint: 'Local' })
   await openList()
   await expect(row).toContainText(/\d+ words/)
+})
+
+const CHAPTER_2 = 'chapters/chapter-2.md'
+const OLD_VERSION = '# The letter\n\nMara opened the letter at noon and laughed at once.\n'
+const NEW_VERSION = '# The letter\n\nMara put the letter down twice before she opened it.\n'
+
+/** A finished review of chapter 2 with a letter, opened in Review mode. */
+async function openReviewWithLetter(page: Page, ws: string) {
+  seedRun(ws, 'rev_letter', CHAPTER_2, [{ id: 'iss_a', quote: 'laughed at once', diagnosis: 'She gives way too soon.' }])
+  writeWorkspaceFile(ws, 'outputs/reviews/rev_letter/summary.md', '## Verdict\n\nShe gives way at the first try.\n')
+  await gotoApp(page)
+  await selectFileInSidebar(page, 'chapter-2.md')
+  await enterReviewMode(page)
+  await page.getByTestId('review-run-picker-button').click()
+  await page.getByTestId('review-run-open-rev_letter').click()
+  await expect(page.getByTestId('review-letter-section')).toBeVisible({ timeout: 10000 })
+}
+
+test('a review letter goes into the plan, and a new version is drafted from it', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const revised = PLAN_TEXT.replace(WORDING, '1. Mara puts the letter down twice, then opens it.')
+  writeWorkspaceFile(ws, CHAPTER_2, OLD_VERSION)
+  scriptFakeHarness(ws, [
+    { reply: 'She now resists first. Ready to draft.', writes: { [PLAN]: revised } },
+    { reply: 'Written again.', writes: { [CHAPTER_2]: NEW_VERSION } },
+    { reply: 'Not a verdict' },
+  ])
+  await openReviewWithLetter(page, ws)
+  await page.getByTestId('review-letter-to-plan').click()
+  await expect(page.getByTestId('plan-letter-chip')).toContainText('Review letter on chapter-2', { timeout: 10000 })
+  await expect(page.getByTestId('plan-interview-start')).toHaveCount(0)
+  await page.getByTestId('plan-input').fill('Keep it short.')
+  await page.screenshot({ path: test.info().outputPath('letter-attached.png') })
+  await page.getByTestId('plan-send').click()
+
+  await expect(page.getByTestId('plan-reply')).toContainText('She now resists first.', { timeout: 20000 })
+  await expect(card(page)).toHaveCount(1)
+  await expect(page.getByTestId('plan-letter-chip')).toHaveCount(0)
+  expect(readWorkspaceFile(ws, PLAN)).toBe(revised)
+  expect(readWorkspaceFile(ws, CHAPTER_2)).toBe(OLD_VERSION)
+  const asked = readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-1.txt')
+  for (const part of ['She gives way at the first try.', 'She gives way too soon.', 'Keep it short.', 'outputs/drafts/chapters/chapter-2-']) {
+    expect(asked).toContain(part)
+  }
+
+  await page.getByTestId(`plan-redraft-${CHAPTER_2}`).click()
+  await expect(page.getByTestId('plan-turn-2')).toContainText('Written again.', { timeout: 30000 })
+  await expect.poll(() => editorText(page)).toContain('put the letter down twice')
+  expect(readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-2.txt')).toContain('EARLIER VERSION: `outputs/drafts/chapters/chapter-2-')
+  await page.screenshot({ path: test.info().outputPath('new-version.png') })
+
+  await reject(page).last().click()
+  await expect.poll(() => readWorkspaceFile(ws, CHAPTER_2)).toBe(OLD_VERSION)
+  await expect.poll(() => editorText(page)).toContain('laughed at once')
+})
+
+test('a letter makes a plan when the chapter has none, and can be left out again', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  writeWorkspaceFile(ws, CHAPTER_2, OLD_VERSION)
+  writeWorkspaceFile(ws, PLAN, PLAN_TEXT.replace('chapter-2.md', 'chapter-9.md'))
+  await openReviewWithLetter(page, ws)
+  // The made plan would share the other one's file name, so nothing is overwritten and the reason is shown
+  await page.getByTestId('review-letter-to-plan').click()
+  await expect(page.getByText(/already exists/i)).toBeVisible({ timeout: 10000 })
+  expect(readWorkspaceFile(ws, PLAN)).toContain('chapter-9.md')
+
+  writeWorkspaceFile(ws, 'plans/other.md', PLAN_TEXT.replace('chapter-2.md', 'chapter-9.md'))
+  rmSync(join(ws, PLAN))
+  await page.getByTestId('review-letter-to-plan').click()
+  await expect(page.getByTestId('plan-letter-chip')).toBeVisible({ timeout: 15000 })
+  expect(readWorkspaceFile(ws, PLAN)).toContain('chapter-2')
+  await page.getByRole('button', { name: 'Leave the letter out' }).click()
+  await expect(page.getByTestId('plan-letter-chip')).toHaveCount(0)
+  await expect(page.getByTestId('plan-send')).toBeDisabled()
+})
+
+test('on an endpoint the letter and new versions say that they need an agent helper', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  writeWorkspaceFile(ws, CHAPTER_2, OLD_VERSION)
+  await patchSettings({ default_harness: 'none', endpoints: [{ name: 'Local', url: 'http://127.0.0.1:9/v1', model: 'm' }], active_endpoint: 'Local' })
+  await openReviewWithLetter(page, ws)
+  await expect(page.getByTestId('review-letter-to-plan')).toBeDisabled()
+  await expect(page.getByTestId('review-letter-section')).toContainText('Needs an agent helper')
+  await chatMode(page)
+  await page.getByTestId('assist-tab-plans').click()
+  await page.getByTestId(`plan-row-${PLAN}`).click()
+  await expect(page.getByTestId('plan-needs-helper')).toContainText('A new version of a chapter that already has text needs an agent helper too.')
+  await expect(page.getByTestId(`plan-redraft-${CHAPTER_2}`)).toHaveCount(0)
+})
+
+test('an interview about a drafted chapter asks what to keep and what to leave out', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const passages = ['"Mara opened the letter": the opening. I would keep it.', 'The laugh: too soon. I would leave it out.', 'The noon light.']
+  writeWorkspaceFile(ws, CHAPTER_2, OLD_VERSION)
+  scriptFakeHarness(ws, [
+    { reply: `Two things.\n\n\`\`\`margin-interview\n${JSON.stringify({ questions: [{ question: 'What stays?', why: 'It is carried over.', passages }] })}\n\`\`\`` },
+    { reply: 'Recorded.', writes: { [PLAN]: UPDATED } },
+  ])
+  await gotoApp(page)
+  await openPlanThread(page)
+  await page.getByTestId('plan-interview-start').click()
+  const form = page.getByTestId('plan-interview')
+  await expect(form).toBeVisible({ timeout: 20000 })
+  expect(readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-1.txt')).toContain('THE EARLIER DRAFT: chapters/chapter-2.md')
+  const row = (n: number) => form.getByRole('group', { name: passages[n] })
+  await expect(page.getByTestId('plan-interview-send')).toBeDisabled()
+  await row(0).getByRole('button', { name: 'Keep' }).click()
+  await row(1).getByRole('button', { name: 'Keep' }).click()
+  await row(1).getByRole('button', { name: 'Leave out' }).click()
+  await expect(row(1).getByRole('button', { name: 'Keep' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(row(2)).toContainText('Left to the AI')
+  await page.screenshot({ path: test.info().outputPath('keep-or-leave.png') })
+  await page.getByTestId('plan-interview-finish').click()
+  await expect(card(page)).toContainText('pending', { timeout: 20000 })
+  expect(readWorkspaceFile(ws, 'outputs/e2e-fake-harness.prompt-2.txt'))
+    .toContain(`What stays?\nKeep:\n- ${passages[0]}\nLeave out:\n- ${passages[1]}\nYou decide:\n- ${passages[2]}`)
 })
