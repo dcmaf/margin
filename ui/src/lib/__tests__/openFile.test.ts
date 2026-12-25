@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { openWorkspaceFile } from '../openFile'
 import { saveCurrentFile } from '../saveFile'
 import { useEditorStore } from '../../stores/editorStore'
+import { useToastStore } from '../../stores/toastStore'
 
 const CH5 = 'chapters/0005-A_Minor_Logistical_Detour.md'
 const CH10 = 'chapters/0010-Locker_Room_Encounter.md'
@@ -128,5 +129,79 @@ describe('openWorkspaceFile', () => {
     const state = useEditorStore.getState()
     expect(state.currentFilePath).toBe(CH5)
     expect(state.content).toBe('Chapter five text.')
+  })
+
+  describe('when the file cannot be loaded', () => {
+    const INDEX = 'chapters/CHAPTERS.md'
+    const failures: [string, () => Promise<Response>][] = [
+      ['the server is not running', async () => { throw new TypeError('Failed to fetch') }],
+      ['the server fails', async () => ({ ok: false, status: 500, json: async () => ({}) }) as Response],
+      ['the file is not readable', async () => ({ ok: false, status: 404, json: async () => ({}) }) as Response],
+      ['the answer holds no text', async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response],
+    ]
+    const withIndex = (content: string) => useEditorStore.setState((s) => ({
+      openedFiles: [...s.openedFiles, { name: 'CHAPTERS.md', path: INDEX, content, originalContent: content }],
+    }))
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      useToastStore.setState({ toasts: [] })
+    })
+
+    it.each(failures)('stays on the open file and offers a retry: %s', async (_name, answer) => {
+      withIndex('')
+      globalThis.fetch = vi.fn(answer) as typeof fetch
+      expect(await openWorkspaceFile(INDEX)).toBe(false)
+      const state = useEditorStore.getState()
+      expect(state.currentFilePath).toBe(CH5)
+      expect(state.content).toBe('Chapter five text.')
+      expect(state.isDocumentLoading).toBe(false)
+
+      const [shown] = useToastStore.getState().toasts
+      expect(shown.message).toContain('CHAPTERS.md')
+      installFetch({ [INDEX]: '- 0005.md — Five' })
+      shown.action!.run()
+      await vi.waitFor(() => expect(useEditorStore.getState().currentFilePath).toBe(INDEX))
+      expect(useEditorStore.getState().content).toBe('- 0005.md — Five')
+    })
+
+    it('does not write typing into the file that did not load', async () => {
+      withIndex('')
+      globalThis.fetch = vi.fn(failures[0][1]) as typeof fetch
+      await openWorkspaceFile(INDEX)
+      const calls = installFetch()
+      useEditorStore.setState({ content: 'hm' })
+      await saveCurrentFile()
+      expect(putsTo(calls, INDEX)).toHaveLength(0)
+    })
+
+    it('does not show an old copy of an index that changed on disk', async () => {
+      withIndex('- old.md — Old')
+      globalThis.fetch = vi.fn(failures[0][1]) as typeof fetch
+      expect(await openWorkspaceFile(INDEX)).toBe(false)
+      expect(useEditorStore.getState().currentFilePath).toBe(CH5)
+    })
+
+    it('opens a file that really is empty', async () => {
+      withIndex('')
+      installFetch({ [INDEX]: '' })
+      expect(await openWorkspaceFile(INDEX)).toBe(true)
+      expect(useEditorStore.getState().content).toBe('')
+    })
+
+    it('says nothing about a load that a newer switch replaced', async () => {
+      withIndex('')
+      let fail = () => {}
+      globalThis.fetch = vi.fn((input: RequestInfo | URL) => String(input).includes('CHAPTERS')
+        ? new Promise<Response>((_, reject) => { fail = () => reject(new TypeError('Failed to fetch')) })
+        : Promise.resolve({ ok: true, json: async () => ({ files: [] }) } as Response)) as typeof fetch
+      const first = openWorkspaceFile(INDEX)
+      await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+      expect(await openWorkspaceFile(CH10)).toBe(true)
+      fail()
+      expect(await first).toBe(false)
+      expect(useEditorStore.getState().currentFilePath).toBe(CH10)
+      expect(useToastStore.getState().toasts).toHaveLength(0)
+    })
   })
 })

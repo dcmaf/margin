@@ -44,28 +44,43 @@ async function flushOutgoingFile(targetPath: string): Promise<boolean> {
   return true
 }
 
-/** Fetch the file's text if it was never loaded (manifests always re-fetch). Returns the text to show. */
-async function ensureFileContent(path: string): Promise<string | null> {
-  const file = useEditorStore.getState().openedFiles.find((f) => f.path === path)
-  if (!file) return null
-  const needsFetch = (!file.content && !file.originalContent) || isManifestPath(path)
-  if (!needsFetch) return file.content || ''
+type LoadedText = { text: string } | { problem: string }
 
-  useEditorStore.getState().setIsDocumentLoading(true)
+const SERVER_DOWN = 'Margin\'s server isn\'t answering. Check that it is running.'
+const UNREADABLE = 'It may have been moved or deleted, or it isn\'t plain text.'
+
+async function fetchFileText(path: string): Promise<LoadedText> {
   try {
     const res = await fetch(`${API_BASE}/api/workspace/files/${encodeURIComponent(path)}`, {
       signal: AbortSignal.timeout(10000),
     })
-    if (res.ok) {
-      const data = await res.json()
-      useEditorStore.getState().loadFileContent(path, data.content)
-      return data.content || ''
-    }
+    if (!res.ok) return { problem: res.status >= 500 ? SERVER_DOWN : UNREADABLE }
+    const data: { content?: unknown } = await res.json()
+    return typeof data.content === 'string' ? { text: data.content } : { problem: UNREADABLE }
   } catch (err) {
     console.error('Failed to fetch file content', err)
-    toast.error(`Could not open "${path}" — showing last known content.`)
+    return { problem: SERVER_DOWN }
   }
-  return file.content || ''
+}
+
+/** The file's text, fetched if it was never loaded (manifests always re-fetch). Null when it is not an opened file. */
+async function ensureFileContent(path: string): Promise<LoadedText | null> {
+  const file = useEditorStore.getState().openedFiles.find((f) => f.path === path)
+  if (!file) return null
+  const needsFetch = (!file.content && !file.originalContent) || isManifestPath(path)
+  if (!needsFetch) return { text: file.content || '' }
+
+  useEditorStore.getState().setIsDocumentLoading(true)
+  const loaded = await fetchFileText(path)
+  if ('text' in loaded) useEditorStore.getState().loadFileContent(path, loaded.text)
+  return loaded
+}
+
+function reportUnopened(path: string, problem: string): void {
+  toast.error(`Could not open "${path.split('/').pop()}". ${problem}`, {
+    label: 'Try again',
+    run: () => void openWorkspaceFile(path),
+  })
 }
 
 /**
@@ -74,8 +89,8 @@ async function ensureFileContent(path: string): Promise<string | null> {
  * content together. Setting `currentFilePath` alone leaves the old text in `content`, and
  * the next save writes it into the new file.
  *
- * Returns false when the path is not an opened file, an AI edit blocks leaving, the
- * outgoing save failed, or a newer switch superseded this one.
+ * Returns false when the path is not an opened file, its text could not be loaded, an AI edit
+ * blocks leaving, the outgoing save failed, or a newer switch superseded this one.
  */
 export async function openWorkspaceFile(path: string): Promise<boolean> {
   // Opening the open file is not a switch: keep its text and any AI preview. (Unless a
@@ -96,16 +111,19 @@ async function switchTo(path: string, generation: number): Promise<boolean> {
   if (!(await flushOutgoingFile(path))) return false
   if (generation !== switchGeneration) return false
 
-  const content = await ensureFileContent(path)
+  const loaded = await ensureFileContent(path)
   if (generation !== switchGeneration) return false
-  if (content === null) {
+  // Stay on the open file when this one did not load. Showing it empty, or as an old copy, would
+  // let the next save write that over the real file.
+  if (!loaded || 'problem' in loaded) {
     useEditorStore.getState().setIsDocumentLoading(false)
+    if (loaded) reportUnopened(path, loaded.problem)
     return false
   }
 
   const ws = useSettingsStore.getState().settings?.linked_workspace_dir ?? null
   useEditorStore.getState().setCurrentFilePath(path, ws)
-  useEditorStore.setState({ content, isDocumentLoading: false })
+  useEditorStore.setState({ content: loaded.text, isDocumentLoading: false })
   refreshWorkspaceStatus(true)
   return true
 }
