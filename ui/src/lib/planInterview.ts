@@ -18,14 +18,14 @@ export interface InterviewQuestion {
   passages: string[]
 }
 
-export type PassageChoice = 'keep' | 'leave'
+export type PassageChoice = 'keep' | 'leave' | 'ai'
 
 export interface InterviewAnswer {
   /** The suggested answer that was picked, or null */
   option: string | null
   /** The author's own words, alone or added to the option */
   text: string
-  /** Passages the author decided on; the others are left to the AI */
+  /** What the author marked; a passage without a choice is left to the AI, like one marked `ai` */
   choices?: Record<string, PassageChoice>
 }
 
@@ -83,13 +83,13 @@ export function answerText(answer: InterviewAnswer | undefined): string {
   return `${option}${/[.!?…]$/.test(option) ? '' : '.'} ${text}`
 }
 
-/** Keep, Leave out and undecided passages as lists, then the author's own words; empty when nothing was decided. */
+/** The passages to keep, leave out and decide about as lists, then the author's own words; empty when nothing was marked. */
 function passagesText(passages: string[], answer: InterviewAnswer | undefined): string {
-  const chosen = (choice?: PassageChoice) => passages.filter(p => answer?.choices?.[p] === choice).map(p => `- ${p}`)
+  const chosen = (choice: PassageChoice) => passages.filter(p => (answer?.choices?.[p] ?? 'ai') === choice).map(p => `- ${p}`)
   const text = answer?.text.trim() ?? ''
-  const decided = passages.some(p => answer?.choices?.[p])
-  const lists: [string, string[]][] = [['Keep', chosen('keep')], ['Leave out', chosen('leave')], ['You decide', chosen()]]
-  const parts = decided || text ? lists.filter(([, lines]) => lines.length > 0).map(([title, lines]) => `${title}:\n${lines.join('\n')}`) : []
+  const marked = passages.some(p => answer?.choices?.[p])
+  const lists: [string, string[]][] = [['Keep', chosen('keep')], ['Leave out', chosen('leave')], ['You decide', chosen('ai')]]
+  const parts = marked || text ? lists.filter(([, lines]) => lines.length > 0).map(([title, lines]) => `${title}:\n${lines.join('\n')}`) : []
   return [...parts, ...(text ? [text] : [])].join('\n')
 }
 
@@ -108,7 +108,7 @@ export function answersMessage(questions: InterviewQuestion[], answers: Record<n
 export const interviewDraftPrefix = (threadId: string) => `${threadId}#interview-`
 
 function readChoices(raw: Record<string, unknown>): Record<string, PassageChoice> {
-  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, PassageChoice] => e[1] === 'keep' || e[1] === 'leave'))
+  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, PassageChoice] => ['keep', 'leave', 'ai'].includes(String(e[1]))))
 }
 
 export function readAnswers(draft: string | undefined): Record<number, InterviewAnswer> {
