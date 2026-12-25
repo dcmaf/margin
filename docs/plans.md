@@ -113,9 +113,25 @@ If you know what a chapter should do but the plan doesn't say it yet, click **In
 - To steer the questions, type a note first, such as *ask about the ending*.
 - Answers you haven't sent are kept if you leave the conversation.
 
+**When the chapter already has a draft**, the first question lists passages from it, with **Keep** and **Leave out** beside each. Leave one unmarked to let the AI decide, and add anything it didn't list in your own words. Your choices go into the plan under *From the earlier draft*, where you can still change them. The other questions also draw on the draft, such as a beat that needs more room. After that, [write a new version](#write-a-new-version).
+
 It works for a story arc or an open topic too. Interviews need an agent harness, so **Interview me** isn't offered while an endpoint is selected. If you switch to an endpoint partway through, your answers wait until you switch back.
 
 Deleting a conversation never deletes a plan. Conversations are kept in `outputs/plans/`, which Margin's own Git setup ignores, so anything worth keeping belongs in the plan itself.
+
+### Revise the plan from a review letter
+
+When a draft has good things in it but needs a lot of work, it can be quicker to improve the plan and write the chapter again than to fix it finding by finding. Run a review that writes a letter, such as the *Developmental pass*, then click **Revise the plan** at the end of the [letter](./review-mode.md#the-letter).
+
+1. **The chapter's plan opens with the letter attached.** Margin makes a plan if the chapter has none. Type a note if you want something in particular, such as a length or where to split the chapter, then click **Revise plan**.
+2. **The AI works the letter into the plan** as a change card. It reads the chapter, the letter, the findings that are still open and what you've settled about the others. It's told to leave out points you dismissed or that argue with the plan's *Decisions*, *Must stay true* or *Ruled out*, and to say which ones it left out.
+3. **It asks what to keep and what to leave out**, in the same form as an [interview](#be-interviewed). Until you answer, the plan lists its own picks under *From the earlier draft*, marked *(your choice)*.
+4. **It asks about other choices that are yours.** If the chapter is too long, that includes whether to tighten it or split it, and at which scene break. Margin counts the words in each scene for this.
+5. **Then draft a new version**, as described [below](#write-a-new-version).
+
+If you decide to split a chapter, the AI makes a second plan for the other half. Both plans name the same earlier version, so each draft can use the passages that belong to it. Existing chapters are never renamed or moved.
+
+This needs an agent harness.
 
 ### Draft a chapter
 
@@ -137,7 +153,17 @@ A chapter that is too long as a whole is reported but not shortened. The check i
 
 The Outline needs at least one beat for an endpoint, and up to 40. If you stop an endpoint draft, the finished beats are kept.
 
-Margin won't draft over a chapter that already has text. Use Edit mode to revise it. The plan's status is yours to change afterward.
+The plan's status is yours to change afterward.
+
+#### Write a new version
+
+For a chapter that already has text, the button is **New version of** instead. The AI reads the present text as an earlier version, writes the chapter again from the plan as it is now, and carries over passages that still work, starting with those the plan lists to keep under *From the earlier draft*. What that section says to leave out stays out. To make those choices first, click **Interview me**. Where the two differ, the plan decides. The new version is [checked against the plan](#the-check-against-the-plan) like any draft.
+
+- **The chapter keeps its file name.** A second file would count as another chapter in searches, reviews and the chapter list.
+- **Rejecting the change card brings the earlier version back.**
+- Margin also keeps a copy of each version it replaces in `outputs/drafts/`, so you can still get at it after you accept. These copies aren't part of the story: searches, reviews and chats don't use them. Margin's own Git setup ignores them too, so commit the chapter first if you want the earlier version in your Git history.
+- With the content filter on, the AI can't carry over a passage it sees only as a placeholder. It writes that beat new and says so.
+- An endpoint can't do this yet. It can only draft a chapter that has no text.
 
 ### Review what changed
 
@@ -187,5 +213,5 @@ Keep your originals until you're happy with the plans. After that, update the pl
 ## Plans elsewhere in Margin
 
 - **Export**: plans are listed under **Plans** but never ticked for you, because they can give away what happens next. See [Exporting](./export.md).
-- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Plan Interview* holds the interview's questions. *Harness Draft* and *Draft Beat* cover drafting, and *Plan Check* the check of a new draft. See [Prompts](./configuration/prompts.md).
+- **Prompts**: the instructions a harness gets at the start of a planning conversation are under **Settings > Context** as *Harness Plan Thread*. *Plan Interview* holds the interview's questions. *Plan Revise* covers taking in a review letter. *Harness Draft*, *Draft Again* and *Draft Beat* cover drafting, and *Plan Check* the check of a new draft. See [Prompts](./configuration/prompts.md).
 - **Index**: `plans/PLANS.md` lists every plan, like the other folder manifests. Margin adds a line when it creates a plan; add your own line if you create a plan file by hand.

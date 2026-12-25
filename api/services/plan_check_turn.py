@@ -191,11 +191,12 @@ def _prepare(chapter: str, plan: Plan, endpoint: bool) -> _Check:
                   fail_closed(harness_private_text(endpoint)))
 
 
-def harness_check(chapter: str, plan: Plan) -> Callable[[TurnRun], AsyncIterator[Dict[str, Any]]]:
-    """The step a harness Draft turn runs after the draft is written."""
+def harness_check(chapter: str, plan: Plan, replaced: Optional[str] = None) -> Callable[[TurnRun], AsyncIterator[Dict[str, Any]]]:
+    """The step a harness Draft turn runs after the draft is written. `replaced`: the text a new version
+    was to replace, which is never checked or repaired itself."""
     async def follow_up(run: TurnRun) -> AsyncIterator[Dict[str, Any]]:
         try:
-            if not plan_draft.has_story_text(_draft_text(chapter)):
+            if not plan_draft.has_story_text(_draft_text(chapter)) or _draft_text(chapter) == replaced:
                 return                   # the agent answered instead of drafting
             run.report = plan_check.not_checked(plan_check.STOPPED)  # what stands if the page is closed meanwhile
             if run.endpoint and not run.has_bridge:

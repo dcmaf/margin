@@ -10,6 +10,7 @@ import {
   stopPlanThread,
   updatePlanThread,
   type PlanInfo,
+  type PlanLetter,
   type PlanMode,
   type PlanThreadInfo,
 } from '../lib/planThreadApi'
@@ -50,6 +51,8 @@ interface PlanThreadStoreState extends ChangeSource {
   /** The open thread's changes */
   changesets: Record<string, ChangesetManifest>
   selections: Record<string, string | null>
+  /** The review letter waiting to go into a conversation's plan */
+  letters: Record<string, PlanLetter>
   drafts: Record<string, string>
   openChangesetId: string | null
   openChangesetHunk: ChangesetHunkRef | null
@@ -67,7 +70,10 @@ interface PlanThreadStoreState extends ChangeSource {
   deleteThread: (id: string) => Promise<boolean>
   setDraft: (id: string, text: string) => void
   setSelection: (id: string, text: string | null) => void
-  /** An Interview turn may have no message. A Draft turn names its `chapter`, may have no message, and also runs on an endpoint */
+  setLetter: (id: string, letter: PlanLetter | null) => void
+  /** Opens the plan for a reviewed chapter with the review's letter attached. False when it has no plan. */
+  openPlanWithLetter: (letter: PlanLetter) => Promise<boolean>
+  /** Interview and Revise turns may have no message; Revise sends the attached letter. A Draft turn names its `chapter`, may have no message, and also runs on an endpoint */
   sendTurn: (id: string, message: string, mode: PlanMode, chapter?: string) => Promise<boolean>
   stopTurn: (id: string) => Promise<void>
   resolveChangeset: (csId: string, req: ResolveChangesetRequest) => Promise<void>
@@ -137,6 +143,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
     listError: null,
     live: {},
     selections: {},
+    letters: {},
     drafts: {},
     ...CLOSED,
 
@@ -146,7 +153,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
       loadController?.abort()
       for (const c of turnControllers.values()) c.abort()
       turnControllers.clear()
-      set({ ...CLOSED, workspaceKey: key, plans: [], threads: [], listLoaded: false, listError: null, live: {}, selections: {}, drafts: key === null ? {} : readDrafts(key) })
+      set({ ...CLOSED, workspaceKey: key, plans: [], threads: [], listLoaded: false, listError: null, live: {}, selections: {}, letters: {}, drafts: key === null ? {} : readDrafts(key) })
     },
 
     setPlansOpen: plansOpen => {
@@ -254,14 +261,34 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
 
     setSelection: (id, text) => set(s => ({ selections: { ...s.selections, [id]: text } })),
 
+    setLetter: (id, letter) => set(s => ({ letters: letter ? { ...s.letters, [id]: letter } : without(s.letters, id) })),
+
+    openPlanWithLetter: async letter => {
+      const key = get().workspaceKey
+      await get().loadList()
+      if (get().workspaceKey !== key) return true
+      if (get().listError) throw new Error(get().listError ?? '')
+      const plan = get().plans.find(p => p.status.toLowerCase() !== 'dropped' && p.chapters.includes(letter.chapter))
+      if (!plan) return false
+      await get().openPlan(plan.path)
+      const { runId } = get()
+      if (runId && get().threads.find(t => t.id === runId)?.docs.includes(plan.path)) get().setLetter(runId, letter)
+      return true
+    },
+
     sendTurn: async (id, text, mode, chapter) => {
       const harness = planHarness(useSettingsStore.getState().settings?.default_harness)
       const trimmed = text.trim()
-      const ready = mode === 'draft' ? Boolean(chapter) : Boolean(harness && (trimmed || mode === 'interview'))
+      const letter = mode === 'revise' ? get().letters[id] : undefined
+      const drafting = mode === 'draft' || mode === 'redraft'
+      const ready = drafting ? Boolean(chapter && (harness || mode === 'draft'))
+        : Boolean(harness && (trimmed || mode === 'interview' || letter))
       if (!ready || get().live[id]?.running) return false
       const key = get().workspaceKey
       const keepUpdated = get().threads.find(t => t.id === id)?.keepUpdated ?? true
-      const placeholder = mode === 'interview' ? INTERVIEW_REQUEST : `Draft ${chapter} from its plan.`
+      const placeholder = mode === 'interview' ? INTERVIEW_REQUEST
+        : letter ? `Revise the plan from the review letter on ${letter.chapter}.`
+          : mode === 'redraft' ? `Write a new version of ${chapter} from its plan.` : `Draft ${chapter} from its plan.`
       const selectedText = get().selections[id] ?? null
       const controller = new AbortController()
       turnControllers.set(id, controller)
@@ -282,6 +309,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
           mode,
           harness: harness ?? 'none',
           chapter,
+          reviewRun: letter?.reviewRun,
           selectedText,
           ...openFile,
         }, onEvent, signal),
@@ -292,6 +320,8 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
           if (event.kind === 'changeset' && event.changeset.files.some(f => f.kind !== 'modified')) scheduleFileRefresh(0)
           if (event.kind === 'done') {
             ok = event.turn?.status !== 'failed'
+            // Kept after a failed or stopped turn, so it can be sent again
+            if (letter && event.turn?.status === 'ok' && get().letters[id] === letter) get().setLetter(id, null)
             if (!get().plansOpen || get().runId !== id) patchLive(id, t => ({ ...t, unseen: t.unseen + 1 }))
           }
           patchLive(id, t => applyThreadEvent(t, event))

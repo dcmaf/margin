@@ -138,6 +138,8 @@ Letter templates (*Developmental pass*, *Line & AI-pattern edit*, *Repetition & 
 
 Margin fills the word count and repetition tallies itself and gives them to the model as facts. The *Top revisions* list is the top of Margin's own ranking, so the model never invents counts or re-ranks its findings.
 
+If the letter asks for more than you want to fix by hand, click **Revise the plan** at the end of it. That takes the letter into the chapter's plan, so you can [draft a new version](./plans.md#revise-the-plan-from-a-review-letter) that keeps the best of this one.
+
 ### The triage queue
 
 Each finding is an **issue**. The queue groups issues by letter section and sorts them by priority, then severity. Issues come in four kinds:

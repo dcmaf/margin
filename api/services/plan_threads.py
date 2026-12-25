@@ -29,7 +29,7 @@ from api.services.review_pipeline import harness_private_text
 from api.services.review_templates import render_template
 
 KEY = threads.GENERAL          # each planning thread is its own home with a single conversation
-MODES = ("discuss", "update", "draft", "interview", "answers")
+MODES = ("discuss", "update", "draft", "redraft", "revise", "interview", "answers")
 INTERVIEW_MODES = ("interview", "answers")
 INTERVIEW_REQUEST = "Interview me about this plan."
 MAX_TITLE_CHARS = 150
@@ -349,14 +349,14 @@ def message_text(meta: Dict[str, Any], mode: str, message: str, selected_text: O
 
 
 def build_prompt(meta: Dict[str, Any], mode: str, message: str, selected_text: Optional[str],
-                 active_file: Optional[str], ctx: PromptContext, draft: Optional[Callable[[bool], str]] = None):
-    """(prompt, prompt for the log, stored parts). `draft` gives a Draft turn's instructions; its argument
-    says whether the agent reads files through the content filter."""
+                 active_file: Optional[str], ctx: PromptContext,
+                 instruct: Optional[Callable[[PromptContext], str]] = None):
+    """(prompt, prompt for the log, stored parts). `instruct` gives the instructions of a turn other than
+    Discuss or Update."""
     bridge = bridge_block(ctx.endpoint) if ctx.bridge else ""
     brief = "" if ctx.resume_id else briefing(meta, ctx.turns, fail_closed(harness_private_text(ctx.endpoint)))
     since = ctx.turns[-1].get("at") if ctx.resume_id and ctx.turns else None
-    instructions = draft(ctx.bridge and ctx.endpoint) if draft else (
-        interview_instructions(mode, meta["keep_updated"]) if mode in INTERVIEW_MODES else "")
+    instructions = instruct(ctx) if instruct else ""
     text = message_text(meta, mode, message, selected_text, active_file,
                         threads.changed_since(since, include_plans=True), instructions)
     logged, parts = threads.logged_prompt(

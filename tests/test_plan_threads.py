@@ -25,6 +25,7 @@ def env(tmp_path):
         "api.routers.assist", "api.routers.plans", "api.routers.workspace", "api.routers.review_threads",
         "api.services.agent_turn", "api.services.plan_threads", "api.services.review_threads",
         "api.services.review_runs", "api.services.review_changesets", "api.services.harness_mcp",
+        "api.services.plan_draft", "api.services.draft_versions",
     )]
     patches += [patch("api.routers.assist._log_simple_assist", side_effect=e.fake_log),
                 patch("api.services.agent_turn.write_shared_session_marker"),

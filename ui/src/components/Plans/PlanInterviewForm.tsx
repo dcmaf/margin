@@ -1,12 +1,13 @@
 import { Check, Send } from 'lucide-react'
 import {
   answersMessage,
-  answerText,
   interviewDraftPrefix,
   MAX_ANSWER_CHARS,
+  questionAnswer,
   readAnswers,
   type InterviewAnswer,
   type InterviewQuestion,
+  type PassageChoice,
 } from '../../lib/planInterview'
 import type { PlanThreadInfo } from '../../lib/planThreadApi'
 import { planHarness, usePlanThreadStore } from '../../stores/planThreadStore'
@@ -14,6 +15,49 @@ import { useSettingsStore } from '../../stores/settingsStore'
 
 const NO_ANSWER: InterviewAnswer = { option: null, text: '' }
 const SEND_BUTTON = 'flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer'
+
+const CHOICES: { id: PassageChoice; label: string }[] = [{ id: 'keep', label: 'Keep' }, { id: 'leave', label: 'Leave out' }]
+
+/** Keep or Leave out beside each passage. Neither leaves it to the AI, and clicking a choice again takes it back. */
+function Passages({ passages, answer, onChange }: {
+  passages: string[]
+  answer: InterviewAnswer
+  onChange: (answer: InterviewAnswer) => void
+}) {
+  const choose = (passage: string, choice: PassageChoice) => {
+    const rest = Object.fromEntries(Object.entries(answer.choices ?? {}).filter(([p]) => p !== passage))
+    onChange({ ...answer, choices: answer.choices?.[passage] === choice ? rest : { ...rest, [passage]: choice } })
+  }
+  return (
+    <ul className="flex flex-col gap-1">
+      {passages.map(passage => {
+        const chosen = answer.choices?.[passage]
+        return (
+          <li key={passage} className="flex flex-col gap-1 px-2 py-1.5 rounded-[6px] border border-[var(--border-subtle)] text-[11px] leading-relaxed text-[var(--text)]">
+            <span className={chosen === 'leave' ? 'text-[var(--text-muted)] line-through' : ''}>{passage}</span>
+            <span role="group" aria-label={passage} className="flex items-center gap-1">
+              {CHOICES.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={chosen === id}
+                  onClick={() => choose(passage, id)}
+                  className={`flex items-center gap-1 px-1.5 py-px rounded border text-[10.5px] cursor-pointer transition-colors ${chosen === id
+                    ? 'border-[var(--accent-brown)] bg-[var(--bg-hover)] text-[var(--text-heading)]'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent-brown)]'}`}
+                >
+                  {chosen === id && <Check aria-hidden className="w-2.5 h-2.5 text-[var(--accent-brown)]" />}
+                  {label}
+                </button>
+              ))}
+              {!chosen && <span className="text-[10px] text-[var(--text-muted)]">Left to the AI</span>}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 function Question({ index, question, answer, onChange }: {
   index: number
@@ -26,6 +70,7 @@ function Question({ index, question, answer, onChange }: {
     <div role="group" aria-labelledby={labelId} data-testid={`plan-interview-question-${index}`} className="flex flex-col gap-1">
       <p id={labelId} className="text-[11.5px] leading-relaxed font-medium text-[var(--text-heading)]">{index + 1}. {question.question}</p>
       {question.why && <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">{question.why}</p>}
+      {question.passages.length > 0 && <Passages passages={question.passages} answer={answer} onChange={onChange} />}
       {question.options.map(option => {
         const picked = answer.option === option
         return (
@@ -49,7 +94,7 @@ function Question({ index, question, answer, onChange }: {
         aria-label={`Your own answer to question ${index + 1}`}
         value={answer.text}
         onChange={e => onChange({ ...answer, text: e.target.value })}
-        placeholder={answer.option ? 'Add to this…' : question.options.length > 0 ? 'Or in your own words…' : 'Your answer…'}
+        placeholder={question.passages.length > 0 ? 'Anything else to keep or leave out…' : answer.option ? 'Add to this…' : question.options.length > 0 ? 'Or in your own words…' : 'Your answer…'}
         className="w-full resize-y px-2 py-1 rounded-[6px] border border-[var(--border-subtle)] focus:border-[var(--text-muted)] bg-transparent text-[11px] leading-relaxed text-[var(--text-heading)] placeholder:text-[var(--text-muted)] outline-none"
       />
     </div>
@@ -64,7 +109,7 @@ export function PlanInterviewForm({ info, turn, questions }: { info: PlanThreadI
   const sendTurn = usePlanThreadStore(s => s.sendTurn)
   const hasHelper = useSettingsStore(s => planHarness(s.settings?.default_harness) !== null)
   const answers = readAnswers(draft)
-  const answered = questions.filter((_, i) => answerText(answers[i])).length
+  const answered = questions.filter((q, i) => questionAnswer(q, answers[i])).length
 
   const send = async (finish: boolean) => {
     const sent = await sendTurn(info.id, answersMessage(questions, answers, finish), 'answers')
