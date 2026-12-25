@@ -7,7 +7,7 @@ Status: design agreed, 2026-12-24. Steps 1a, 1b, 2a, 3 and 4 are built (see [Bui
 Four changes, in build order:
 
 1. **One prompt per suggestion.** The review only finds problems. Each finding the author will see then gets its own prompt, which can also answer "cut this" or "this needs a discussion".
-2. **Risk labels and batch apply.** Fixes that can't change what the story says are collected behind one **Apply** button. Everything else stays the author's decision.
+2. **Risk labels and batch apply.** Low and Medium fixes are listed in one window, before and after, and the ticked ones are applied together. Only fixes that can't change what the story says start ticked. High-risk fixes are still handled one at a time.
 3. **A draft check against the plan.** A separate check compares a new draft with its plan and fixes clear breaches before the author reads it.
 4. **Saving rulings to the plan.** When the author settles a point about the story in a thread, one click records it where later drafts and reviews will read it.
 
@@ -151,8 +151,8 @@ This uses more tokens: up to 12 prompts for a full review instead of one. Forks 
 
 | Level | What it covers | What Margin does |
 |---|---|---|
-| **Low** | Grammar and typos, stock phrases, filler, and cuts of narration that restates something right beside it | Preselects it for **Apply** |
-| **Medium** | Rhythm, voice, new images, any dialogue, fact fixes with a clear source, and cuts of something said earlier in the same scene | Shows the fix; the author accepts or rejects it |
+| **Low** | Grammar and typos, stock phrases, filler, and cuts of narration that restates something right beside it | Lists it in **Review fixes**, ticked |
+| **Medium** | Rhythm, voice, new images, any dialogue, fact fixes with a clear source, and cuts of something said earlier in the same scene | Lists it in **Review fixes**, unticked, with the reason for its level |
 | **High** | Motive, emotional logic, pacing, structure, who knows what, explicit passages, the chapter's ending, cuts of something from an earlier scene or chapter, and anything in another file | Opens as a discussion |
 
 ### How a fix gets its level
@@ -197,17 +197,47 @@ Margin measures this from the text, using the paragraphs and scene breaks in the
 
 ### Applying a batch
 
-1. When suggestions are ready, the queue shows **Apply 6 low-risk fixes**.
-2. It opens a list with each fix before and after, all ticked. The author unticks any they don't want.
-3. **Apply** writes them together. A card then lists them, each with **Undo**.
+#### What the labels showed
+
+The first full line edit with labels had 22 suggestions: 2 Low, 13 Medium and 7 High. The author applied both Low fixes and 10 of the 13 Medium ones without opening a thread. So a button for Low fixes alone would have saved two clicks, and left the Medium fixes to be accepted one by one.
+
+Loosening the rules isn't the answer. One Medium fix the model called a stock phrase put in a new story detail, and one it called grammar brought in a fact from elsewhere. Both were worth reading first. So Medium fixes join the list, but the author ticks them.
+
+#### The Review fixes window
+
+**Review fixes (15)** sits above the queue and counts the Low and Medium fixes that are ready. It opens a wide window over the editor, because the panel is too narrow to compare wording. The fixes are in story order, and each row shows:
+
+- a tick box: Low starts ticked, Medium doesn't
+- the paragraph number, the kind of fix, and the risk label with its reason
+- the change in one line, with cuts struck through, new words highlighted and a few words around them
+- why the review raised it, and for restated text, the words that already say it
+- **Discuss**, which closes the window and opens the issue's thread
+
+High-risk fixes aren't listed. The window says how many are left in the queue. Wording is changed in the queue or a thread, not here.
+
+#### Seeing a fix in context
+
+One line is enough for a typo, but not for judging rhythm or a cut. Pointing at a row opens a pop-up with the passage as it will read:
+
+- **The whole paragraph with the fix in place,** marked as in the row, and the paragraph before and after it. The issue popover shows one sentence each side, which is too little for a rhythm fix. The pop-up scrolls if they are long.
+- **For restated text, the words that already say it are highlighted** too. If they are outside those paragraphs, they are quoted below with their paragraph number.
+- **Other ticked fixes in those paragraphs** are shown as they will read, so that neighbouring fixes are judged together.
+
+It works like the queue's pop-ups: it opens beside the row after a short pause, stays open while the pointer is in it, and its text can be selected. It also opens when a row gets keyboard focus, and Esc closes it without closing the window. The text comes from the open editor, so unsaved edits are included. If the passage can't be found, the row says so and can't be ticked.
+
+Clicking a row also scrolls the chapter to the passage behind the window.
+
+#### Applying
+
+**Apply 6 fixes** writes the ticked ones together. The window then lists what was applied, each with **Undo**, and anything skipped, with the reason. The same list stays in the review panel as one card. Unticked fixes stay in the queue; nothing is dismissed.
 
 Undo needs care, because Margin compares and merges text by paragraph:
 
-- **One fix per paragraph in each batch.** Undoing one of two fixes in a paragraph would undo both. The second fix waits for the next batch.
+- **One fix per paragraph in each batch.** Undoing one of two fixes in a paragraph would undo both. Ticking one holds the other back, with a note, and it is offered again afterwards. Of two Low fixes in a paragraph, the higher-ranked one starts ticked.
 - **One changeset per fix**, linked by a shared `batch_id` and shown as a single card. Each keeps its own issue, so statuses, history and "settled earlier" work as they do now.
 - **Undo checks for later edits.** Margin protects newer text only while a change is still undecided. If a paragraph has been edited since an applied fix, Undo stops and shows both versions instead of restoring the old one.
 
-The batch saves the open file first and takes the same write queue as thread edits. A fix whose passage has changed is skipped and listed. If writing fails partway, the card shows exactly which fixes were applied.
+The batch saves the open file first and takes the same write queue as thread edits. Each fix's level is worked out again just before it is written. One that has risen since the window opened is skipped and listed, and so is one whose passage has changed. If writing fails partway, the card shows exactly which fixes were applied.
 
 ### Automatic, later
 
@@ -223,11 +253,14 @@ I'd only offer *Automatic* after at least 40 low-risk fixes over two or more cha
 | `review_changesets.py` | `batch_id`, and a check for later edits before undoing. |
 | `review_threads.py` router | A batch apply route that takes issue ids and returns what was applied and skipped. |
 | Issue fields | `risk`, `risk_reasons`, `risk_override`. |
-| Queue | Risk label, filter, batch list and batch card. |
+| Queue | Risk label and filter, **Review fixes**, and the card for an applied batch. |
+| `ReviewFixesModal.tsx` (new) | The window: rows, ticks, Apply and the results. |
+| `fixContext.ts` (new) | Pure function: chapter text, a fix and the other ticked fixes in; the marked paragraphs for a row and its pop-up out. |
 
 ### Measure
 
 - Low-risk fixes unticked, undone or edited afterwards.
+- Medium fixes ticked in the window, and how many of those are undone. Many undos would mean the window makes it too easy to agree.
 - Medium and High fixes accepted without changes. If a kind of fix is nearly always accepted, it may belong a level lower.
 - Clicks and messages per resolved finding.
 
@@ -370,8 +403,8 @@ Each step can be its own pull request and is useful alone.
 | **1a** (built) | One prompt per finding, cuts, `discuss` and the code checks, for harnesses | Clearly more first suggestions are used on a real chapter |
 | **1b** (built) | The endpoint path, and sending only explicit passages to it | A mixed chapter no longer waits on the endpoint for ordinary passages |
 | **2a** (built) | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
-| **2b** | Batch apply and undo | |
-| **3** | The draft check | |
+| **2b** | The Review fixes window with its pop-up, batch apply and undo | |
+| **3** (built) | The draft check | |
 | **4** (built) | Rulings: the card first, then reading them in reviews | |
 
 2a comes before 2b so that the labels can be compared with real decisions before anything relies on them.
@@ -380,7 +413,8 @@ Each step can be its own pull request and is useful alone.
 
 - **Suggestions:** each action is parsed; cuts can be accepted and reverted; a repeated phrase triggers one retry; one failed worker doesn't affect the others; Stop keeps finished work; explicit passages never reach a harness; older runs still load.
 - **Risk:** a table of fixes with their expected level, including each rule that raises it; restated text beside the original, elsewhere in the scene, in an earlier scene, and with a quote that isn't in the story; and a check that no input can lower a level.
-- **Batch:** two fixes in one paragraph are split across batches; each fix can be undone on its own; Undo never overwrites a later edit; a changed passage is skipped.
+- **Batch:** only Low fixes start ticked, and High ones are never listed; a fix whose level has risen is skipped; two fixes in one paragraph are split across batches; each fix can be undone on its own; Undo never overwrites a later edit; a changed passage is skipped.
+- **Context pop-up:** it shows the paragraph with the fix in place and its neighbours, including at the start and end of a chapter; the restated words are marked, or quoted when they are further away; unsaved edits are included; it works from the keyboard.
 - **Draft check:** a planted breach is found and repaired; only broken passages change; a failed check keeps the draft; everything lands in one changeset.
 - **Rulings:** nothing is written without a click; a line goes in the right section and can be undone; reviews get the rulings but no other plan text.
 - **End to end:** review, apply a batch, undo one fix, save a ruling, then review again. This uses the isolated workspace and mocked AI responses.
@@ -392,7 +426,7 @@ Whether suggestions are *better* can't be tested with mocks. For step 1a, I'd ru
 | Risk | Response |
 |---|---|
 | A low-risk fix changes meaning after all | Code rules raise the level, every fix is shown before and after, and each can be undone |
-| Batches make it easy to stop reading | The list shows the actual text, and batches contain only low-risk fixes |
+| Batches make it easy to stop reading | The list shows the actual text and its context, only low-risk fixes start ticked, and high-risk ones are never listed |
 | Separate prompts produce fixes that don't fit together | Each sees the other findings in its paragraph, and a batch takes one fix per paragraph |
 | Higher token use, or hitting plan limits partway | Few workers, queue order, and unfinished findings keep **Write suggestion** |
 | The draft check makes prose cautious or mechanical | It checks only what the plan states, with one repair round |
@@ -417,3 +451,8 @@ Agreed with the author on 2026-12-24:
 3. **The Low group is grammar, stock phrases, filler and cuts of restated text,** the last only when both occurrences sit together. Restating something from an earlier scene is High.
 4. **The draft check repairs once on a harness,** and only reports on an endpoint.
 5. **Reviews read rulings by default,** from *Must stay true* and *Ruled out* only. This is narrower than the **Use story plan** option in the [planning threads design](./planning-threads.md), which stays off by default.
+
+Added on 2026-12-24, after the first full review with risk labels:
+
+6. **Medium fixes are listed with the Low ones, but start unticked.** High ones stay in the queue.
+7. **Pointing at a fix shows it in context,** with the paragraphs around it.
