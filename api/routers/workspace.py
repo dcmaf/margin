@@ -1066,6 +1066,8 @@ def update_input_file(path: str, req: UpdateFileRequest):
 def rename_input_file(path: str, req: RenameFileRequest):
     try:
         decoded_path = urllib.parse.unquote(path)
+        from api.services.plan_rename import follow_rename, refuse_while_undecided
+        refuse_while_undecided(storage, decoded_path.replace("\\", "/"), req.name)
         res = storage.rename_input_file(decoded_path, req.name)
         new_path = res.get("path") if isinstance(res, dict) else None
         if new_path and new_path != decoded_path:
@@ -1073,6 +1075,9 @@ def rename_input_file(path: str, req: RenameFileRequest):
             record_rename_in_changesets(decoded_path, new_path)
             from api.services.plan_threads import record_rename
             record_rename(decoded_path, new_path)
+            followed = follow_rename(storage, decoded_path.replace("\\", "/"), new_path)
+            res["updated_plans"] = list(dict.fromkeys([*res["updated_plans"], *followed.pop("updated_plans")]))
+            res["follow_up"] = followed
         return res
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))

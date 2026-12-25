@@ -12,6 +12,7 @@ import type {
 } from './reviewApi'
 import { ENDPOINT_TIERS, scopeToApi } from './reviewApi'
 import { isRecord, readEnum, readNumber, type JsonRecord } from './reviewJson'
+import { selectedPart } from './tableSelection'
 
 /**
  * Pure logic behind the Review scope row (design 9.1): per-template preferences, scene
@@ -303,10 +304,8 @@ export function availabilityTooltip(template: ReviewTemplateInfo): string {
 /** The editor's selected text (for the Selection scope), or null when nothing is selected. */
 export function editorSelectionText(editor: Editor | null | undefined): string | null {
   if (!editor || editor.isDestroyed) return null
-  const { from, to } = editor.state.selection
-  if (from === to) return null
-  const text = editor.state.doc.textBetween(from, to, '\n')
-  return text.trim() ? text : null
+  const { empty, text } = selectedPart(editor.state, '\n')
+  return !empty && text.trim() ? text : null
 }
 
 // ── Capability chip ──────────────────────────────────────────────

@@ -31,6 +31,7 @@ import { beginAiRun, endAiRun, isOnRunFile } from '../lib/aiRunGuard'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { HarnessIcon } from './HarnessIcon'
 import { saveCurrentFile } from '../lib/saveFile'
+import { crossesCells, cursorText, ONE_CELL_ONLY, outputFor, selectedPart } from '../lib/tableSelection'
 import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
 import { AssistTelemetryModal, type AssistLogEntry } from './AssistTelemetryModal'
 import { ReviewPanel } from './Review/ReviewPanel'
@@ -1107,6 +1108,10 @@ export function SimpleAssist() {
     const { text: typedInstruction, refPaths, selection: domSelection } = getInputData(inputEl)
     const currentInstruction = typedInstruction || (agreedText ? APPLY_AGREED_TEXT : '')
     if (!currentInstruction) return
+    if (harness === 'none' && domSelection && crossesCells(activeEditor.state.doc, domSelection.from, domSelection.to)) {
+      setNoticeText(ONE_CELL_ONLY)
+      return
+    }
 
     // Pre-flight AI query save trigger
     await saveCurrentFile({ force: true })
@@ -1171,17 +1176,7 @@ export function SimpleAssist() {
       if (localHasSelection) {
         body.selected_text = selectionText
       } else if (!agreedText) { // the reply says where its change goes, so the cursor would only mislead
-        const doc = activeEditor.state.doc
-        let cursorParagraphText = ''
-        doc.forEach((node, offset) => {
-          if (node.type.name === 'paragraph' || node.type.name === 'heading') {
-            const from = offset
-            const to = offset + node.nodeSize
-            if (anchorPosition >= from && anchorPosition < to) {
-              cursorParagraphText = node.textContent
-            }
-          }
-        })
+        const cursorParagraphText = cursorText(activeEditor.state.doc, anchorPosition, content)
         if (cursorParagraphText) {
           body.cursor_paragraph_text = cursorParagraphText
         }
@@ -1283,10 +1278,11 @@ export function SimpleAssist() {
               // never create a pending diff/highlight for it. A blank saved
               // file (has path) still gets the normal diff flow.
               const filePathAtApply = useEditorStore.getState().currentFilePath
+              const inserted = outputFor(liveEditor.state.doc, startPos, output)
               if (!filePathAtApply) {
                 let chain = liveEditor.chain()
                 chain = chain.deleteRange({ from: startPos, to: currentEndPos })
-                chain = chain.insertContentAt(startPos, output)
+                chain = chain.insertContentAt(startPos, inserted)
                 chain.run()
                 liveEditor.commands.setTextSelection(startPos + output.length)
                 const storage = liveEditor.storage as unknown as MarkdownStorage
@@ -1306,7 +1302,7 @@ export function SimpleAssist() {
 
                 let chain = liveEditor.chain()
                 chain = chain.deleteRange({ from: startPos, to: currentEndPos })
-                chain = chain.insertContentAt(startPos, output)
+                chain = chain.insertContentAt(startPos, inserted)
                 chain.run()
 
                 const afterSize = liveEditor.state.doc.content.size
@@ -1960,12 +1956,11 @@ export function SimpleAssist() {
     const liveEditor = useEditorStore.getState().editor || editor
     if (!liveEditor || liveEditor.isDestroyed || !liveEditor.state) return
 
-    const { doc, selection } = liveEditor.state
-    const { from, to, empty } = selection
+    const { doc } = liveEditor.state
+    const { from, to, empty, text } = selectedPart(liveEditor.state)
 
     // 1. If an active selection already exists in the document:
     if (!empty) {
-      const text = doc.textBetween(from, to, ' ')
       setPendingEditSelection({ from, to, text })
       liveEditor.commands.setPromptSelectionHighlight(from, to)
       return

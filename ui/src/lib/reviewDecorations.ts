@@ -13,12 +13,14 @@
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import {
+  type DiffHunk,
   type ReviewState,
   decisionFor,
 } from './diffReview'
 import { diffSequences } from './sequence'
 import { wordDiff, type CharRange } from './wordDiff'
 import { blockKind, normalizePlain, plainBlockText, splitParas, type BlockKind } from './markdownPlain'
+import { tableStartsAt } from './tableMarkdown'
 
 export interface ReviewDecorationHandlers {
   onDecide: (hunkId: string, decision: 'accepted' | 'rejected') => Promise<void> | void
@@ -27,13 +29,35 @@ export interface ReviewDecorationHandlers {
   onDecideGroup?: (groupKey: string, decision: 'accepted' | 'rejected') => Promise<void> | void
 }
 
-/** Find a hunk by normalized plain text of its current or base lines. */
-export function findHunkIdByGroupKey(review: ReviewState, groupKey: string): string | undefined {
+const plainOfLines = (lines: string[]) => normalizePlain(plainBlockText(lines.join('\n')))
+
+/** Group key of a table that was there before: its first line in the base, which edits don't move.
+ *  Normalized text never holds a line break, so it can't be mistaken for one. */
+const TABLE_KEY = 'table\n'
+
+/** Hunks that change lines of the base table at `start`. A hunk is often one row, and a table can hold several. */
+function hunksInTable(hunks: DiffHunk[], start: number, end: number): DiffHunk[] {
+  return hunks.filter((h) => h.baseStart < h.baseEnd
+    ? h.baseStart < end && h.baseEnd > start
+    // Rows added inside the table or right under it
+    : h.baseStart > start && h.baseStart <= end && h.currentLines[0].trim() !== '')
+}
+
+/** Whether a hunk adds a whole table, on its own or with other paragraphs. */
+const addsTable = (h: DiffHunk, tableNorm: string) =>
+  h.currentLines.some((_, i) => tableStartsAt(h.currentLines, i)) && plainOfLines(h.currentLines).includes(tableNorm)
+
+/** The hunks behind a group: those of its table, or the one with the group's plain text in its current or base lines. */
+export function findHunkIdsByGroupKey(review: ReviewState, groupKey: string): string[] {
+  if (groupKey.startsWith(TABLE_KEY)) {
+    const start = Number(groupKey.slice(TABLE_KEY.length))
+    const table = baselineParas(review.baseContent).find((p) => p.start === start)
+    return table ? hunksInTable(review.hunks, table.start, table.end).map((h) => h.id) : []
+  }
   const norm = normalizePlain(groupKey)
-  const plainOfLines = (lines: string[]) => normalizePlain(plainBlockText(lines.join('\n')))
-  return review.hunks.find((h) =>
-    plainOfLines(h.currentLines) === norm || plainOfLines(h.baseLines) === norm
-  )?.id
+  const hunk = review.hunks.find((h) => plainOfLines(h.currentLines) === norm || plainOfLines(h.baseLines) === norm)
+    ?? review.hunks.find((h) => addsTable(h, norm))
+  return hunk ? [hunk.id] : []
 }
 
 export interface CurrentBlock {
@@ -42,12 +66,28 @@ export interface CurrentBlock {
   text: string
   /** PM position of each char in `text` (separators map to their boundary). */
   charPos: number[]
+  isTable: boolean
 }
 
 interface BaselinePara {
-  src: string
   plain: string
   kind: BlockKind
+  /** Its lines in the base, `end` not included */
+  start: number
+  end: number
+}
+
+function baselineParas(baseContent: string): BaselinePara[] {
+  let at = 0
+  let line = 0
+  return splitParas(baseContent).map((src) => {
+    const found = baseContent.indexOf(src, at)
+    line += baseContent.slice(at, found).split('\n').length - 1
+    const start = line
+    line += src.split('\n').length - 1
+    at = found + src.length
+    return { plain: plainBlockText(src), kind: blockKind(src), start, end: line + 1 }
+  })
 }
 
 export function collectBlock(node: PMNode, pos: number): CurrentBlock {
@@ -78,7 +118,7 @@ export function collectBlock(node: PMNode, pos: number): CurrentBlock {
     })
   }
   walk(node, pos)
-  return { pos, endPos: pos + node.nodeSize, text: out.text, charPos: out.charPos }
+  return { pos, endPos: pos + node.nodeSize, text: out.text, charPos: out.charPos, isTable: node.type.name === 'table' }
 }
 
 function collectBlocks(doc: PMNode): CurrentBlock[] {
@@ -107,7 +147,7 @@ function appendSpannedText(parent: HTMLElement, text: string, ranges: CharRange[
   if (cursor < text.length) parent.appendChild(document.createTextNode(text.slice(cursor)))
 }
 
-export function ghostElement(para: BaselinePara, removedRanges: CharRange[]): HTMLElement {
+export function ghostElement(para: Pick<BaselinePara, 'plain' | 'kind'>, removedRanges: CharRange[]): HTMLElement {
   const root = document.createElement('div')
   root.className = 'review-ghost'
   root.setAttribute('contenteditable', 'false')
@@ -214,14 +254,10 @@ export function buildReviewDecorations(
 ): DecorationSet {
   const decorations: Decoration[] = []
   const currentBlocks = collectBlocks(doc)
-  const baselineParas: BaselinePara[] = splitParas(review.baseContent).map((src) => ({
-    src,
-    plain: plainBlockText(src),
-    kind: blockKind(src),
-  }))
+  const baseParas = baselineParas(review.baseContent)
 
   // Trim equal prefix/suffix blocks so the LCS only sees the changed middle.
-  const baseNorm = baselineParas.map((p) => normalizePlain(p.plain))
+  const baseNorm = baseParas.map((p) => normalizePlain(p.plain))
   const curNorm = currentBlocks.map((b) => normalizePlain(b.text))
   let prefix = 0
   while (
@@ -238,7 +274,7 @@ export function buildReviewDecorations(
     curEnd--
   }
 
-  const baseMid = baselineParas.slice(prefix, baseEnd)
+  const baseMid = baseParas.slice(prefix, baseEnd)
   const curMid = currentBlocks.slice(prefix, curEnd)
   if (baseMid.length === 0 && curMid.length === 0) {
     return DecorationSet.empty
@@ -259,7 +295,6 @@ export function buildReviewDecorations(
   // align 1:1 — e.g. two line-hunks inside one paragraph block). Decisions
   // are honored per block, never by skipping a whole group.
   const usedHunks = new Set<string>()
-  const plainOfLines = (lines: string[]) => normalizePlain(plainBlockText(lines.join('\n')))
   const findHunkForCurrent = (blockNorm: string) =>
     review.hunks.find((h) =>
       !usedHunks.has(h.id)
@@ -297,9 +332,17 @@ export function buildReviewDecorations(
     }
   }
 
+  /** The undecided hunks of a base table, or null when all of them are decided. Unmatched rows (just edited) give none. */
+  const pendingInTable = (table: BaselinePara): string[] | null => {
+    const inside = hunksInTable(review.hunks, table.start, table.end)
+    inside.forEach((h) => usedHunks.add(h.id))
+    const pending = inside.filter((h) => isPending(h.id)).map((h) => h.id)
+    return inside.length > 0 && pending.length === 0 ? null : pending
+  }
+
   for (const op of ops) {
     if (op.tag === 'equal') continue
-    const groupBase = baselineParas.slice(prefix + op.i1, prefix + op.i2)
+    const groupBase = baseParas.slice(prefix + op.i1, prefix + op.i2)
     const groupCur = currentBlocks.slice(prefix + op.j1, prefix + op.j2)
     const groupHunkIds: string[] = []
 
@@ -321,6 +364,18 @@ export function buildReviewDecorations(
       const bp = groupBase[k]
       const cb = groupCur[k]
       if (normalizePlain(bp.plain) === normalizePlain(cb.text)) continue
+      if (bp.kind === 'table') {
+        const pending = pendingInTable(bp)
+        if (!pending) continue
+        const changes = wordDiff(bp.plain, cb.text)
+        groupDecorated = true
+        pushGhost(bp, cb.pos, changes.removed)
+        addWordMarks(cb, changes)
+        groupHunkIds.push(...pending)
+        for (const id of pending) queueAction(textEndOf(cb), true, id)
+        if (pending.length === 0) queueGroupAction(textEndOf(cb), true, `${TABLE_KEY}${bp.start}`)
+        continue
+      }
       const hunk = findHunkForCurrent(normalizePlain(cb.text)) ?? findHunkForBase(normalizePlain(bp.plain))
       if (hunk) {
         usedHunks.add(hunk.id)
@@ -340,7 +395,8 @@ export function buildReviewDecorations(
     // Extra current blocks (pure insertions): word marks only.
     for (let k = pairCount; k < groupCur.length; k++) {
       const cb = groupCur[k]
-      const hunk = findHunkForCurrent(normalizePlain(cb.text))
+      const norm = normalizePlain(cb.text)
+      const hunk = findHunkForCurrent(norm) ?? (cb.isTable ? review.hunks.find((h) => addsTable(h, norm)) : undefined)
       if (hunk) {
         usedHunks.add(hunk.id)
         if (!isPending(hunk.id)) continue
@@ -357,6 +413,14 @@ export function buildReviewDecorations(
       ? groupCur[groupCur.length - 1].endPos
       : (currentBlocks[prefix + op.j1]?.pos ?? doc.content.size)
     for (let k = pairCount; k < groupBase.length; k++) {
+      if (groupBase[k].kind === 'table') {
+        const pending = pendingInTable(groupBase[k])
+        if (!pending) continue
+        groupHunkIds.push(...pending)
+        groupDecorated = true
+        pushGhost(groupBase[k], anchorPos, [])
+        continue
+      }
       const hunk = findHunkForBase(normalizePlain(groupBase[k].plain))
       if (hunk) {
         usedHunks.add(hunk.id)

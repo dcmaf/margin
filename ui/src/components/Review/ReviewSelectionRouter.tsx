@@ -6,6 +6,7 @@ import { useReviewIssueStore, type ReviewIssue } from '../../stores/reviewIssueS
 import { GENERAL_THREAD, QUEUE_VIEW, useThreadStore } from '../../stores/threadStore'
 import { createIssueFromSelection } from '../../lib/reviewThreadApi'
 import { adhocIssueTitle, findOverlappingIssue, selectionAnchor, threadTabLabel, ANCHOR_CONTEXT_CHARS } from '../../lib/threadRouting'
+import { selectedPart } from '../../lib/tableSelection'
 import { toast } from '../../stores/toastStore'
 
 /** Selections shorter than this are cursor slips, not passages. */
@@ -19,9 +20,8 @@ interface EditorSelection {
 
 function readSelection(editor: Editor): EditorSelection | null {
   if (editor.isDestroyed) return null
-  const { from, to } = editor.state.selection
+  const { from, to, text } = selectedPart(editor.state, '\n')
   if (to - from < MIN_SELECTION_CHARS) return null
-  const text = editor.state.doc.textBetween(from, to, '\n')
   return text.trim().length >= MIN_SELECTION_CHARS ? { from, to, text } : null
 }
 

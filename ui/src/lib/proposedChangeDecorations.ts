@@ -54,7 +54,7 @@ function removedWords(text: string): HTMLElement {
 function ghost(unit: SourceUnit, pos: number): Decoration {
   // A list item's old text is drawn inside its own item, so it needs no bullet of its own
   const kind = unit.kind === 'list' || unit.kind === 'blockquote' ? 'paragraph' : unit.kind
-  const el = ghostElement({ src: unit.text, plain: unit.text, kind }, [])
+  const el = ghostElement({ plain: unit.text, kind }, [])
   return Decoration.widget(pos, el, { side: -1, ignoreSelection: true })
 }
 
@@ -88,12 +88,21 @@ function reviewButton(hunk: ProposedHunk, onReview: ReviewProposedChange): HTMLE
   return el
 }
 
+/** A block's start, or its table's when it is the first cell: what was removed above a table isn't drawn in it. */
+function outsideTable(doc: PMNode, pos: number): number {
+  const $pos = doc.resolve(pos)
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    if ($pos.node(depth).type.name === 'table') return pos === $pos.start(depth) + 2 ? $pos.before(depth) : pos
+  }
+  return pos
+}
+
 function hunkDecorations(doc: PMNode, blocks: CurrentBlock[], keys: string[], hunk: ProposedHunk, onReview: ReviewProposedChange): Decoration[] {
   const place = locateHunk(keys, hunk)
   if (!place) return []
   const now = blocks.slice(place.from, place.to)
   const next = blocks[place.to]
-  const gap = now.length > 0 ? now[now.length - 1].endPos : next?.pos ?? doc.content.size
+  const gap = now.length > 0 ? now[now.length - 1].endPos : next ? outsideTable(doc, next.pos) : doc.content.size
   const out: Decoration[] = []
   for (const op of diffSequences(hunk.before.map(u => u.key), now.map(b => unitKey(b.text)))) {
     if (op.tag === 'equal') continue

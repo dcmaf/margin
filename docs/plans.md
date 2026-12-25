@@ -74,8 +74,23 @@ A name without a folder is looked for in `chapters/`, and `.md` is added if you 
 
 When you rename a chapter from the file sidebar, Margin updates the **Chapters** line of every plan that names it, keeping the form you wrote it in (`chapter-12` becomes `chapter-12-the-river`). The plan then shows as changed, so you can see the update. A plan with unsaved edits in the editor keeps your edits, and saving it replaces Margin's update, so fix the line yourself in that case.
 
+If the chapter's number changed, Margin also lists the lines in your plans that still use the old one, so you can choose which to update.
+
 Margin doesn't guess otherwise. If you planned `chapter-12` but created the chapter as a new file called `chapter-12-the-river.md`, update the **Chapters** line yourself, or Margin won't connect the plan to that chapter. Renaming or moving a whole folder doesn't update plans either.
 :::
+
+### Renaming a plan
+
+Rename a plan from the file sidebar, for example to make room for a new chapter. When `0208-plan.md` becomes `0209-plan.md`, Margin updates what can only mean that plan:
+
+- its name wherever another plan mentions it, including the story arc
+- its own title and **Chapters** line, and its line in `PLANS.md`. If you've written your own summary there, it's left alone.
+
+Then it lists the other lines in your plans that use the old number, such as *the bell rings in 0208*, with the change marked. Untick any that mean something else, or choose **Leave as they are**. Lines that start with a date begin unticked, because they usually record how things were at the time.
+
+If the chapter has already been written, the plan stays with it and Margin tells you. Rename the chapter as well if it should move. Margin looks only in `plans/`, so mentions in chapters or your own notes don't change, and neither do the names of other plans. To move several plans up by one, start with the last.
+
+If the AI's changes to a plan that would be updated are still waiting for you, Margin asks you to accept or reject them before you rename.
 
 ### Keep plans short
 
