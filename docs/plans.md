@@ -128,7 +128,7 @@ If you know what a chapter should do but the plan doesn't say it yet, click **In
 - To steer the questions, type a note first, such as *ask about the ending*.
 - Answers you haven't sent are kept if you leave the conversation.
 
-**When the chapter already has a draft**, the first question lists passages from it, with **Keep** and **Leave out** beside each. Leave one unmarked to let the AI decide, and add anything it didn't list in your own words. Your choices go into the plan under *From the earlier draft*, where you can still change them. The other questions also draw on the draft, such as a beat that needs more room. After that, [write a new version](#write-a-new-version).
+**When the chapter already has a draft**, the first question lists passages from it, with **Keep**, **Leave out** and **Let the AI decide** beside each. The AI also decides about any you don't mark. Add anything it didn't list in your own words. Your choices go into the plan under *From the earlier draft*, where you can still change them. The other questions also draw on the draft, such as a beat that needs more room. After that, [write a new version](#write-a-new-version).
 
 It works for a story arc or an open topic too. Interviews need an agent harness, so **Interview me** isn't offered while an endpoint is selected. If you switch to an endpoint partway through, your answers wait until you switch back.
 

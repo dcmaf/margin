@@ -16,9 +16,9 @@ import { useSettingsStore } from '../../stores/settingsStore'
 const NO_ANSWER: InterviewAnswer = { option: null, text: '' }
 const SEND_BUTTON = 'flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer'
 
-const CHOICES: { id: PassageChoice; label: string }[] = [{ id: 'keep', label: 'Keep' }, { id: 'leave', label: 'Leave out' }]
+const CHOICES: { id: PassageChoice; label: string }[] = [{ id: 'keep', label: 'Keep' }, { id: 'leave', label: 'Leave out' }, { id: 'ai', label: 'Let the AI decide' }]
 
-/** Keep or Leave out beside each passage. Neither leaves it to the AI, and clicking a choice again takes it back. */
+/** The choices beside each passage. One left unmarked goes to the AI too, and clicking a choice again takes it back. */
 function Passages({ passages, answer, onChange }: {
   passages: string[]
   answer: InterviewAnswer
@@ -35,7 +35,7 @@ function Passages({ passages, answer, onChange }: {
         return (
           <li key={passage} className="flex flex-col gap-1 px-2 py-1.5 rounded-[6px] border border-[var(--border-subtle)] text-[11px] leading-relaxed text-[var(--text)]">
             <span className={chosen === 'leave' ? 'text-[var(--text-muted)] line-through' : ''}>{passage}</span>
-            <span role="group" aria-label={passage} className="flex items-center gap-1">
+            <span role="group" aria-label={passage} className="flex items-center gap-1 flex-wrap">
               {CHOICES.map(({ id, label }) => (
                 <button
                   key={id}
@@ -50,11 +50,11 @@ function Passages({ passages, answer, onChange }: {
                   {label}
                 </button>
               ))}
-              {!chosen && <span className="text-[10px] text-[var(--text-muted)]">Left to the AI</span>}
             </span>
           </li>
         )
       })}
+      <li className="text-[10.5px] text-[var(--text-muted)]">The AI decides about any you don't mark.</li>
     </ul>
   )
 }

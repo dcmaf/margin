@@ -48,4 +48,17 @@ describe('PlanInterviewForm', () => {
     expect(sendTurn).toHaveBeenCalledWith(INFO.id, '1. Who sent it?\nTom', 'answers')
     expect(Object.keys(usePlanThreadStore.getState().drafts)).toHaveLength(kept ? 1 : 0)
   })
+
+  it('can leave every passage to the AI', async () => {
+    const sendTurn = vi.fn(async () => true)
+    usePlanThreadStore.setState({ sendTurn })
+    const questions = [{ question: 'What stays?', why: '', options: [], passages: ['The bell', 'The gull'] }]
+    act(() => root.render(<PlanInterviewForm info={INFO} turn={1} questions={questions} />))
+    const send = () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Send answers')
+    expect(send()?.disabled).toBe(true)
+    await click('Let the AI decide')
+    expect(send()?.disabled).toBe(false)
+    await click('Send answers')
+    expect(sendTurn).toHaveBeenCalledWith(INFO.id, '1. What stays?\nYou decide:\n- The bell\n- The gull', 'answers')
+  })
 })

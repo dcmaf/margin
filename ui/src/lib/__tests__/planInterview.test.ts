@@ -50,6 +50,8 @@ describe('planInterview', () => {
     expect(answersMessage(questions, { 0: { option: null, text: 'And the lamp.', choices } }, false))
       .toBe('1. What stays?\nKeep:\n- The bell\nLeave out:\n- The gull\nYou decide:\n- The rope\nAnd the lamp.')
     expect(answersMessage(questions, { 0: { option: null, text: '', choices: {} } }, false)).toContain('(skipped)')
+    const toAi = { 0: { option: null, text: '', choices: { 'The rope': 'ai' } } } as const
+    expect(answersMessage(questions, readAnswers(JSON.stringify(toAi)), false)).toContain('You decide:\n- The bell\n- The gull\n- The rope')
     const saved = { 0: { option: null, text: '', choices: { ...choices, 'The rope': 'maybe' } } }
     expect(readAnswers(JSON.stringify(saved))[0].choices).toEqual(choices)
   })
