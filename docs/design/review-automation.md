@@ -1,6 +1,6 @@
 # Faster, better reviews: design proposal
 
-Status: design agreed, 2026-12-24. Steps 1a, 1b, 2a, 3 and 4 are built (see [Build order](#build-order)); 2b is not.
+Status: design agreed, 2026-12-24. All six steps are built (see [Build order](#build-order)).
 
 ## Summary
 
@@ -239,6 +239,17 @@ Undo needs care, because Margin compares and merges text by paragraph:
 
 The batch saves the open file first and takes the same write queue as thread edits. Each fix's level is worked out again just before it is written. One that has risen since the window opened is skipped and listed, and so is one whose passage has changed. If writing fails partway, the card shows exactly which fixes were applied.
 
+#### As built in step 2b
+
+- `review_batch.py` applies a batch, `review_fixes.py` has the two routes, and `fixPlaces.ts` reads the open chapter for `fixContext.ts`.
+- Undo doesn't use the three-way merge that thread changes use: with two insertions at the same place, that merge keeps only one. It finds the fixed paragraphs in the chapter as it is now, and puts the old ones back only if nobody has edited them.
+- Two more pairs can't go in together: whole paragraphs cut side by side, because their undos would meet at one point, and a cut with a change to the words it repeats.
+- The window sends the text around each passage. When its words are in the chapter more than once, `passage_place.py` uses that text to change the one that was shown, and skips the fix when it can't tell.
+- Apply and Undo refuse while an AI edit runs or waits for Accept or Reject: it remembers positions and text from before.
+- While a thread is writing files, Apply and Undo say so instead of waiting in line.
+- **Revert** on a finding whose fix came from a batch uses the same undo, so it checks for later edits too. After **Update** it puts the words back as for a fix accepted alone, because the batch's undo would see the new wording as an edit.
+- A fix whose passage was rewritten gets a High label when the chapter is saved, and leaves the window then.
+
 ### Automatic, later
 
 The first version always waits for **Apply**. A setting could later allow *Off*, *Ask* (the default) and *Automatic*, where low-risk fixes are applied when the review ends and shown on the same card.
@@ -251,7 +262,7 @@ I'd only offer *Automatic* after at least 40 low-risk fixes over two or more cha
 |---|---|
 | `review_risk.py` (new) | Pure function: a finding and its suggestion in, level and reasons out. |
 | `review_changesets.py` | `batch_id`, and a check for later edits before undoing. |
-| `review_threads.py` router | A batch apply route that takes issue ids and returns what was applied and skipped. |
+| `review_batch.py`, `review_fixes.py` router (new) | Apply takes the ticked fixes as they were shown and returns what was applied and skipped. Undo takes one out again. |
 | Issue fields | `risk`, `risk_reasons`, `risk_override`. |
 | Queue | Risk label and filter, **Review fixes**, and the card for an applied batch. |
 | `ReviewFixesModal.tsx` (new) | The window: rows, ticks, Apply and the results. |
@@ -403,7 +414,7 @@ Each step can be its own pull request and is useful alone.
 | **1a** (built) | One prompt per finding, cuts, `discuss` and the code checks, for harnesses | Clearly more first suggestions are used on a real chapter |
 | **1b** (built) | The endpoint path, and sending only explicit passages to it | A mixed chapter no longer waits on the endpoint for ordinary passages |
 | **2a** (built) | Risk labels only, with nothing applied automatically | The labels match what the author actually does |
-| **2b** | The Review fixes window with its pop-up, batch apply and undo | |
+| **2b** (built) | The Review fixes window with its pop-up, batch apply and undo | |
 | **3** (built) | The draft check | |
 | **4** (built) | Rulings: the card first, then reading them in reviews | |
 

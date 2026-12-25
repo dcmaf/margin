@@ -52,6 +52,17 @@ export function isWritingTurnActive(): boolean {
   return writingTurns > 0
 }
 
+/**
+ * Why the open file's text may not be replaced now, or null. A running AI edit remembers positions and the
+ * whole text from when it started, and one waiting for Accept or Reject the text to go back to.
+ */
+export function aiEditInTheWay(): string | null {
+  const { aiRun, aiPendingEdit, currentFilePath } = useEditorStore.getState()
+  if (aiRun) return 'Wait for the AI edit to finish, or stop it, then try again.'
+  if (aiPendingEdit && aiPendingEdit.filePath === currentFilePath) return 'Accept or reject the AI changes first.'
+  return null
+}
+
 /** True when the open file has unsaved edits. */
 export function isActiveFileDirty(): boolean {
   const { currentFilePath, openedFiles, content } = useEditorStore.getState()

@@ -240,7 +240,7 @@ def test_the_context_shown_with_a_finding_ends_at_its_own_paragraph(story):
     saved_run("rev_ctxt", [finding(LAMPS, anchors=[anchor])])
     run = rr.get_run("rev_ctxt")
     issue = run["issues"][0]
-    prompt = sw.harness_prompt("rev_ctxt", run, issue, sw._locate(issue), is_private=harness_private_text(True))
+    prompt = sw.harness_prompt("rev_ctxt", run, issue, sw.locate_suggestion(issue), is_private=harness_private_text(True))
     assert MARKER not in prompt and '"after": "Nobody came"' in prompt
 
 

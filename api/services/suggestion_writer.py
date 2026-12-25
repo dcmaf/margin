@@ -82,7 +82,7 @@ def _public_issue(issue: Dict[str, Any], is_private: Callable[[str], bool]) -> D
     diagnosis, the reviewer's idea) has explicit words or quotes such a paragraph."""
     anchors, private = [], []
     for anchor in [a for a in issue.get("anchors") or [] if isinstance(a, dict)] or [issue]:
-        place = _locate({"anchors": [{**anchor, "file": anchor.get("file") or review_suggest.issue_file(issue)}]})
+        place = locate_suggestion({"anchors": [{**anchor, "file": anchor.get("file") or review_suggest.issue_file(issue)}]})
         if place is None or is_private(place.block):
             raise PrivateText("the passage has explicit text")
         private += private_paragraphs(place.text, is_private)
@@ -98,12 +98,12 @@ def _public_decision(issue: Dict[str, Any], line: str, is_private: Callable[[str
     new wording has to be in the chapter, or there is nothing to tell by."""
     file = review_suggest.issue_file(issue)
     new = {"anchors": [{"file": file, "exact_quote": issue.get("suggested_replacement") or ""}]}
-    place = _locate(issue) or _locate(new)
+    place = locate_suggestion(issue) or locate_suggestion(new)
     return bool(place) and not is_private(place.block) and not is_private(line) and not quotes_private(
         line, private_paragraphs(place.text, is_private))
 
 
-def _target_of(run: Dict[str, Any]) -> str:
+def target_of(run: Dict[str, Any]) -> str:
     return str((run.get("run") or {}).get("target") or "")
 
 
@@ -123,7 +123,7 @@ def harness_prompt(run_id: str, run: Dict[str, Any], issue: Dict[str, Any], targ
     others = review_suggest.others_in_paragraph(issue, run["issues"], target, is_private)
     prompt = review_suggest.build_prompt(
         load_simple_prompt("review-suggest.md"), threads.harness_briefing(
-            run_id, run, issue["id"], is_private, keep, plan_rulings.ruling_lines(_target_of(run), is_private=is_private)),
+            run_id, run, issue["id"], is_private, keep, plan_rulings.ruling_lines(target_of(run), is_private=is_private)),
         issue, target, others, bridge and is_private is None)
     if is_private is None:
         return prompt
@@ -146,7 +146,7 @@ def choose_side(run_id: str, run: Dict[str, Any], issue: Dict[str, Any], harness
     if is_private is None:
         return HARNESS
     try:
-        target = _locate(issue)
+        target = locate_suggestion(issue)
         if target is None:
             return ENDPOINT
         harness_prompt(run_id, run, issue, target, is_private=is_private)
@@ -200,7 +200,7 @@ class WriterBase:
     def _check(self, result: CallResult, issue: Dict[str, Any],
                asked: review_suggest.Target, final: bool = False) -> Tuple[review_suggest.Checked, bool]:
         """The answer checked against the chapter as it is now, and whether the passage moved from under it."""
-        now = _locate(issue)
+        now = locate_suggestion(issue)
         if now is None:
             return review_suggest.Checked(), True
         checked = review_suggest.check(review_suggest.parse_decision(result.content), now, _read, final)
@@ -208,8 +208,8 @@ class WriterBase:
         return checked, edited and not checked.fields
 
     def _store(self, out: Outcome, fields: Dict[str, Any]) -> None:
-        target_file = _target_of(review_runs.get_run(self.run_id)) if fields else ""
-        author = _Author.of(target_file)
+        target_file = target_of(review_runs.get_run(self.run_id)) if fields else ""
+        author = Author.of(target_file)
 
         def change(issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if not is_composable(issue) or issue.get("status") not in review_runs.OPEN_STATUSES:
@@ -264,7 +264,7 @@ class SuggestionWriter(WriterBase):
             return self.private_writer.write(issue_id) if self.private_writer else self.skip(issue_id, f"{e}.")
 
     def _ask(self, issue: Dict[str, Any], run: Dict[str, Any], out: Outcome) -> Tuple[Optional[str], Dict[str, Any]]:
-        target = _locate(issue)
+        target = locate_suggestion(issue)
         if target is None:
             out.reason = QUOTE_MISSING
             return None, {}
@@ -321,28 +321,30 @@ def _lf(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _locate(issue: Dict[str, Any]) -> Optional[review_suggest.Target]:
+def locate_suggestion(issue: Dict[str, Any]) -> Optional[review_suggest.Target]:
     resolved = resolve_file_with_path(review_suggest.issue_file(issue))
     return review_suggest.locate(issue, resolved[0], _lf(resolved[1])) if resolved else None
 
 
 @dataclass(frozen=True)
-class _Author:
+class Author:
     """What the author decided about a chapter: earlier findings, and the rulings in its plan."""
     settled: Sequence[review_history.SettledIssue] = ()
     rulings: Sequence[str] = ()
 
     @classmethod
-    def of(cls, target_file: str) -> "_Author":
+    def of(cls, target_file: str) -> "Author":
         if not target_file:
             return cls()
         return cls(review_history.load_settled(target_file), [text for _, text in plan_rulings.rulings_for(target_file)])
 
 
-def risk_of(issue: Dict[str, Any], target_file: str, author: _Author) -> Dict[str, Any]:
-    """How risky the issue's suggestion is in its chapter as saved now. A failure to check is High."""
+def risk_of(issue: Dict[str, Any], target_file: str, author: Author,
+            place: Optional[review_suggest.Target] = None) -> Dict[str, Any]:
+    """How risky the issue's suggestion is in its chapter as saved now, at `place` when that is known.
+    A failure to check is High."""
     try:
-        place = _locate(issue)
+        place = place or locate_suggestion(issue)
         if place is None:
             return review_risk.unchecked()
         fix = review_risk.Fix(issue, place.path, place.text, place.start, place.end, target_file)
@@ -363,10 +365,10 @@ def relabel(run_id: str, before: Dict[str, Any], after: Dict[str, Any], keep_own
     bare = {k: v for k, v in after.items() if k not in dropped}
     if not has_suggestion(after):
         return bare
-    if after.get("status") not in review_runs.OPEN_STATUSES and _locate(after) is None:
+    if after.get("status") not in review_runs.OPEN_STATUSES and locate_suggestion(after) is None:
         return bare  # edited and accepted in one go: the chapter no longer has the words it replaced
-    target_file = _target_of(review_runs.get_run(run_id))
-    return {**bare, **risk_of(bare, target_file, _Author.of(target_file))}
+    target_file = target_of(review_runs.get_run(run_id))
+    return {**bare, **risk_of(bare, target_file, Author.of(target_file))}
 
 
 def with_current_risks(run_id: str, issues: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -376,8 +378,8 @@ def with_current_risks(run_id: str, issues: Sequence[Dict[str, Any]]) -> List[Di
 
     if not any(map(is_labelled, issues)):
         return list(issues)
-    target_file = _target_of(review_runs.get_run(run_id))
-    author = _Author.of(target_file)
+    target_file = target_of(review_runs.get_run(run_id))
+    author = Author.of(target_file)
     return [{**i, **risk_of(i, target_file, author)} if is_labelled(i) else i for i in issues]
 
 

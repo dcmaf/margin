@@ -353,6 +353,8 @@ export interface ReviewState {
   applyServerIssue: (issue: ReviewIssue) => void
   /** Takes in a recounted issue: fresh occurrences, count and title replace the old ones. */
   applyRecount: (issue: ReviewIssue) => void
+  /** Takes the statuses the backend set when it applied or undid fixes; it has them already, so nothing is sent. */
+  applyFixResults: (issues: ReviewIssue[]) => void
   /** Takes the level the backend gave a new wording, if that wording is still the one shown. */
   applyServerRisk: (runId: string, incoming: ReviewIssue) => void
   /** The author's own risk level for an issue; null goes back to Margin's. */
@@ -1152,6 +1154,18 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       affectedByIssueId: incoming.affectedByIssueId ?? existing.affectedByIssueId ?? null,
     }
     set(state => ({ issues: state.issues.map(iss => iss.id === incoming.id ? merged : iss) }))
+    persistState(get())
+  },
+
+  applyFixResults: (incoming: ReviewIssue[]) => {
+    const byId = new Map(incoming.map(i => [i.id, i]))
+    set(state => ({
+      issues: state.issues.map(i => {
+        // Ids are used again in other reviews, and the author may have opened another one meanwhile
+        const now = byId.get(i.id)
+        return now && now.runId === i.runId ? { ...i, status: now.status, cutContext: now.cutContext ?? null, range: null } : i
+      }),
+    }))
     persistState(get())
   },
 

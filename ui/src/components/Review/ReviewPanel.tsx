@@ -50,6 +50,10 @@ import { goToIssueLocation, resolvePrimaryRange } from '../../lib/issueNavigatio
 import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
 import { RiskFilter, RiskLabel } from './RiskLabel'
 import { countRisks, withRisk } from '../../lib/reviewRisk'
+import { ReviewFixesButton } from './ReviewFixesButton'
+import { AppliedFixesCard } from './AppliedFixes'
+import { undoAppliedFix } from '../../lib/undoAppliedFix'
+import { batchFixOf } from '../../stores/reviewFixesStore'
 
 export interface ReviewPanelProps {
   latestReviewLog?: AssistLogEntry | null
@@ -470,6 +474,11 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
   }
 
   const handleRevertIssue = (issue: ReviewIssue) => {
+    const batchFix = batchFixOf(issue.id)
+    if (batchFix) {
+      void undoAppliedFix(batchFix)
+      return
+    }
     const liveEditor = editor || (typeof window !== 'undefined' ? (window as any).__marginEditor : null)
     if (!liveEditor) {
       toast.error('Editor not available.')
@@ -730,6 +739,9 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
           className="flex-1 min-h-[14rem] overflow-y-auto flex flex-col gap-3 pr-1"
         >
           <ReviewLetter />
+
+          {activeRunId && <ReviewFixesButton key={activeRunId} runId={activeRunId} runningThreads={runningThreads} />}
+          {activeRunId && <AppliedFixesCard />}
 
           {issues.length > 0 && (
           <div

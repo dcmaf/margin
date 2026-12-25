@@ -200,7 +200,7 @@ Each suggestion also has a **risk label**, in the queue, the popover and the thr
 
 The AI names the kind of fix. Margin then checks the text and can only raise the level: also one step each for a critical finding, more than 40 words, a cut of more than one sentence, or a passage where you dismissed or resolved an earlier finding. Point at the label to see the reasons.
 
-To change a label, choose another level from it. New wording gets a new label. The chips above the queue show one level at a time. The labels are information only: Margin applies nothing by itself. Suggestions from older reviews have no label.
+To change a label, choose another level from it. New wording gets a new label. The chips above the queue show one level at a time. Margin applies nothing by itself, whatever the label. Suggestions from older reviews have no label.
 
 - **Accept** (or **Cut**)**:** put the suggested replacement into the manuscript. Ctrl+Z (Cmd+Z on a Mac) undoes it, and **Revert** puts the original text back. Revert also works after you close and reopen the chapter. For a cut it needs the text on either side to be much as it was, because that is how Margin finds the place.
 - **Regenerate:** write a different suggestion. If an issue has no suggestion yet (as with *Quick* depth, after the first five on an endpoint, or when you stopped the review), this button reads **Write suggestion**. Until it has one, the quoted text is shown plainly, labelled *Quoted Text*, in both the popover and the queue card: it marks what the finding is about, not words to delete. Once a suggestion is written, the quote is struck through as the text the suggestion would replace or cut.
@@ -211,6 +211,19 @@ To change a label, choose another level from it. New wording gets a new label. T
 - **Dismiss:** take the issue off the queue. **Reopen** brings it back.
 
 The popover's telemetry button shows the exact calls behind the issue: the call that wrote its suggestion, its latest Regenerate or Refine, or else the review run that found it. Findings Margin counts itself (repetition, rhythm) made no model call, so they show what was counted and where.
+
+### Apply several fixes at once
+
+**Review fixes (N)** above the queue opens a window with the chapter's low and medium-risk fixes that are ready, in story order. Low ones start ticked. Medium ones don't, and say why they are Medium. High-risk fixes stay in the queue.
+
+- **See a fix in context:** point at it, or move to it with the keyboard. A pop-up shows the whole paragraph with the fix in place and the paragraphs around it. For a repeat, the words that already say it are highlighted. Other ticked fixes nearby are shown as they will read, with a dotted underline. **Esc** closes the pop-up.
+- **Find it in the chapter:** click the row to scroll the chapter to it.
+- **Change the wording:** not here. **Discuss ›** opens the issue's thread, or use the queue.
+- **Apply N fixes** saves the chapter with the ticked fixes in it. Anything Margin had to skip is listed with the reason, such as a label that has gone up since. Fixes you didn't tick stay in the queue, and stay unticked if you go back to the list. Finish or stop a running AI edit first, and accept or reject its changes.
+
+Some fixes can't go in together: two in the same paragraph or list, two whole paragraphs cut side by side, or a cut and a change to the words it repeats. Ticking one holds the other back, and you can apply it afterwards.
+
+Each applied fix has its own **Undo**, in the window and later under **Applied together** above the queue. If you have edited the paragraph since, Undo changes nothing and shows you both versions. **Revert** on the issue does the same.
 
 ### Issue status
 
