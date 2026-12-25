@@ -24,7 +24,8 @@ import { useEditorStore } from '../../stores/editorStore'
 import { useInputHeight } from '../../hooks/useInputHeight'
 import { InputResizeHandle } from '../InputResizeHandle'
 import { ChangesetCard } from '../threads/ChangesetCard'
-import { AuthorBubble, LiveTurn, SelectionQuote, ThreadNotices } from '../threads/ThreadParts'
+import { AuthorBubble, SelectionQuote } from '../threads/ThreadParts'
+import { ThreadTranscript } from '../threads/ThreadTranscript'
 import { RiskLabel } from './RiskLabel'
 import { TurnRulings } from './RulingCard'
 import { ClampedText } from './ClampedText'
@@ -623,12 +624,10 @@ function Composer({ issueId, thread }: { issueId: string; thread: ThreadState })
 export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThreadViewProps) {
   const thread = useThreadStore(s => s.threads[issueId]) ?? emptyThread()
   const issue = useReviewIssueStore(s => s.issues.find(i => i.id === issueId))
-  const scrollRef = useRef<HTMLDivElement>(null)
   const turnCount = thread.turns.length
 
   const runId = useThreadStore(s => s.runId)
   const inspect = onOpenTelemetry ? (turn: ThreadTurn) => openTurnLog(turn, runId, onOpenTelemetry) : undefined
-  const changesets = useThreadStore(s => s.changesets)
   const sendTurn = useThreadStore(s => s.sendTurn)
   const openThread = useThreadStore(s => s.openThread)
   const setOpenChangesetId = useThreadStore(s => s.setOpenChangesetId)
@@ -651,15 +650,14 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
     }
   }
 
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [issueId, turnCount, thread.streamText, thread.pending, changesets])
-
   return (
     <div data-testid={`review-thread-${issueId}`} className="flex-1 min-h-0 flex flex-col gap-2">
       <ThreadHeader issueId={issueId} issue={issue} onJump={onJump} />
-      <div ref={scrollRef} className="flex-1 min-h-[10rem] overflow-y-auto flex flex-col gap-3 px-1 pr-2">
+      <ThreadTranscript
+        conversationId={issueId}
+        thread={{ ...thread, streamText: hideRulingBlock(thread.streamText) }}
+        className="min-h-[10rem]"
+        header={<>
         {thread.loading && turnCount === 0 && (
           <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
             <Loader2 className="w-3 h-3 animate-spin" />
@@ -671,7 +669,8 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
             Nothing said yet. Suggest a fix asks how to resolve the issue; Discuss talks it through; Propose writes a changeset for review; Apply writes directly.
           </p>
         )}
-        {thread.turns.map((turn, idx) => {
+        </>}
+        renderTurn={(turn, idx) => {
           const hasLaterChangeset = thread.turns.slice(idx + 1).some(t => (t.changesetIds?.length ?? 0) > 0)
           return (
             <TurnView
@@ -689,10 +688,8 @@ export function ReviewThreadView({ issueId, onJump, onOpenTelemetry }: ReviewThr
               onSplitFromHere={msg => void handleSplit(msg)}
             />
           )
-        })}
-        <LiveTurn thread={{ ...thread, streamText: hideRulingBlock(thread.streamText) }} />
-        <ThreadNotices warning={thread.warning} error={thread.error} />
-      </div>
+        }}
+      />
       <Composer issueId={issueId} thread={thread} />
     </div>
   )

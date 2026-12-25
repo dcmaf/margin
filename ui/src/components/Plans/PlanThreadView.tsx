@@ -13,7 +13,8 @@ import type { AssistLogEntry } from '../AssistTelemetryModal'
 import { ConfirmModal } from '../ConfirmModal'
 import { renderMarkdown } from '../markdownNodes'
 import { ChangesetCard } from '../threads/ChangesetCard'
-import { AuthorBubble, LiveTurn, ThreadNotices } from '../threads/ThreadParts'
+import { AuthorBubble, ThreadNotices } from '../threads/ThreadParts'
+import { ThreadTranscript } from '../threads/ThreadTranscript'
 import { PlanComposer } from './PlanComposer'
 import { PlanInterviewForm } from './PlanInterviewForm'
 
@@ -160,18 +161,12 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
 }) {
   const thread = usePlanThreadStore(s => s.live[info.id]) ?? emptyThread()
   const loadThread = usePlanThreadStore(s => s.loadThread)
-  const scrollRef = useRef<HTMLDivElement>(null)
   const formRef = useRef<HTMLDivElement>(null)
   const busy = thread.running || info.running
   const interview = openInterview(thread.turns)
   const hasHelper = useSettingsStore(s => planHarness(s.settings?.default_harness) !== null)
   // Running on the server but not streaming here: the page was reloaded during the turn
   const detached = info.running && !thread.running
-
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [info.id, thread.turns.length, thread.streamText, thread.pending])
 
   // New questions start at the first one, however long the form is
   const formTurn = busy ? null : interview?.turn ?? null
@@ -182,7 +177,12 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
   return (
     <div data-testid="plan-thread" className="flex-1 min-h-0 flex flex-col gap-2">
       <ThreadHeader info={info} plans={plans} busy={busy} />
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 px-1 pr-2 select-text">
+      <ThreadTranscript
+        conversationId={info.id}
+        thread={{ ...thread, streamText: hideInterviewBlock(thread.streamText) }}
+        className="min-h-0 select-text"
+        keepRoom={formTurn === null}
+        header={<>
         {thread.loading && thread.turns.length === 0 && !thread.pending && (
           <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
             <Loader2 className="w-3 h-3 animate-spin" />
@@ -194,10 +194,9 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
             Say what you want to work out, or choose Interview me to be asked about what the plan leaves open. The agent reads the plan, the story arc and the chapters it needs. What you settle goes into the plan, where you can accept or reject each change.
           </p>
         )}
-        {thread.turns.map(turn => (
-          <PlanTurn key={turn.id} turn={turn} onInspect={t => void openTurnLog(t, info.id, onOpenTelemetry)} />
-        ))}
-        {thread.running && <LiveTurn thread={{ ...thread, streamText: hideInterviewBlock(thread.streamText) }} />}
+        </>}
+        renderTurn={turn => <PlanTurn key={turn.id} turn={turn} onInspect={t => void openTurnLog(t, info.id, onOpenTelemetry)} />}
+        footer={<>
         {detached && (
           <div data-testid="plan-detached" className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
             <span>A reply is still being written.</span>
@@ -212,8 +211,8 @@ export function PlanThreadView({ info, plans, onOpenTelemetry }: {
             <PlanInterviewForm key={interview.turn} info={info} turn={interview.turn} questions={interview.questions} />
           </div>
         )}
-        <ThreadNotices warning={thread.warning} error={thread.error} />
-      </div>
+        </>}
+      />
       <PlanComposer info={info} thread={thread} />
     </div>
   )

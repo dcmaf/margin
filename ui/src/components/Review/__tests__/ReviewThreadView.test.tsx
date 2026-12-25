@@ -121,6 +121,20 @@ describe('ReviewThreadView', () => {
     expect(sendTurn).toHaveBeenCalledWith('iss_1', 'Is this fixed by moving the scene?', 'discuss')
   })
 
+  it('always says that the AI is working while a turn runs', async () => {
+    const status = () => container.querySelector('[data-testid="thread-status"]')?.textContent
+    const live = { ...emptyThread(), loaded: true, running: true, pending: { message: 'Why?', selectedText: null } }
+    useThreadStore.setState({ threads: { iss_1: live } })
+    await render()
+    expect(status()).toBe('Working…')
+    await act(async () => useThreadStore.setState({ threads: { iss_1: { ...live, streamText: 'Because' } } }))
+    expect(status()).toBe('Writing…')
+    await act(async () => useThreadStore.setState({ threads: { iss_1: { ...live, status: 'Waiting for the endpoint' } } }))
+    expect(status()).toBe('Waiting for the endpoint')
+    await act(async () => useThreadStore.setState({ threads: { iss_1: { ...live, running: false, pending: null } } }))
+    expect(status()).toBeUndefined()
+  })
+
   it('shows Stop while a turn runs, with the live reply', async () => {
     useThreadStore.setState({
       threads: { iss_1: { ...emptyThread(), loaded: true, running: true, pending: { message: 'Why?', selectedText: null }, streamText: 'Becau', status: null } },

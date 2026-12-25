@@ -132,6 +132,8 @@ export interface FakeHarnessTurn {
   reply: string
   /** Workspace-relative files the "agent" writes during the turn. */
   writes?: Record<string, string>
+  /** Silence before the reply, as when a real agent is reading or thinking. */
+  pauseMs?: number
 }
 
 const FAKE_HARNESS_SOURCE = String.raw`
@@ -162,8 +164,10 @@ process.stdin.on('end', () => {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: full } }] } })
     fs.writeFileSync(full, text)
   }
-  out({ type: 'assistant', message: { content: [{ type: 'text', text: turn.reply }] } })
-  out({ type: 'result', session_id: 'fake-session-1', usage: { input_tokens: 120, output_tokens: 40 } })
+  setTimeout(() => {
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: turn.reply }] } })
+    out({ type: 'result', session_id: 'fake-session-1', usage: { input_tokens: 120, output_tokens: 40 } })
+  }, turn.pauseMs || 0)
 })
 `
 

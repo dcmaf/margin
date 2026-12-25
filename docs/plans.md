@@ -89,6 +89,8 @@ In Chat mode, open the **Plans** tab. It lists your plans with their status, and
 
 Planning conversations need an [agent harness](./configuration/harnesses.md) (OpenCode, Claude Code, Codex or Antigravity). With an endpoint you can't hold the conversation yet, but you can [draft a chapter](#draft-a-chapter) from its plan.
 
+As in a [review thread](./review-mode.md#issue-threads), your message moves to the top when you send it, and the reply reads down from there.
+
 At the start of a conversation the AI reads the plan, then the story arc, then your chapter list, and opens individual chapters when the discussion needs them.
 
 - **Keep the plan updated** (on by default): what you settle is written into the plan straight away. The AI is asked to rewrite only the section that changed, so the plan states what's current, and to note the reason under *Decisions*. It records only what you decided, not its own suggestions.

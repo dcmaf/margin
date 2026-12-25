@@ -42,7 +42,7 @@ import {
 import { createPatchQueue, type QueuedPatch } from '../lib/reviewPatchQueue'
 import { sanitizeScopePrefsMap, type ScopePrefs } from '../lib/reviewScope'
 import { isClosedIssue } from '../lib/queueView'
-import { nextHeldToPromote, SHOW_MORE_COUNT } from '../lib/reviewQueue'
+import { nextHeldToPromote, PROMOTE_TOP_COUNT } from '../lib/reviewQueue'
 import { asRecord, readBoolean, readOptionalString, readString, readStringArray } from '../lib/reviewJson'
 import { useEditorStore } from './editorStore'
 
@@ -404,7 +404,7 @@ export interface ReviewState {
   /** Resumes a stopped harness run (design 10.3) and merges what it finds. */
   continueRun: (runId: string) => Promise<ContinueOutcome>
   promoteHeld: (issueId: string) => Promise<PromoteOutcome>
-  /** "Show more": promotes the next held findings by rank. */
+  /** "Promote top 5": moves the highest-ranked held findings into the queue. */
   promoteNextHeld: (count?: number) => Promise<PromoteOutcome & { promoted: number }>
   flushIssuePatches: (opts?: { keepalive?: boolean }) => Promise<void>
 
@@ -1519,7 +1519,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
       return { status: 'failed', message: "This review isn't saved, so its held findings can't be promoted." }
     }
     if (!runId || !get().held.some(h => h.id === issueId)) {
-      // Show more can reach one that a refresh has just moved
+      // Promote top 5 can reach one that a refresh has just moved
       if (runId && get().issues.some(i => i.id === issueId)) return { status: 'promoted' }
       return { status: 'failed', message: 'This finding is no longer held.' }
     }
@@ -1562,7 +1562,7 @@ export const useReviewIssueStore = create<ReviewState>((set, get) => ({
     }
   },
 
-  promoteNextHeld: async (count = SHOW_MORE_COUNT) => {
+  promoteNextHeld: async (count = PROMOTE_TOP_COUNT) => {
     const candidates = nextHeldToPromote(get().held, count)
     let promoted = 0
     let message: string | undefined

@@ -543,7 +543,7 @@ describe('reviewStore Phase 3a runs', () => {
     expect(useReviewIssueStore.getState().issues.map(i => i.id)).toEqual(['h1'])
   })
 
-  it('passes on why a suggestion is missing, and Show more carries on past it', async () => {
+  it('passes on why a suggestion is missing, and Promote top 5 carries on past it', async () => {
     globalThis.fetch = vi.fn().mockImplementation(async (url: string) =>
       promoteStream(url.includes('/h1/') ? 'h1' : 'h2', '{"status":"complete","written":false,"note":"Could not write it."}')
     )
