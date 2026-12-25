@@ -37,6 +37,8 @@ import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
 import { RiskLabel } from './RiskLabel'
 import { getSurroundingSnippet } from './reviewContextExtractor'
 import { useThreadStore } from '../../stores/threadStore'
+import { batchFixOf } from '../../stores/reviewFixesStore'
+import { undoAppliedFix } from '../../lib/undoAppliedFix'
 
 // Regenerate/refine weigh up to six options on large windows and may retry once without thinking
 const REVISION_TIMEOUT_MS = 330000
@@ -492,6 +494,12 @@ export function ReviewPopover({ editor }: ReviewPopoverProps) {
 
   const handleRevert = () => {
     if (!editor) return
+    const batchFix = batchFixOf(activeIssue.id)
+    if (batchFix) {
+      setSelectedIssueId(null)
+      void undoAppliedFix(batchFix)
+      return
+    }
     const reverted = editor.commands.revertReviewIssue(activeIssue.id)
     if (reverted) {
       toast.info('Reverted to original text.')

@@ -26,10 +26,11 @@ import subprocess
 import threading
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from api.services import save_journal
 from api.services.atomic_replace import replace_file
@@ -227,6 +228,22 @@ async def wait_for_write_lease(
                 "message": f"Waiting for {holder} to finish...",
             }
         await asyncio.sleep(LEASE_POLL_SECONDS)
+
+
+class WorkspaceBusy(RuntimeError):
+    """Another turn is changing files."""
+
+
+@contextmanager
+def exclusive_write(label: str) -> Iterator[None]:
+    """The write lease for a short change, without waiting in line: WorkspaceBusy when it is taken."""
+    ticket = workspace_write_lease.take(label, label)
+    try:
+        if not workspace_write_lease.try_acquire(ticket):
+            raise WorkspaceBusy("A conversation is changing files. Try again when it has finished.")
+        yield
+    finally:
+        workspace_write_lease.release(ticket)
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +606,7 @@ def persist_changeset(
     mode: str,
     edits: Sequence[Dict[str, Any]],
     auto_accept: bool = False,
+    extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Write `manifest.json`, `before/...`, and `after/...` under `outputs/reviews/<run_id>/changesets/<id>/`."""
     cs_id = f"cs_{uuid.uuid4().hex[:10]}"
@@ -635,6 +653,7 @@ def persist_changeset(
         "created_at": _now_iso(),
         "status": initial_status,
         "files": file_entries,
+        **(extra or {}),
     }
     with _lock:
         _atomic_write_json(folder / "manifest.json", manifest)
@@ -775,6 +794,11 @@ def _disk_text(rel: str) -> Optional[str]:
     return _to_lf(path.read_text(encoding="utf-8", errors="replace"))
 
 
+def read_text(path: str) -> Optional[str]:
+    """A workspace file's text now, with LF line ends; None when there is no such file."""
+    return _disk_text(_rel_safe(path))
+
+
 def _file_superseded(f: Dict[str, Any], current: Optional[str], after: str) -> bool:
     """A created file rewritten since, or a deleted file that is back, has moved on."""
     kind = f.get("kind", "modified")
@@ -869,6 +893,7 @@ def resolve_changeset(
         manifest = _read_json(folder / "manifest.json")
         if not manifest:
             raise ChangesetNotFound(cs_id)
+        _refuse_batch_fix(manifest)
 
         target_files = {_rel_safe(f) for f in files} if files is not None else None
         target_hunks = set(hunks) if hunks is not None else None
@@ -1005,6 +1030,7 @@ def edit_hunk(cs_id: str, rel_path: str, hunk_id: str, text: str, run_id: Option
         manifest = _read_json(folder / "manifest.json")
         if not manifest:
             raise ChangesetNotFound(cs_id)
+        _refuse_batch_fix(manifest)
         rel = _rel_safe(rel_path)
         entry = next((f for f in manifest.get("files") or [] if f.get("path") == rel), None)
         if entry is None:
@@ -1040,6 +1066,135 @@ def edit_hunk(cs_id: str, rel_path: str, hunk_id: str, text: str, run_id: Option
         return {"run_id": resolved_run_id, "manifest": manifest, "updated_files": updated_files}
 
 
+# ---------------------------------------------------------------------------
+# Fixes applied in a batch (docs/design/review-automation.md, section 2)
+# ---------------------------------------------------------------------------
+
+def _refuse_batch_fix(manifest: Dict[str, Any]) -> None:
+    if manifest.get("batch_id"):
+        raise ValueError("This fix was applied with others. Undo it from the list of applied fixes.")
+
+
+def apply_fix(run_id: str, issue_id: str, path: str, before: str, after: str, extra: Dict[str, Any]) -> Dict[str, Any]:
+    """Write one fix and record it as an accepted changeset. Nothing is changed when recording it fails."""
+    rel = _rel_safe(path)
+    _write_workspace_file(rel, after)
+    try:
+        return persist_changeset(run_id, issue_id, 0, "apply", [{"path": rel, "kind": "modified", "before": before, "after": after}],
+                                 auto_accept=True, extra=extra)
+    except OSError:
+        _write_workspace_file(rel, before)
+        raise
+
+
+@dataclass
+class UndoResult:
+    manifest: Dict[str, Any]
+    updated_files: List[Dict[str, str]] = field(default_factory=list)
+    #: The paragraph as it is now and as it was before the fix, when it was edited since
+    conflict: Optional[Dict[str, str]] = None
+
+
+@dataclass(frozen=True)
+class _Place:
+    """Paragraphs [start, end) of the current text, where a fix was made."""
+    start: int
+    end: int
+    edited: bool
+
+
+def _paragraph_ops(old: List[str], new: List[str]) -> List[Tuple[str, int, int, int, int]]:
+    """The edits from `old` to `new`; neighbouring paragraphs that were each edited count one by one."""
+    out: List[Tuple[str, int, int, int, int]] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "replace" and i2 - i1 == j2 - j1:
+            out.extend((tag, i1 + k, i1 + k + 1, j1 + k, j1 + k + 1) for k in range(i2 - i1))
+        else:
+            out.append((tag, i1, i2, j1, j2))
+    return out
+
+
+def _place_now(fixed: List[str], current: List[str], start: int, end: int) -> _Place:
+    """Where paragraphs [start, end) of `fixed` are in `current`, and whether they were edited. When a
+    fix removed whole paragraphs, start == end is the point between their neighbours."""
+    ops = _paragraph_ops(fixed, current)
+    for tag, i1, i2, j1, _j2 in ops:
+        if tag == "equal" and i1 <= start and end <= i2 and (start < end or i1 < start < i2):
+            return _Place(j1 + start - i1, j1 + end - i1, False)
+    if start == end:
+        touching = [op for op in ops if op[0] != "equal" and op[1] <= start <= op[2]]
+        if not any(op[1] < start < op[2] or op[1] == op[2] for op in touching):
+            at = next((j2 for _tag, _i1, i2, _j1, j2 in ops if i2 == start), 0)
+            return _Place(at, at, False)
+    else:
+        touching = [op for op in ops if op[0] != "equal" and op[1] < end and op[2] > start]
+    lo, hi = min(start, *(op[1] for op in touching)), max(end, *(op[2] for op in touching))
+    return _Place(_index_now(ops, lo, first=True), _index_now(ops, hi, first=False), True)
+
+
+def _index_now(ops: Sequence[Tuple[str, int, int, int, int]], at: int, first: bool) -> int:
+    """The current index of a boundary between paragraphs, before (`first`) or after what was added there."""
+    found = [j1 + at - i1 if tag == "equal" else (j1 if at == i1 else j2)
+             for tag, i1, i2, j1, j2 in ops if i1 <= at <= i2 and (tag == "equal" or at in (i1, i2))]
+    found += [j2 for tag, i1, i2, _j1, j2 in ops if tag == "insert" and i1 == at]
+    return (min if first else max)(found, default=0)
+
+
+def _changed_part(before: List[str], after: List[str]) -> Tuple[int, int, int]:
+    """The one run of paragraphs a fix changed: its start in both, its end in `before` and its end in `after`."""
+    limit = min(len(before), len(after))
+    start = next((i for i in range(limit) if before[i] != after[i]), limit)
+    same = next((i for i in range(limit - start) if before[-1 - i] != after[-1 - i]), limit - start)
+    return start, len(before) - same, len(after) - same
+
+
+def undo_fix(run_id: str, cs_id: str, around: Callable[[Dict[str, Any]], ContextManager[None]]) -> UndoResult:
+    """Put back what one fix of a batch replaced. Text edited since is never overwritten: the result
+    then has both versions and nothing is written. Everything is written inside `around(manifest)`."""
+    with _lock:
+        _, folder = find_changeset_dir(cs_id, run_id)
+        manifest = _read_json(folder / "manifest.json")
+        if not manifest or not manifest.get("batch_id"):
+            raise ChangesetNotFound(cs_id)
+        if manifest.get("status") == "rejected":
+            return UndoResult(manifest)
+        entry = manifest["files"][0]
+        rel = entry["path"]
+        text = _disk_text(rel)
+        if text is None:
+            raise FileNotFoundError(rel)
+        original, fixed = split_paras(_read_image(folder, "before", rel)), split_paras(_read_image(folder, "after", rel))
+        # Not the stored hunks: a paragraph like its neighbour makes two of one change
+        start, old_end, new_end = _changed_part(original, fixed)
+        current = split_paras(text)
+        place = _place_now(fixed, current, start, new_end)
+        old, now = original[start:old_end], current[place.start:place.end]
+        if place.edited and now != old:
+            return UndoResult(manifest, conflict={"now": "\n\n".join(now), "before": "\n\n".join(old)})
+        current[place.start:place.end] = old
+        restored = "\n\n".join(current)
+        with around(manifest):
+            updated = _write_undone(folder, manifest, rel, text, restored)
+        return UndoResult(manifest, updated)
+
+
+def _write_undone(folder: Path, manifest: Dict[str, Any], rel: str, text: str, restored: str) -> List[Dict[str, str]]:
+    """Write the chapter and the record; the chapter is put back when the record can't be written."""
+    changed = restored != "\n\n".join(split_paras(text))
+    if changed:
+        _write_workspace_file(rel, restored)
+    entry = manifest["files"][0]
+    for part in (entry, *(entry.get("hunks") or []), manifest):
+        part["status"] = "rejected"
+    try:
+        _atomic_write_json(folder / "manifest.json", manifest)
+    except OSError:
+        if changed:
+            _write_workspace_file(rel, text)
+        raise
+    return [{"path": rel, "before": text, "after": restored + "\n"}] if changed else []
+
+
 def record_rename_in_changesets(old_path: str, new_path: str) -> None:
     """Update pending/partial changesets (and their before/after image paths) on document rename (design 7.2)."""
     old_rel = _rel_safe(old_path)
@@ -1052,7 +1207,8 @@ def record_rename_in_changesets(old_path: str, new_path: str) -> None:
             for sub in cs_root.iterdir():
                 m_path = sub / "manifest.json"
                 manifest = _read_json(m_path)
-                if not manifest or manifest.get("status") not in ("pending", "partial"):
+                # An applied fix of a batch can still be undone, so it follows the file too
+                if not manifest or not (manifest.get("status") in ("pending", "partial") or manifest.get("batch_id")):
                     continue
                 changed = False
                 for f in manifest.get("files") or []:

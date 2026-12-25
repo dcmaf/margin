@@ -35,7 +35,7 @@ from api.services.review_service import (
     is_context_length_error,
     stream_model_call,
 )
-from api.services.suggestion_writer import QUOTE_MISSING, CutOff, Outcome, WriterBase, _locate
+from api.services.suggestion_writer import QUOTE_MISSING, CutOff, Outcome, WriterBase, locate_suggestion
 
 #: Findings an endpoint writes suggestions for by itself, in queue order; the author asks for the rest
 AUTO_SUGGESTIONS = 5
@@ -98,7 +98,7 @@ class EndpointSuggestionWriter(WriterBase):
     # -- one finding ---------------------------------------------------------
 
     def _ask(self, issue: Dict[str, Any], run: Dict[str, Any], out: Outcome) -> Tuple[Optional[str], Dict[str, Any]]:
-        target = _locate(issue)
+        target = locate_suggestion(issue)
         if target is None:
             out.reason = QUOTE_MISSING
             return None, {}

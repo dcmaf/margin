@@ -55,6 +55,10 @@ export interface ChangesetManifest {
   createdAt: string
   status: ChangesetStatus
   files: ChangesetFile[]
+  /** Set on a fix applied from the Review fixes window, with the others of its batch. */
+  batchId?: string
+  /** What that fix put in the text; '' for a cut */
+  replacement?: string
 }
 
 export interface ChangesetFileDetail extends ChangesetFile {
@@ -163,6 +167,7 @@ export function changesetManifestFromApi(raw: unknown): ChangesetManifest {
     createdAt: readString(r.created_at),
     status: statusFrom(r.status),
     files: readArray(r.files).filter(isRecord).map(changesetFileFromApi),
+    ...(readString(r.batch_id) ? { batchId: readString(r.batch_id), replacement: readString(r.replacement) } : {}),
   }
 }
 
