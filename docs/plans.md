@@ -105,7 +105,7 @@ When you settle something about the story in a review thread, you can save it to
 
 ### Be interviewed
 
-If you know what a chapter should do but the plan doesn't say it yet, click **Interview me** under the message box. The AI reads the plan, the characters' sheets and the chapters it builds on, then asks three to five questions about what's still missing: what each person wants or gets wrong at a turning point, readings a draft should avoid, what's new to whom, and how the chapter ends. It looks up facts instead of asking you for them.
+If you know what a chapter should do but the plan doesn't say it yet, click **Interview me** under the message box. The AI reads the plan, the characters' sheets and the chapters it builds on, then asks three to five questions about what's still missing: what each person wants or gets wrong at a turning point and what makes it hard for them, what the chapter before left unsettled, readings a draft should avoid, what's new to whom, and how the chapter ends. It looks up facts instead of asking you for them.
 
 - Pick an answer, write your own, or do both. Leave a question empty to skip it.
 - **Send answers** records them in the plan as a change card, and may bring one or two more rounds. **Send and finish** records them and stops there.
@@ -130,7 +130,7 @@ To steer how long the chapter is, fill in the plan's **Length** line. A harness 
 
 A finished draft is compared with its plan before you read it: each beat of the **Outline**, every line under **Must stay true**, **Ruled out**, **Facts** and **Knowledge**, whether something from **Background** ended up on the page, and clear breaches of your style guides and writing preferences. Margin counts the chapter's length, and any limit you set on some of its beats, itself.
 
-- **With an agent harness**, a new conversation does the check. The one that wrote the draft then fixes what is broken, once, and those points are checked again. It all lands in one change card, and the reply lists what was fixed, what wasn't and what the plan leaves unclear. This adds a few minutes to a draft.
+- **With an agent harness**, a new conversation does the check. The one that wrote the draft then fixes what is broken, once, and those points are checked again. It all lands in one change card, and the reply lists what was fixed, what wasn't and what the plan leaves unclear. The second look sometimes finds something the first one missed. Those are listed separately, because nothing has been changed for them. This adds a few minutes to a draft.
 - **With an endpoint**, the reply lists what to look at, and the draft stays as it was written. A draft that doesn't fit the context window together with its plan isn't checked.
 
 A chapter that is too long as a whole is reported but not shortened. The check is about the plan, not about how good the prose is, and it can be wrong: use a [review](./review-mode.md) for the rest. If it fails, runs out of time or you stop it, the draft is kept and the reply says that it wasn't checked. With the content filter on, points and passages it hides are listed as *not checked*.
@@ -158,7 +158,7 @@ Plans are intentions, so the AI is never given them as established fact:
 | Planning conversations and drafts | The conversation's own plans and the story arc, labelled as intentions |
 | Chat and Edit with a harness | Listed separately as *not yet written*, with the plan for the open chapter pointed out. The harness opens the ones it needs. |
 | Chat and Edit with an endpoint | Only plans you tag with `@`, the plan you have open in Chat, or plans you pin in Edit |
-| Reviews | Left out. Harnesses are told not to use them unless you ask. |
+| Reviews | Only the lines under *Must stay true* and *Ruled out* (see [Save a ruling](./review-mode.md#save-a-ruling)). The *Developmental pass* also gets *Decisions*, so it doesn't argue with a choice you've made. Harnesses are told not to open the plans unless you ask. |
 | Scene search (`margin_search`) | Left out, unless the search names the `plans` folder |
 | Image prompts | Left out |
 

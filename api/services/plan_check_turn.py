@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import Request
 
@@ -57,6 +57,8 @@ class _Check:
     first: Dict[str, plan_check.Result] = field(default_factory=dict)
     broken: List[plan_check.Point] = field(default_factory=list)
     repaired: bool = False
+    #: The chapter before and after the repair
+    drafts: Tuple[str, str] = ("", "")
 
     def unfinished(self, reason: str) -> str:
         """The report when the repair, or the check after it, didn't get to its end."""
@@ -116,6 +118,15 @@ def _put_back(chapter: str, before: str) -> bool:
     return True
 
 
+def _with_breaks(chapter: str, before: str) -> str:
+    """The repaired chapter, with any paragraph break the repair swallowed put back."""
+    after = _draft_text(chapter)
+    whole = plan_check.keep_paragraph_breaks(before, after)
+    if whole != after:
+        plan_draft.restore(chapter, whole)
+    return whole
+
+
 async def _repair(run: TurnRun, job: _Check) -> AsyncIterator[Dict[str, Any]]:
     """Let the drafter fix the broken points, then check those again. `job.results` follows."""
     before = _draft_text(job.chapter)
@@ -134,9 +145,10 @@ async def _repair(run: TurnRun, job: _Check) -> AsyncIterator[Dict[str, Any]]:
     if _put_back(job.chapter, before):
         raise CheckFailed(PUT_BACK)
     _raise_unfinished(answer)
-    after = _draft_text(job.chapter)
+    after = _with_breaks(job.chapter, before)
     if after == before:
         return
+    job.drafts = (before, after)
     job.repaired = True
     run.report = job.unfinished(plan_check.STOPPED)
     again = plan_check.askable(plan_check.to_recheck(job.points, job.broken, bool(job.limits)), job.is_private)
@@ -145,7 +157,7 @@ async def _repair(run: TurnRun, job: _Check) -> AsyncIterator[Dict[str, Any]]:
     async for event in _ask(run, job, again, RECHECK_WALL_CLOCK_S, found):
         yield event
     merged = plan_check.Answer({**job.results, **{p.id: plan_check.Result("not_checked") for p in again},
-                                **found[0].results}, job.limits)
+                                **plan_check.as_repaired(job.broken, job.first), **found[0].results}, job.limits)
     _, job.results = plan_check.measure(merged, job.points, job.plan, after)
 
 
@@ -167,7 +179,7 @@ async def _check_and_repair(run: TurnRun, job: _Check) -> AsyncIterator[Dict[str
     try:
         async for event in _repair(run, job):
             yield event
-        run.report = plan_check.report(job.every, job.first, job.results)
+        run.report = plan_check.report(job.every, job.first, job.results, drafts=job.drafts)
     except Exception as e:  # the first check still stands
         run.report = job.unfinished(str(e) if isinstance(e, CheckFailed) else safe_error(e))
 

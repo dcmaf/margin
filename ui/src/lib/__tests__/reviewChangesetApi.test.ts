@@ -1,3 +1,4 @@
+import { isActiveFileDirty, openFileForTurn } from '../aiRunGuard'
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   changesetManifestFromApi,
@@ -116,6 +117,32 @@ describe('reviewChangesetApi & 3c open-file merge', () => {
     const openFile = useEditorStore.getState().openedFiles[0]
     expect(openFile.originalContent).toBe('Alpha.\n\nBravo revised.\n\nCharlie.')
     expect(openFile.content).toBe('Alpha.\n\nBravo revised.\n\nCharlie user edit.')
+  })
+
+  it('an older copy without edits takes the new text whole, so saving it cannot undo the change', () => {
+    const old = 'Alpha.\n\nBravo.\n\nCharlie.'
+    useEditorStore.setState(s => ({ content: old, openedFiles: s.openedFiles.map(f => ({ ...f, content: old, originalContent: old + '\n' })) }))
+    // Charlie was changed elsewhere before this turn; the editor never saw it
+    applyChangesetToOpenFile([
+      { path: 'chapters/01.md', before: 'Alpha.\n\nBravo.\n\nCharlie changed.', after: 'Alpha.\n\nBravo revised.\n\nCharlie changed.' },
+    ])
+    expect(useEditorStore.getState().content).toBe('Alpha.\n\nBravo revised.\n\nCharlie changed.')
+    expect(isActiveFileDirty()).toBe(false)
+  })
+
+  it('forgets the cached text of a changed file that differs only in formatting from the saved one', () => {
+    const other = { name: '02', path: 'chapters/02.md', content: 'Old text.', originalContent: 'Old text.\n' }
+    useEditorStore.setState(s => ({ openedFiles: [...s.openedFiles, other] }))
+    applyChangesetToOpenFile([{ path: 'chapters/02.md', before: 'Old text.\n', after: 'New text.\n' }])
+    expect(useEditorStore.getState().openedFiles.find(f => f.path === other.path)?.content).toBe('')
+  })
+
+  it('sends the open text with a turn only when it has unsaved edits', () => {
+    const saved = 'Alpha.\n'
+    useEditorStore.setState(s => ({ content: 'Alpha.', openedFiles: s.openedFiles.map(f => ({ ...f, originalContent: saved })) }))
+    expect(openFileForTurn()).toEqual({ activeFile: 'chapters/01.md', content: undefined })
+    useEditorStore.setState({ content: 'Alpha edited.' })
+    expect(openFileForTurn()).toEqual({ activeFile: 'chapters/01.md', content: 'Alpha edited.' })
   })
 
   it('throws ReviewApiError with message=detail and numeric status on HTTP failure (C6)', async () => {

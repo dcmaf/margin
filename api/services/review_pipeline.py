@@ -283,13 +283,14 @@ def settled_note(ctx: RunContext, max_chars: int = review_history.SETTLED_MAX_CH
 def rulings_note(ctx: RunContext, max_chars: int = plan_rulings.BLOCK_MAX_CHARS,
                  is_private: Optional[Callable[[str], bool]] = None) -> str:
     """The prompt list of what the author decided for this chapter in its plan."""
-    return plan_rulings.rulings_note(ctx.target, max_chars, is_private)
+    return plan_rulings.rulings_note(ctx.target, max_chars, is_private, ctx.tpl.reads_decisions)
 
 
 def unfit_rulings(ctx: RunContext, max_chars: int = plan_rulings.BLOCK_MAX_CHARS,
                   is_private: Optional[Callable[[str], bool]] = None) -> List[str]:
     """The run note about rulings that `rulings_note` had no room for, if any."""
-    return plan_rulings.unfit_note(ctx.target, min(max_chars, plan_rulings.BLOCK_MAX_CHARS), is_private)
+    return plan_rulings.unfit_note(ctx.target, min(max_chars, plan_rulings.BLOCK_MAX_CHARS), is_private,
+                                   ctx.tpl.reads_decisions)
 
 
 def harness_private_text(endpoint_active: bool) -> Optional[Callable[[str], bool]]:

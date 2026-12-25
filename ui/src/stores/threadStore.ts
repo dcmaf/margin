@@ -29,7 +29,7 @@ import {
 } from '../lib/threadState'
 import { ownIssueTransition, reanchorIssuesAfterChangeset } from '../lib/reviewReanchor'
 import { useReviewIssueStore } from './reviewIssueStore'
-import { useEditorStore } from './editorStore'
+import { openFileForTurn } from '../lib/aiRunGuard'
 import { useSettingsStore } from './settingsStore'
 
 /**
@@ -413,7 +413,7 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
         error: null,
       }))
       set(state => ({ selections: { ...state.selections, [issueId]: null } }))
-      const editor = useEditorStore.getState()
+      const openFile = openFileForTurn()
       let ok = false
       const autoAccepted: ChangesetManifest[] = []
       const error = await streamThreadTurn({
@@ -429,8 +429,7 @@ export const useThreadStore = create<ThreadStoreState>((set, get) => {
             mode,
             selectedText,
             harness: currentHarness(),
-            content: editor.currentFilePath ? editor.content : undefined,
-            activeFile: editor.currentFilePath,
+            ...openFile,
           },
           onEvent,
           signal,
