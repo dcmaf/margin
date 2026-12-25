@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useReviewIssueStore, PATCH_DEBOUNCE_MS, type ReviewIssue } from './reviewIssueStore'
-import { recountIssue } from '../lib/reviewApi'
+import { recountIssue, type RunMeta } from '../lib/reviewApi'
 import { canAcceptIssue, issueFromApi } from '../lib/reviewIssueMigration'
 import { applyReviewRunEvent } from '../lib/reviewRunEvents'
 
@@ -150,6 +150,16 @@ describe('reviewStore', () => {
     const updated = useReviewIssueStore.getState().issues
     expect(updated[0].chapter).toBe('chapters/01-new-arrival.md')
     expect(updated[1].chapter).toBe('chapters/02-investigation.md')
+  })
+
+  it('points the open review at its renamed chapter, so its letter still finds the plan', () => {
+    const meta = { run_id: 'rev_1', target: 'chapters/01-arrival.md' } as unknown as RunMeta
+    useReviewIssueStore.setState({ runMeta: meta })
+    useReviewIssueStore.getState().handleDocumentRename('chapters/02.md', 'chapters/03.md')
+    expect(useReviewIssueStore.getState().runMeta?.target).toBe('chapters/01-arrival.md')
+    useReviewIssueStore.getState().handleDocumentRename('chapters/01-arrival.md', 'chapters/01-new.md')
+    expect(useReviewIssueStore.getState().runMeta?.target).toBe('chapters/01-new.md')
+    useReviewIssueStore.setState({ runMeta: null })
   })
 
   it('purges chapter issues on document delete', () => {

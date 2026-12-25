@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from api.services.file_storage import storage
-from api.services.plan_docs import Plan, create_plan
+from api.services.plan_docs import Plan, create_plan, plan_in_the_way
 from api.services.plan_draft import chapters_to_draft
 from api.services.plan_rename import apply_mentions
 from api.services.plan_threads import workspace_plans
@@ -51,7 +51,7 @@ def create_plan_endpoint(req: CreatePlanRequest):
     try:
         return create_plan(storage, req.title, req.type, req.chapter)
     except FileExistsError:
-        raise HTTPException(status_code=409, detail="That plan already exists. Open it from the plans folder.")
+        raise HTTPException(status_code=409, detail=plan_in_the_way(storage, req.title, req.type, req.chapter))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except PermissionError:

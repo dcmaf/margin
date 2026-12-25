@@ -266,3 +266,23 @@ def test_renaming_the_arc_warns_and_other_files_ask_nothing(env):
     assert rename(env, "notes.md", "other.md")["follow_up"] == {"note": "", "mentions": []}
     bad = {"old_path": "plans/a-plan.md", "new_path": "plans/b-plan.md", "mentions": []}
     assert env.client.post("/api/plans/mentions", json=bad).status_code == 400
+
+
+def test_saved_reviews_follow_a_renamed_chapter(env):
+    env.write("chapters/0208.md", "# Boat\n")
+    review_runs.create_run({"run_id": "rev_boat", "target": "chapters/0208.md"})
+    rename(env, "chapters/0208.md", "0311-the-boat.md")
+    assert review_runs.get_run("rev_boat")["run"]["target"] == "chapters/0311-the-boat.md"
+    listed = env.client.get("/api/plans").json()["plans"]
+    assert [p["path"] for p in listed if "chapters/0311-the-boat.md" in p["chapters"]] == ["plans/0208-plan.md"]
+
+
+def test_a_plan_in_the_way_says_which_line_to_change(env):
+    env.write("plans/0208-plan.md", "# Boat\n\n- **Chapters:** 0300\n")
+    body = {"title": "Boat", "type": "chapter", "chapter": "chapters/0208.md"}
+    res = env.client.post("/api/plans", json=body)
+    assert res.status_code == 409
+    assert res.json()["detail"] == ("plans/0208-plan.md already exists, but its Chapters line doesn't name this chapter. "
+                                    "Add 0208 to that line, then try again.")
+    env.write("plans/0208-plan.md", PLAN)
+    assert env.client.post("/api/plans", json=body).json()["detail"] == "That plan already exists. Open it from the plans folder."
