@@ -862,14 +862,13 @@ export function FileSidebar({
     }
   }, [settings?.linked_workspace_dir, clearFiles, addFile, setWorkspaceDir, loadAttempt])
 
-  const handleFileClick = useCallback(async (path: string) => {
-    await openWorkspaceFile(path)
-  }, [])
+  const handleFileClick = useCallback((path: string) => openWorkspaceFile(path), [])
 
   // In diff mode a click both opens the file and shows its diff; otherwise a
   // normal selection dismisses any open diff view.
   const handleSelectFile = useCallback(async (path: string) => {
-    await handleFileClick(path)
+    // Still on the other file: its text must not be compared with this one's baseline.
+    if (!(await handleFileClick(path))) return
     if (diffMode) onOpenDiffForFile?.(path)
     else onCloseDiffView?.()
   }, [handleFileClick, diffMode, onOpenDiffForFile, onCloseDiffView])
