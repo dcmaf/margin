@@ -13,6 +13,7 @@ from api.services import review_pipeline as pipeline
 from api.services import review_risk as risk
 from api.services import review_runs as rr
 from api.services import review_threads as threads
+from api.services.review_templates import app_reviews_dir, get_template
 from tests.test_review_threads import TARGET, env as thread_env, issue as thread_issue  # noqa: F401
 
 PLAN = "plans/01-watch-plan.md"
@@ -161,6 +162,19 @@ def test_only_rulings_reach_a_review_and_placeholders_do_not(env):
     assert "broke the lamp" not in note and "tower falls" not in note
     assert pr.rulings_note("chapters/02-other.md").split("\n")[1:] == ["- Ruled out: A rescue at sea.", "- Ruled out: Ghosts."]
     assert pr.rulings_note(TARGET, max_chars=50) == ""
+
+
+def test_only_a_structural_review_gets_the_plans_decisions(env):
+    write(env, PLAN, "# Two\n- **Chapters:** chapter-2\n\n## Must stay true\n- She never cries.\n\n"
+                     "## Decisions\n- 2026-01-02: The chapter ends on the joke, because the next one opens on its cost.\n")
+    chapter = "chapters/chapter-2.md"
+    assert "ends on the joke" not in pr.rulings_note(chapter)
+    note = pr.rulings_note(chapter, decisions=True)
+    assert "- Decisions: 2026-01-02: The chapter ends on the joke" in note and "never whether to choose otherwise" in note
+    assert "and Decisions" in pr.unfit_note(chapter, len(pr.INTRO) + len(pr.DECISIONS_INTRO) + 30, decisions=True)[0]
+    reads = {t: get_template(t, app_reviews_dir(), env.st.workspace_dir).reads_decisions
+             for t in ("developmental", "line-edit", "continuity")}
+    assert reads == {"developmental": True, "line-edit": False, "continuity": False}
 
 
 def test_a_filtered_harness_gets_no_explicit_ruling(env):

@@ -73,6 +73,15 @@ export function isActiveFileDirty(): boolean {
 }
 
 /**
+ * What a thread turn is told about the open file. The backend writes `content` to disk before the turn, so
+ * only unsaved edits are sent: a clean copy may be older than the file, and would undo what changed it.
+ */
+export function openFileForTurn(): { activeFile: string | null; content?: string } {
+  const { currentFilePath, content } = useEditorStore.getState()
+  return { activeFile: currentFilePath, content: isActiveFileDirty() ? content : undefined }
+}
+
+/**
  * Refuse to change the open file (or workspace) while an AI edit runs or a harness
  * review awaits Accept/Reject. Returns true, and tells the user, when it must not happen.
  *

@@ -3,7 +3,8 @@
 
 A ruling is one line in a section of the chapter's plan or the story arc, or in the writing preferences.
 Margin writes it, never a model, and only after the author's click. Reviews get the lines under
-`REVIEW_SECTIONS` and no other plan text, since a plan holds story that isn't written yet.
+`REVIEW_SECTIONS` and no other plan text, since a plan holds story that isn't written yet. A review that
+judges the chapter's structure gets the lines under Decisions too (`decisions` in its template's context).
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from api.services.writing_preferences import MAX_CHARS as PREFERENCES_MAX_CHARS,
 MUST, RULED_OUT, BACKGROUND = "Must stay true", "Ruled out", "Background"
 SECTIONS = (MUST, RULED_OUT, BACKGROUND)
 REVIEW_SECTIONS = (MUST, RULED_OUT)
+DECISIONS = "Decisions"
 ARC_PATH = f"{PLANS_FOLDER}/{ARC_FILE}"
 MAX_RULING_CHARS = 500
 BLOCK_MAX_CHARS = 5000
@@ -41,6 +43,11 @@ INTRO = (
     "within this review's scope. They are intentions, not events: never cite one as something the story has "
     "established. If you are sure a ruling itself causes a serious problem, record that finding with the category "
     f"\"{AGAINST_RULING}\", and Margin sets it aside for the author:"
+)
+
+DECISIONS_INTRO = (
+    "A line under Decisions is a choice the author has already weighed, such as how the chapter ends. Judge how well the "
+    "chapter carries it out, never whether to choose otherwise."
 )
 
 _HEADING = re.compile(r"^##\s+(.*?)\s*#*\s*$")
@@ -266,7 +273,7 @@ def sections_of(text: str) -> Dict[str, str]:
     return {name.lower(): body for name, body in sections(text).items()}
 
 
-def rulings_for(target: str) -> List[Tuple[str, str]]:
+def rulings_for(target: str, decisions: bool = False) -> List[Tuple[str, str]]:
     """(section, ruling) for a chapter: its own plan's, then the story arc's. Unreadable files are skipped,
     as a review must be able to start without them."""
     try:
@@ -276,7 +283,8 @@ def rulings_for(target: str) -> List[Tuple[str, str]]:
     except (OSError, ValueError) as e:
         print(f"[Rulings] Could not read the plans: {type(e).__name__}")
         return []
-    found = [(name, one_line(item)) for name in REVIEW_SECTIONS for body in texts
+    names = (*REVIEW_SECTIONS, DECISIONS) if decisions else REVIEW_SECTIONS
+    found = [(name, one_line(item)) for name in names for body in texts
              for item in section_items(body.get(name.lower(), ""))]
     return list(dict.fromkeys(r for r in found if not _PLACEHOLDER.fullmatch(r[1])))
 
@@ -296,10 +304,11 @@ def _fit(rulings: Sequence[Tuple[str, str]], max_chars: int) -> List[str]:
     return [line for i, line in enumerate(lines) if i in kept]
 
 
-def fit_rulings(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPrivate = None) -> Tuple[str, int]:
+def fit_rulings(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPrivate = None,
+                decisions: bool = False) -> Tuple[str, int]:
     """(the rulings as a list, how many had no room). `is_private` leaves out those a filtered harness must
     not see: with explicit words, or quoting an explicit paragraph of the chapter."""
-    rulings = rulings_for(target)
+    rulings = rulings_for(target, decisions)
     if not rulings:
         return "", 0
     if is_private is not None:
@@ -320,19 +329,26 @@ def _private_text(target: str, is_private: Any) -> Optional[List[str]]:
         return None                      # nothing to compare with, so nothing is known to be safe
 
 
-def rulings_note(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPrivate = None) -> str:
-    """The rulings as a review's prompt lists them, or ""."""
-    lines = ruling_lines(target, max(0, max_chars - len(INTRO)), is_private)
-    return f"{INTRO}\n{lines}" if lines else ""
+def _intro(decisions: bool) -> str:
+    return INTRO.replace("If you are sure", f"{DECISIONS_INTRO} If you are sure") if decisions else INTRO
 
 
-def unfit_note(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPrivate = None) -> List[str]:
+def rulings_note(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPrivate = None,
+                 decisions: bool = False) -> str:
+    """The rulings as a review's prompt lists them, or "". `decisions`: with the plan's Decisions."""
+    lines, _ = fit_rulings(target, max(0, max_chars - len(_intro(decisions))), is_private, decisions)
+    return f"{_intro(f'- {DECISIONS}: ' in lines)}\n{lines}" if lines else ""
+
+
+def unfit_note(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPrivate = None,
+               decisions: bool = False) -> List[str]:
     """What to tell the author when `rulings_note` had no room for some; [] when all fit."""
-    left_out = fit_rulings(target, max(0, max_chars - len(INTRO)), is_private)[1]
+    left_out = fit_rulings(target, max(0, max_chars - len(_intro(decisions))), is_private, decisions)[1]
     if not left_out:
         return []
     return [f"{left_out} of your rulings for this chapter didn't fit, so this review wasn't given "
-            f"{'it' if left_out == 1 else 'them'}. Shorten or merge lines under {MUST} and {RULED_OUT} in the plan or the story arc."]
+            f"{'it' if left_out == 1 else 'them'}. Shorten or merge lines under {f'{MUST}, {RULED_OUT} and {DECISIONS}' if decisions else f'{MUST} and {RULED_OUT}'} "
+            "in the plan or the story arc."]
 
 
 def with_rulings(decisions: str, target: str, max_chars: int = BLOCK_MAX_CHARS) -> str:

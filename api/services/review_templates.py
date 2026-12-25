@@ -388,6 +388,11 @@ class ReviewTemplate:
         return _str_list(self.front.get("out_of_scope"))
 
     @property
+    def reads_decisions(self) -> bool:
+        """Whether the review is told what the plan's Decisions section settles, so it doesn't argue with it."""
+        return self.context.get("decisions") is True
+
+    @property
     def requires(self) -> List[str]:
         return _str_list(self.front.get("requires"))
 

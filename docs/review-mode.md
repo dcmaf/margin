@@ -319,9 +319,9 @@ When the AI notices you've said something like that, its reply ends with a card 
 
 If the chapter has no plan yet, Margin makes one. **Undo** under the saved ruling takes the line out again. It leaves a plan that was made for it, and it won't remove a line you've changed since.
 
-Later drafts and draft checks read the ruling with the rest of the plan. Reviews, threads and suggestions get only the lines under *Must stay true* and *Ruled out*, from the chapter's plan and the story arc. They never get *Background* or the rest of the plan this way, because a plan holds story that isn't written yet. A suggestion that touches a ruling is at least Medium risk. With the endpoint on for explicit content, rulings Margin recognises as explicit are left out of what a harness is given.
+Later drafts and draft checks read the ruling with the rest of the plan. Reviews, threads and suggestions get only the lines under *Must stay true* and *Ruled out*, from the chapter's plan and the story arc. The *Developmental pass* also gets *Decisions*, so it judges how well the chapter carries out a choice you've made, such as its ending, instead of arguing with it. Reviews never get *Background* or the rest of the plan this way, because a plan holds story that isn't written yet. A suggestion that touches a ruling is at least Medium risk. With the endpoint on for explicit content, rulings Margin recognises as explicit are left out of what a harness is given.
 
-If a chapter has more rulings than fit in the prompt, each of the two sections gets an equal share of the room first. The review's notes then say how many were left out. Writing preferences have a limit too: Margin reads only the first 6,000 characters, so it won't save a ruling to a file that is already longer.
+If a chapter has more rulings than fit in the prompt, each section gets an equal share of the room first. The review's notes then say how many were left out. Writing preferences have a limit too: Margin reads only the first 6,000 characters, so it won't save a ruling to a file that is already longer.
 
 Small endpoints (the *chunked* and *minimal* tiers) don't offer rulings themselves, but **Save as a ruling** still works.
 
@@ -543,6 +543,7 @@ context:
   reference: relevant       # any other folders you've added, chosen by relevance
   neighbors: { before: 1 }  # summary of the previous chapter
   earlier_scenes: 3         # endpoint runs: up to 3 earlier scenes from Margin's scene search (0-8, default 0)
+  decisions: true           # the Decisions in the chapter's plan and the story arc, as settled choices (default false)
   scene_searches: 2         # harness runs: at least 2 different scene searches, or Margin asks for more (0-10, default 0)
 out_of_scope: [pacing, plot]  # topics to leave to other review types (optional)
 sections:

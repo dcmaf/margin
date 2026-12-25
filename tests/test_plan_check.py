@@ -89,6 +89,51 @@ def test_margin_counts_the_beats_a_plan_limits(second, verdict):
     assert every[-1].id == "length" and results["length"].verdict == "met"
 
 
+def test_each_breach_of_a_point_is_listed_and_one_with_a_made_up_quote_dropped():
+    points = [pc.Point("style", "Style guides", "Keep them.")]
+    raw = answer(*(entry("style", "broken", quote=q, note=n) for q, n in (
+        ("Tears ran down", "Made up."), ("She said nothing.", "Silence."), ("She burned it.", "Fire."))))
+    _, results = pc.measure(pc.parse_answer(raw, points, ""), points, parse_plan(PLAN, "# Two\n"), STORY)
+    assert [b.note for b in results["style"].breaches] == ["Silence.", "Fire."]
+    message = pc.repair_message(NEW, parse_plan(PLAN, "# Two\n"), points, results)
+    assert "Silence." in message and "“She burned it.”" in message and "Made up." not in message
+
+
+def test_breaches_with_the_same_note_are_told_apart_by_their_quotes():
+    points = [pc.Point("style", "Style guides", "Keep them.")]
+    first = {"style": pc.Result("broken", breaches=(pc.Breach("No similes.", "like a ghost"), pc.Breach("No similes.", "as a church")))}
+    text = pc.report(points, first, {"style": pc.Result("met")})
+    assert "Style guides: No similes. (“like a ghost”)" in text and "(“as a church”)" in text
+
+
+def test_a_repaired_point_is_sorted_breach_by_breach():
+    before = "She said nothing at all to him. He was sad. The rain fell like tears."
+    after = "She looked at him with nothing to say. He was sad. The rain fell like tears."
+    first = pc.Result("broken", breaches=(pc.Breach("Her silence is explained.", "She said nothing at all to him."),
+                                          pc.Breach("Names his feeling.", "He was sad.")))
+
+    def after_repair(*breaches):
+        found = pc.outcome(first, pc.Result("broken", breaches=breaches), before, after)
+        return [[b.note for b in group] for group in (found.fixed, found.left, found.late)]
+
+    rain = pc.Breach("A stock simile.", "The rain fell like tears.")
+    # Untouched and no longer mentioned isn't fixed; there all along and only now found is a late find
+    assert after_repair(rain) == [["Her silence is explained."], ["Names his feeling."], ["A stock simile."]]
+    # The new wording is wrong too, so the breach it replaced isn't fixed
+    worse = pc.Breach("Her silence is still explained.", "She looked at him with nothing to say.")
+    assert after_repair(worse, pc.Breach("Names his feeling.", "He was sad.")) == [
+        [], ["Her silence is still explained.", "Names his feeling."], []]
+
+
+def test_paragraph_breaks_come_back_but_verse_stays_together():
+    before = "One. Two.\n\nThree.\n\n*Roses are red*\n*Violets are blue*\n\nFour.\n"
+    after = before.replace("One. Two.\n\nThree.", "One.\nThree.")
+    assert pc.keep_paragraph_breaks(before, after) == before.replace(" Two.", "")
+    verse = before.replace("red*", "gone*")
+    assert pc.keep_paragraph_breaks(before, verse) == verse
+    assert pc.keep_paragraph_breaks("One. Two.\n\nThree. Four.\n", "One.\nFour.\n") == "One.\n\nFour.\n"
+
+
 def test_a_limit_is_unclear_when_a_beat_cannot_be_found():
     points = pc.checklist(PLAN_TEXT, False, False)
     found = pc.Answer({"beat-1": pc.Result("met", start="Mara found")}, [pc.Limit(1, 2, 100)])
@@ -206,6 +251,25 @@ def test_what_a_repair_leaves_broken_is_reported(env):  # noqa: F811
                              repair=lambda: write(env, NEW, STORY.replace("burned", "tore up"))), **DRAFT)
     reply = done(events)["reply"]
     assert "2 of 3 points met" in reply and "**Not fixed:** Beat 2" in reply
+
+
+def test_a_breach_found_only_on_the_second_look_is_not_called_unfixed(env):  # noqa: F811
+    write(env, PLAN, PLAN_TEXT.replace("- **Length:** about 1,000 words, beats 1 to 2 no more than a third\n", ""))
+    spelled, late = [entry("background", "broken", quote=q, note=n) for q, n in (
+        ("She said nothing.", "Her silence is explained."), ("She burned it.", "The burning gives her motive away."))]
+    events = turn(env, steps(env, answer(*BEATS, entry("rule-1"), entry("rule-2"), spelled), answer(late),
+                             repair=lambda: write(env, NEW, FIXED)), **DRAFT)
+    reply = done(events)["reply"]
+    assert "**Fixed:** Background: Her silence is explained." in reply and "5 of 6 points met" in reply
+    assert "**Found only on the second look, so nothing has been changed:** Background: The burning" in reply
+    assert "Not fixed" not in reply
+
+
+def test_a_paragraph_break_the_repair_swallowed_is_put_back(env):  # noqa: F811
+    joined = STORY.replace("Tom lied about it. She said nothing.\n\nShe", "Tom lied about it.\nShe")
+    events = turn(env, steps(env, answer(BEATS[0], SILENT, BEATS[2]), answer(BEATS[1]),
+                             repair=lambda: write(env, NEW, joined)), **DRAFT)
+    assert read(env, NEW) == STORY.replace(" She said nothing.", "") and len(of(events, "changeset")) == 1
 
 
 @pytest.mark.parametrize("reply,reason", [("Looks fine to me.", "couldn't be read"), (("", "s", 1), "exited with code 1")])

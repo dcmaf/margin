@@ -98,6 +98,70 @@ test('an update lands in the open plan, is marked there, survives a reload and c
   await expect.poll(() => editorText(page)).not.toContain('at dusk')
 })
 
+test('a plan changed elsewhere is not overwritten by the older copy in the editor', async ({ page, testWorkspace }) => {
+  const ws = testWorkspace.path
+  const elsewhere = UPDATED.replace(WORDING, 'Mara reads the letter alone.')
+  const both = elsewhere.replace('Exploring', 'Agreed')
+  await gotoApp(page)
+  await selectFileInSidebar(page, 'chapter-2-plan.md')
+  await openPlanThread(page)
+  await expect.poll(() => editorText(page)).toContain(WORDING)
+  // Another window's conversation changes the plan; this editor still shows the text from before
+  writeWorkspaceFile(ws, PLAN, elsewhere)
+  scriptFakeHarness(ws, [{ reply: 'Nothing to change.' }, { reply: 'Agreed.', writes: { [PLAN]: both } }])
+
+  await send(page, 'Anything else?')
+  await expect(page.getByTestId('plan-turn-1')).toContainText('Nothing to change.', { timeout: 20000 })
+  expect(readWorkspaceFile(ws, PLAN)).toBe(elsewhere)
+
+  await send(page, 'Then it is agreed.')
+  await expect(card(page)).toContainText('pending', { timeout: 20000 })
+  await expect.poll(() => editorText(page)).toContain('Mara reads the letter alone.')
+  await page.waitForTimeout(2500) // longer than the autosave delay
+  expect(readWorkspaceFile(ws, PLAN)).toBe(both)
+})
+
+// The second plan is written the way an agent may write one: the editor formats it differently, which isn't an edit
+for (const [name, base] of [['a plan', PLAN_TEXT], ['a plan the editor formats differently', PLAN_TEXT.replace(/^(#+ .*)\n\n/gm, '$1\n')]] as const) {
+  test(`pending changes to ${name} survive looking at a chapter and coming back`, async ({ page, testWorkspace }) => {
+    const ws = testWorkspace.path
+    const first = base.replace('None yet.', 'She finds the letter at dusk.')
+    const second = first.replace(WORDING, 'Mara reads the letter alone.')
+    writeWorkspaceFile(ws, PLAN, base)
+    scriptFakeHarness(ws, [
+      { reply: 'Dusk it is.', writes: { [PLAN]: first } },
+      { reply: 'She is alone.', writes: { [PLAN]: second } },
+      { reply: 'Nothing to change.' },
+    ])
+    await gotoApp(page)
+    await selectFileInSidebar(page, 'chapter-2-plan.md')
+    await openPlanThread(page)
+    await send(page, 'At dusk.')
+    await expect.poll(() => editorText(page), { timeout: 20000 }).toContain('She finds the letter at dusk.')
+
+    // Away and back with the change still pending
+    await selectFileInSidebar(page, 'chapter-1.md')
+    await expect.poll(() => editorText(page)).toContain('The bell rang twice')
+    await selectFileInSidebar(page, 'chapter-2-plan.md')
+    await expect.poll(() => editorText(page)).toContain('She finds the letter at dusk.')
+    expect(readWorkspaceFile(ws, PLAN)).toContain('She finds the letter at dusk.')
+
+    // The next change lands while the chapter is on screen
+    await selectFileInSidebar(page, 'chapter-1.md')
+    await expect.poll(() => editorText(page)).toContain('The bell rang twice')
+    await send(page, 'She is alone.')
+    await expect(page.getByTestId('plan-turn-2')).toContainText('She is alone.', { timeout: 20000 })
+    await expect.poll(() => readWorkspaceFile(ws, PLAN)).toContain('Mara reads the letter alone.')
+    await expect(page.getByTestId('plan-send')).toBeVisible()
+    await selectFileInSidebar(page, 'chapter-2-plan.md')
+    await expect.poll(() => editorText(page)).toContain('Mara reads the letter alone.')
+    await send(page, 'Anything else?')
+    await expect(page.getByTestId('plan-turn-3')).toContainText('Nothing to change.', { timeout: 20000 })
+    expect(readWorkspaceFile(ws, PLAN)).toContain('Mara reads the letter alone.')
+    expect(readWorkspaceFile(ws, PLAN)).toContain('She finds the letter at dusk.')
+  })
+}
+
 test('one change can be accepted in the diff', async ({ page, testWorkspace }) => {
   scriptFakeHarness(testWorkspace.path, [{ reply: 'Added.', writes: { [PLAN]: UPDATED } }])
   await gotoApp(page)

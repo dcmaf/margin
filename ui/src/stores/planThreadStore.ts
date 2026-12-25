@@ -27,7 +27,7 @@ import {
 import { normalizeWorkspaceKey } from '../lib/sessionRestoration'
 import { applyThreadEvent, emptyThread, MAX_DRAFT_CHARS, type ChangeSource, type ChangesetHunkRef, type ThreadState } from '../lib/threadState'
 import { openChangedFile, streamThreadTurn } from '../lib/threadTurn'
-import { useEditorStore } from './editorStore'
+import { openFileForTurn } from '../lib/aiRunGuard'
 import { useSettingsStore } from './settingsStore'
 import { toast } from './toastStore'
 
@@ -270,7 +270,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
         status: 'Sending…', warning: null, error: null,
       }))
       get().setSelection(id, null)
-      const editor = useEditorStore.getState()
+      const openFile = openFileForTurn()
       let ok = false
       const error = await streamThreadTurn({
         ownerId: id,
@@ -283,8 +283,7 @@ export const usePlanThreadStore = create<PlanThreadStoreState>((set, get) => {
           harness: harness ?? 'none',
           chapter,
           selectedText,
-          content: editor.currentFilePath ? editor.content : undefined,
-          activeFile: editor.currentFilePath,
+          ...openFile,
         }, onEvent, signal),
         onEvent: event => {
           if (event.kind === 'changeset' && get().runId === id) {

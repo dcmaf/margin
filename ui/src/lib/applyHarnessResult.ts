@@ -3,7 +3,7 @@ import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useReviewStore } from '../stores/reviewStore'
 import { toast } from '../stores/toastStore'
-import { refreshWorkspaceStatus } from './workspaceStatus'
+import { normalizeMarkdownText, refreshWorkspaceStatus } from './workspaceStatus'
 import {
   type DecisionMap,
   type ReviewSource,
@@ -162,13 +162,22 @@ function markUnloaded(path: string | null): void {
     openedFiles: state.openedFiles.map((f) => {
       const fNorm = normRelPath(f.path)
       const same = fNorm === target || fNorm.endsWith('/' + target) || target.endsWith('/' + fNorm)
-      return same && f.content === f.originalContent ? { ...f, content: '', originalContent: '' } : f
+      const clean = normalizeMarkdownText(f.content || '') === normalizeMarkdownText(f.originalContent || '')
+      return same && clean ? { ...f, content: '', originalContent: '' } : f
     }),
   }))
 }
 
 function normRelPath(p: string | null | undefined): string {
   return (p || '').replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
+/** The open file has edits of the author's that aren't on disk, or a review of AI changes still open. */
+function hasOwnEdits(): boolean {
+  const { currentFilePath, openedFiles, content, aiPendingEdit } = useEditorStore.getState()
+  const saved = openedFiles.find((f) => f.path === currentFilePath)?.originalContent
+  return saved === undefined || aiPendingEdit?.filePath === currentFilePath
+    || normalizeMarkdownText(saved) !== normalizeMarkdownText(content ?? '')
 }
 
 /**
@@ -188,6 +197,12 @@ export function applyChangesetToOpenFile(
     const fileNorm = normRelPath(file.path)
     if (!fileNorm) continue
     if (openNorm && (openNorm === fileNorm || openNorm.endsWith('/' + fileNorm) || fileNorm.endsWith('/' + openNorm))) {
+      updatedOpenFile = true
+      // Nothing of the author's to merge: an older copy must not pass for edits, or saving it undoes the change
+      if (!hasOwnEdits()) {
+        setEditorContent(file.after)
+        continue
+      }
       const currentEditorText = s.content ?? ''
       const { merged, conflicts: c } = threeWayMerge(
         splitParas(file.before),
@@ -207,7 +222,6 @@ export function applyChangesetToOpenFile(
         s.setContent(mergedText)
         s.editor?.commands.setContent(mergedText, { emitUpdate: false })
       }
-      updatedOpenFile = true
     } else {
       markUnloaded(file.path)
     }

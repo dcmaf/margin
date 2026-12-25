@@ -328,6 +328,8 @@ As built: `plan_check_turn.py` runs the check for harnesses and endpoints, and `
 
 - A chapter that is longer than its Length as a whole is reported, not repaired, because shortening it would rewrite far more than the broken passages.
 - A limit on some beats is read from the plan by the checker and counted by Margin, from where the checker says each beat starts.
+- Each breach is tracked on its own. The report keeps apart what was fixed, what wasn't, and what only the second check found, which nothing has tried to fix.
+- A blank line between paragraphs that a repair swallowed is put back.
 - If a repair removes much of the chapter, Margin puts the draft back, also when the repair crashed.
 
 A **Check against plan** button on an existing chapter could reuse the check without the repair. That would also give a first review a cheaper starting point.

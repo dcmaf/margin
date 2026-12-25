@@ -285,13 +285,13 @@ def _known_tics(values: Dict[str, str]) -> List[str]:
     return [line[2:] for line in (values.get("known_tics") or "").split("\n") if line.startswith("- ")]
 
 
-def _rulings_preview(rel: str, profile: Dict[str, Any]) -> str:
+def _rulings_preview(rel: str, profile: Dict[str, Any], decisions: bool) -> str:
     """The author's rulings as this tier's first prompt lists them."""
     agent = profile["tier"] == "agent"
     limit = plan_rulings.BLOCK_MAX_CHARS
     if not agent:
         limit = min(limit, endpoint_history_chars(get_active_context_window(storage.get_settings())))
-    return plan_rulings.rulings_note(rel, limit, harness_private_text(agent and is_endpoint_configured()))
+    return plan_rulings.rulings_note(rel, limit, harness_private_text(agent and is_endpoint_configured()), decisions)
 
 
 def _settled_preview(rel: str, text: str, under_review: str, scope_label: str, profile: Dict[str, Any]) -> str:
@@ -326,7 +326,7 @@ def _render_context(payload: RenderRequest) -> Tuple[Dict[str, Any], Dict[str, A
         "facts": public_facts(metrics_facts(metrics, repetition=tpl.counts_repetition), is_private, under_review),
         "roles_summary": folder_roles_summary(roles),
         "scope_note": scope_note(tpl, payload.focus_sections, active_out_of_scope(tpl, payload.author_focus)),
-        "rulings": _rulings_preview(rel, profile),
+        "rulings": _rulings_preview(rel, profile, tpl.reads_decisions),
         "settled": _settled_preview(rel, text, under_review, scope_label, profile),
     }
     return ctx, profile
