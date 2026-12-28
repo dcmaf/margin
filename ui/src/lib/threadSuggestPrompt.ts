@@ -16,7 +16,7 @@ function locationLine(loc: IssueLocation, n: number): string {
   const decided =
     loc.state === 'right' ? ' (I say this one is right)'
     : loc.state === 'kept' ? ' (I am keeping this one)'
-    : loc.state === 'edited' ? ' (already edited)'
+    : loc.state === 'edited' ? ' (not found as quoted, so I may have edited it: check the file)'
     : ''
   return `${n}. ${loc.label}${file}: ${where.replace(/\s+/g, ' ').trim()}${decided}`
 }

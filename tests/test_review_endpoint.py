@@ -202,6 +202,22 @@ class TestReviewModeBackend(unittest.TestCase):
         start, end, replacement = diff_revision("She ran home.", "She ran home quickly.")
         self.assertEqual(("She ran home."[start:end], replacement), ("home.", "home quickly."))
 
+    def test_diff_revision_never_stops_inside_italics(self):
+        def change(original, revised):
+            start, end, replacement = diff_revision(original, revised)
+            self.assertEqual(original[:start] + replacement + original[end:], revised)
+            return original[start:end], replacement
+
+        # The closing marker is the same on both sides, but belongs to the words that change
+        self.assertEqual(change('"Oh. Oh *no*. Nora!"', '"Your hand. Oh, your *hand*. Nora!"'),
+                         ("Oh. Oh *no*", "Your hand. Oh, your *hand*"))
+        self.assertEqual(change("It was *far too late* now.", "It was *far too soon* then."),
+                         ("*far too late* now", "*far too soon* then"))
+        self.assertEqual(change("She was so **very tired** then.", "She was not **very tired** then."), ("so", "not"))
+        # Words wholly inside italics need no markers, and a lone asterisk is no reason to widen
+        self.assertEqual(change("It was *far too late* now.", "It was *far too soon* now."), ("late", "soon"))
+        self.assertEqual(change("Take 5 * 3 apples home.", "Take 5 * 3 pears home."), ("apples", "pears"))
+
     def test_build_issue_anchors_the_changed_span(self):
         text = "Miller frowned. She fled from an obsession she could not afford. Rain fell."
         ch = number_sentences("c.md", text)

@@ -191,7 +191,7 @@ interface MarkdownStorage {
 }
 
 /** The quote as document content: through the editor's Markdown parser, else as plain text. */
-function sliceFromQuote(editor: Editor, quote: string, block: boolean): Slice {
+export function sliceFromQuote(editor: Editor, quote: string, block: boolean): Slice {
   const { schema } = editor.state
   const parser = (editor.storage as MarkdownStorage).markdown?.parser
   const html = parser?.parse?.(quote, { inline: !block })

@@ -235,3 +235,23 @@ describe('resolveAnchorInContext', () => {
     e.destroy()
   })
 })
+
+describe('quotes that end or start partway through italics', () => {
+  const open = (content: string) => new Editor({ extensions: [StarterKit, Markdown.configure({ html: false })], content })
+  const found = (e: Editor, prefix: string, quote: string, suffix = '') => {
+    const r = resolveIssueAnchor(e, prefix, quote, suffix)
+    return r && e.state.doc.textBetween(r.from, r.to)
+  }
+
+  it('finds a quote whose closing or opening marker was left outside it', () => {
+    const e = open('"Oh. Oh *no*. Nora!"\n\nIt was *far too late* now.\n\nShe was **so very** tired.')
+    expect(found(e, '"', 'Oh. Oh *no')).toBe('Oh. Oh no')
+    expect(found(e, 'too ', 'late* now')).toBe('late now')
+    expect(found(e, '', 'was **so')).toBe('was so')
+    e.destroy()
+  })
+
+  it('leaves asterisks and underscores that mark nothing', () => {
+    expect(stripMarkdownFormatting('5 * 3 is snake_case')).toBe('5 * 3 is snake_case')
+  })
+})

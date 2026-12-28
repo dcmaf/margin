@@ -5,6 +5,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { useReviewIssueStore, type ReviewIssue, type RevisionStatus } from '../../stores/reviewIssueStore'
 import { useEditorStore } from '../../stores/editorStore'
 import { resolveIssueAnchor } from '../../lib/anchorResolver'
+import { replaceWithMarkdown } from '../../lib/insertMarkdown'
 import { canAcceptIssue, isCut } from '../../lib/reviewIssueMigration'
 import {
   deletesExactly,
@@ -469,18 +470,15 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
         }
         if (!range || range.from > range.to || range.to > tr.doc.content.size) return false
 
-        const { from, to } = range
-        const replacement = issue.suggested_replacement
-
         if (dispatch) {
+          const written = replaceWithMarkdown(editor, tr, range, issue.suggested_replacement)
           tr.setMeta(reviewPluginKey, {
             type: 'APPLYING',
             issueId,
-            replacementLength: replacement.length,
+            replacementLength: written.to - written.from,
           })
-          tr.insertText(replacement, from, to)
           dispatch(tr)
-          useReviewIssueStore.getState().updateIssueRange(issueId, { from, to: from + replacement.length })
+          useReviewIssueStore.getState().updateIssueRange(issueId, written)
           useReviewIssueStore.getState().resolveIssue(issueId, 'applied')
         }
         return true
@@ -501,18 +499,15 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
         }
         if (!range || range.from > range.to || range.to > tr.doc.content.size) return false
 
-        const { from, to } = range
-        const originalText = issue.exact_quote
-
         if (dispatch) {
+          const written = replaceWithMarkdown(editor, tr, range, issue.exact_quote)
           tr.setMeta(reviewPluginKey, {
             type: 'REVERTING',
             issueId,
-            originalLength: originalText.length,
+            originalLength: written.to - written.from,
           })
-          tr.insertText(originalText, from, to)
           dispatch(tr)
-          useReviewIssueStore.getState().updateIssueRange(issueId, { from, to: from + originalText.length })
+          useReviewIssueStore.getState().updateIssueRange(issueId, written)
           useReviewIssueStore.getState().resolveIssue(issueId, 'pending')
         }
         return true
@@ -527,16 +522,15 @@ export const ReviewExtension = Extension.create<ReviewExtensionOptions>({
         } else if (issue.status === 'applied' && issue.range) {
           const { from, to } = issue.range
           if (from <= to && to <= tr.doc.content.size) {
-            const originalText = issue.exact_quote
             if (dispatch) {
+              const written = replaceWithMarkdown(editor, tr, issue.range, issue.exact_quote)
               tr.setMeta(reviewPluginKey, {
                 type: 'REVERTING',
                 issueId,
-                originalLength: originalText.length,
+                originalLength: written.to - written.from,
               })
-              tr.insertText(originalText, from, to)
               dispatch(tr)
-              useReviewIssueStore.getState().updateIssueRange(issueId, { from, to: from + originalText.length })
+              useReviewIssueStore.getState().updateIssueRange(issueId, written)
             }
           }
         } else if (dispatch) {

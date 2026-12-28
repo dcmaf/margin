@@ -1,4 +1,5 @@
 import difflib
+import itertools
 import json
 import math
 import re
@@ -1519,13 +1520,40 @@ def _has_word(tokens: List[str]) -> bool:
     return any(re.search(r"\w", t) for t in tokens)
 
 
+_EMPHASIS_PAIR = re.compile(r"\\.|(\*{1,3}|_{1,3}|~~)(?=\S)(?:.*?\S)\1", re.DOTALL)
+#: A marker beside a word on one side only: it opens or closes emphasis (unlike "5 * 3" or snake_case)
+_LONE_MARKER = re.compile(r"(?<![\w*~])(?:[*_]+|~~)(?=[^\s*_~])|(?<=[^\s*_~])(?:[*_]+|~~)(?![\w*~])")
+
+
+def _splits_emphasis(tokens: List[str]) -> bool:
+    """Whether the text starts or stops partway through italics, bold or strikethrough."""
+    return bool(_LONE_MARKER.search(_EMPHASIS_PAIR.sub("x", "".join(tokens))))
+
+
+def _widen_to_emphasis(a: List[str], b: List[str], span: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+    """The changed span with the shared text up to the other half of any marker it cuts off."""
+    i1, i2, j1, j2 = span
+
+    def whole(left: int, right: int) -> bool:
+        return not (_splits_emphasis(a[i1 - left:i2 + right]) or _splits_emphasis(b[j1 - left:j2 + right]))
+
+    # Only a token with a marker in it can supply the other half
+    lefts = [0] + [n for n in range(1, i1 + 1) if re.search(r"[*_~]", a[i1 - n])]
+    rights = [0] + [n for n in range(1, len(a) - i2 + 1) if re.search(r"[*_~]", a[i2 + n - 1])]
+    for left, right in sorted(itertools.product(lefts, rights), key=sum):
+        if whole(left, right):
+            return i1 - left, i2 + right, j1 - left, j2 + right
+    return span
+
+
 def diff_revision(original: str, revised: str) -> Optional[Tuple[int, int, str]]:
     """Smallest whole-token span of `original` that `revised` changes.
 
     Returns (start, end, replacement) relative to `original`, or None when nothing changed
     or the revision is a fragment rather than a rewrite of the passage. Pure insertions and
     deletions are widened by a neighbouring word so the highlight is visible and the
-    replacement is never empty.
+    replacement is never empty. A span never stops partway through italics: the editor holds
+    those as formatting, so it couldn't find half of them.
     """
     a, b = _DIFF_TOKEN.findall(original), _DIFF_TOKEN.findall(revised)
     matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
@@ -1551,6 +1579,7 @@ def diff_revision(original: str, revised: str) -> Optional[Tuple[int, int, str]]
         i1, j1 = i1 + 1, j1 + 1
     while i2 > i1 and j2 > j1 and a[i2 - 1] == b[j2 - 1] and a[i2 - 1].isspace():
         i2, j2 = i2 - 1, j2 - 1
+    i1, i2, j1, j2 = _widen_to_emphasis(a, b, (i1, i2, j1, j2))
 
     start = sum(len(t) for t in a[:i1])
     end = start + sum(len(t) for t in a[i1:i2])

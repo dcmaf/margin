@@ -63,6 +63,12 @@ describe('suggest-a-fix prompt', () => {
     expect(text).not.toContain('repetition')
   })
 
+  it('does not state that a passage was edited when it only could not be found', () => {
+    const text = suggestFixPrompt(issue({ anchors: uses, range: null }), CH)
+    expect(text).toContain('1. Occurrence 1: …The [lamp] turned… (not found as quoted, so I may have edited it: check the file)')
+    expect(text).not.toContain('already edited')
+  })
+
   it('caps a long list of uses', () => {
     const many = Array.from({ length: 35 }, (_, i) => ({ file: CH, prefix: `p${i} `, exactQuote: 'lamp', suffix: '', role: (i ? 'occurrence' : 'primary') as 'primary' | 'occurrence' }))
     const text = suggestFixPrompt(issue({ anchors: many }), CH)

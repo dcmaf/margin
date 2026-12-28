@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core'
 import { blockCharOffsetToDocPos, extractTextBlocks } from './docBlocks'
+import { dropLoneMarkers } from './markdownEmphasis'
 
 export interface AnchorMatch {
   from: number
@@ -49,7 +50,8 @@ export function stripMarkdownFormatting(str: string): string {
   // 7. Strip leading or trailing unpaired markdown boundary markers (*, _, ~, `)
   res = res.replace(/^[*_~`]+/, '').replace(/[*_~`]+$/, '')
 
-  return res
+  // 8. A passage can also stop partway through italics, which leaves a lone marker inside it
+  return dropLoneMarkers(res)
 }
 
 function findAnchorMatch(

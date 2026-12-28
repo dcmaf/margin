@@ -246,6 +246,35 @@ describe('ReviewExtension', () => {
     pluginState = reviewPluginKey.getState(editor.state)
     expect(pluginState?.decorations.find().length).toBe(1)
   })
+
+  describe('a suggestion with italics', () => {
+    const markdown = () => (editor.storage as unknown as { markdown: { getMarkdown: () => string } }).markdown.getMarkdown()
+    const suggest = (content: string, fields: Partial<ReviewIssue>) => {
+      editor.commands.setContent(content)
+      const [issue] = useReviewIssueStore.getState().issues
+      useReviewIssueStore.setState({ issues: [{ ...issue, status: 'pending', range: null, prefix: '', suffix: '', ...fields }] })
+    }
+
+    it('goes in as italics, not as asterisks, and Revert restores the line', () => {
+      const before = '"Oh. Oh *no*. Nora!"'
+      suggest(before, { exact_quote: 'Oh. Oh *no*', suggested_replacement: 'Your *hand*' })
+      expect(editor.commands.applyReviewIssue('issue-1')).toBe(true)
+      expect(markdown()).toBe('"Your *hand*. Nora!"')
+      const { range } = useReviewIssueStore.getState().issues[0]
+      expect(editor.state.doc.textBetween(range!.from, range!.to)).toBe('Your hand')
+      expect(editor.commands.revertReviewIssue('issue-1')).toBe(true)
+      expect(markdown()).toBe(before)
+    })
+
+    it('stays whole when the stored quote and wording both stop inside the italics', () => {
+      const before = '"Oh. Oh *no*. Nora!"'
+      suggest(before, { exact_quote: 'Oh. Oh *no', suggested_replacement: 'Your hand. Oh, your *hand' })
+      expect(editor.commands.applyReviewIssue('issue-1')).toBe(true)
+      expect(markdown()).toBe('"Your hand. Oh, your *hand*. Nora!"')
+      expect(editor.commands.revertReviewIssue('issue-1')).toBe(true)
+      expect(markdown()).toBe(before)
+    })
+  })
 })
 
 describe('ReviewExtension revision badges', () => {

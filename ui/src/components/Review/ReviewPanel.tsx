@@ -45,6 +45,7 @@ import { ChangesetDiffModal } from './ChangesetDiffModal'
 import { ReviewThreadView } from './ReviewThreadView'
 import { ReviewSelectionRouter } from './ReviewSelectionRouter'
 import { QueueCardLocations } from './IssueLocations'
+import { replaceWithMarkdown } from '../../lib/insertMarkdown'
 import { isMultiLocation, issueLocations } from '../../lib/issueLocations'
 import { goToIssueLocation, resolvePrimaryRange } from '../../lib/issueNavigation'
 import { SuggestionReason, SuggestionStatus } from './SuggestionStatus'
@@ -460,9 +461,10 @@ function getIssueDocOffset(issue: ReviewIssue, openedFiles: FileEntry[]): number
       toast.error('Could not cut this passage automatically.')
     } else {
       try {
-        const { from, to } = range
-        liveEditor.view.dispatch(liveEditor.state.tr.insertText(issue.suggested_replacement, from, to))
-        updateIssueRange(issue.id, { from, to: from + issue.suggested_replacement.length })
+        const { tr } = liveEditor.state
+        const written = replaceWithMarkdown(liveEditor, tr, range, issue.suggested_replacement)
+        liveEditor.view.dispatch(tr)
+        updateIssueRange(issue.id, written)
         resolveIssue(issue.id, 'applied')
         if (selectedIssueId === issue.id) setSelectedIssueId(null)
         liveEditor.commands.syncReviewDecorations?.()

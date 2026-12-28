@@ -4,6 +4,7 @@ import { useReviewIssueStore, type LocationSuggestion, type ReviewIssue } from '
 import { useSettingsStore } from '../stores/settingsStore'
 import { resolveAnchorInContext } from './anchorResolver'
 import { API_BASE } from './api'
+import { replaceWithMarkdown } from './insertMarkdown'
 import { resolveLocationRange } from './issueNavigation'
 import { issueAnchors } from './reviewIssueMigration'
 import { flushActiveFile } from './saveFile'
@@ -131,6 +132,8 @@ export function acceptLocationSuggestion(editor: Editor, issue: ReviewIssue, ind
   const range = suggestionRange(editor, issue, index, suggestion)
   if (!range || range.from > range.to || range.to > editor.state.doc.content.size) return false
   useReviewIssueStore.getState().setLocationSuggestion(issue.id, index, null)
-  editor.view.dispatch(editor.state.tr.insertText(suggestion.replacement, range.from, range.to))
+  const { tr } = editor.state
+  replaceWithMarkdown(editor, tr, range, suggestion.replacement)
+  editor.view.dispatch(tr)
   return true
 }
