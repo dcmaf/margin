@@ -105,6 +105,23 @@ describe('buildCommitFiles', () => {
     expect(files.map((f) => f.path)).toEqual(['notes/a.md', 'notes/idea.md'])
   })
 
+  it('does not call a staged file edited when only line breaks or trailing spaces differ', () => {
+    // Regression: the editor drops the file's final line break, so a chapter left for a plan
+    // was reported as having unstaged edits that no amount of staging could clear.
+    const files = buildCommitFiles(inputs({
+      filePath: 'plans/0208-plan.md',
+      manifestPath: 'plans/PLANS.md',
+      fileStatusMap: { 'chapters/chapter-1.md': 'staged' },
+      openedFiles: [
+        entry('chapters/chapter-1.md', '# One\n\nText.', '# One\n\nText.\n'),
+        entry('plans/PLANS.md', '| a |', '| a |\r\n'),
+      ],
+    }))
+    expect(files.map((f) => [f.path, f.kind])).toEqual([
+      ['chapters/chapter-1.md', 'staged'],
+      ['plans/0208-plan.md', 'auto_stage'],
+    ])
+  })
   it('treats a staged file with unsaved in-memory edits as staged_modified', () => {
     const files = buildCommitFiles(inputs({
       fileStatusMap: { 'chapters/chapter-1.md': 'staged' },

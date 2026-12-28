@@ -1,6 +1,7 @@
 import type { FileEntry, FileStatus } from '../stores/editorStore'
 import { API_BASE } from './api'
 import { toDisplaySrc } from './media'
+import { normalizeMarkdownText } from './workspaceStatus'
 
 /** How a file will end up in the commit. */
 export type CommitFileKind =
@@ -93,9 +94,12 @@ export function isTopLevelPath(path: string): boolean {
   return !normalizePath(path).includes('/')
 }
 
+/** Compared as saving and staging compare it: the editor's copy can lack the file's final line
+ *  break, which neither would ever write, so counting it would warn about edits nobody can stage. */
 function isDirtyInMemory(openedFiles: FileEntry[], path: string): boolean {
   const f = openedFiles.find((entry) => entry.path === path)
-  return Boolean(f && f.content && f.originalContent && f.content !== f.originalContent)
+  return Boolean(f && f.content && f.originalContent
+    && normalizeMarkdownText(f.content) !== normalizeMarkdownText(f.originalContent))
 }
 
 /**
