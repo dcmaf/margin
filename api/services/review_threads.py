@@ -374,7 +374,8 @@ def blocked_paths() -> str:
 
 
 def harness_briefing(run_id: str, run: Dict[str, Any], key: str, is_private: IsPrivate = None,
-                     keep_decision: Optional[Callable[[Dict[str, Any], str], bool]] = None, rulings: str = "") -> str:
+                     keep_decision: Optional[Callable[[Dict[str, Any], str], bool]] = None, rulings: str = "",
+                     ahead: str = "") -> str:
     """The first-turn briefing for a harness thread (prompts/harness-review-thread.md).
 
     With `is_private` (a suggestion prompt while an endpoint is on for explicit text) the briefing leaves
@@ -395,6 +396,7 @@ def harness_briefing(run_id: str, run: Dict[str, Any], key: str, is_private: IsP
         "open_issues": open_issues_list(run) if issue is None else "",
         "decisions": drop_private_lines(decisions_from_other_threads(run_id, run, key, keep=keep_decision), is_private),
         "rulings": rulings,
+        "ahead": ahead,
         "blocked": blocked_paths(),
     }
     briefing = render_template(load_simple_prompt("harness-review-thread.md"), values).strip()

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from api.services import plan_rulings, review_history, review_runs
+from api.services import plan_rulings, plans_ahead, review_history, review_runs
 from api.services.atomic_replace import replace_file
 from api.services.prose_metrics import ProseMetrics, anchor_context, compute_metrics, metrics_facts, metrics_to_findings
 from api.services.review_scenes import pick_scenes
@@ -286,6 +286,12 @@ def rulings_note(ctx: RunContext, max_chars: int = plan_rulings.BLOCK_MAX_CHARS,
     return plan_rulings.rulings_note(ctx.target, max_chars, is_private, ctx.tpl.reads_decisions)
 
 
+def ahead_note(ctx: RunContext, max_chars: int = plans_ahead.BLOCK_MAX_CHARS,
+               is_private: Optional[Callable[[str], bool]] = None) -> str:
+    """What later chapters are planned to do, for a review type that reads ahead."""
+    return plans_ahead.ahead_note(ctx.target, max_chars, is_private) if ctx.tpl.reads_ahead else ""
+
+
 def unfit_rulings(ctx: RunContext, max_chars: int = plan_rulings.BLOCK_MAX_CHARS,
                   is_private: Optional[Callable[[str], bool]] = None) -> List[str]:
     """The run note about rulings that `rulings_note` had no room for, if any."""
@@ -308,9 +314,10 @@ def endpoint_history_chars(window_tokens: int) -> int:
 
 
 def review_limits(ctx: RunContext, max_chars: int = review_history.SETTLED_MAX_CHARS) -> str:
-    """Scope, rulings and settled findings as one block, for prompts that run on the author's endpoint."""
+    """Scope, rulings, later plans and settled findings as one block, for prompts that run on the author's endpoint."""
     parts = [scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope),
-             rulings_note(ctx, min(max_chars, plan_rulings.BLOCK_MAX_CHARS)), settled_note(ctx, max_chars)]
+             rulings_note(ctx, min(max_chars, plan_rulings.BLOCK_MAX_CHARS)),
+             ahead_note(ctx, min(max_chars, plans_ahead.BLOCK_MAX_CHARS)), settled_note(ctx, max_chars)]
     return "\n\n".join(p for p in parts if p)
 
 

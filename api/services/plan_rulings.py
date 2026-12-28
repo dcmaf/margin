@@ -22,7 +22,7 @@ from api.services import review_threads as threads
 from api.services.file_storage import storage
 from api.services.folder_rules import PLANS_FOLDER
 from api.services.harness_privacy import IsPrivate, private_paragraphs, quotes_private
-from api.services.plan_docs import ARC_FILE, create_plan, load_plans, plans_for_chapter
+from api.services.plan_docs import ARC_FILE, Plan, create_plan, load_plans, plans_for_chapter
 from api.services.plan_draft import section_items, sections
 from api.services.review_changesets import _atomic_write_json, workspace_write_lease
 from api.services.writing_preferences import MAX_CHARS as PREFERENCES_MAX_CHARS, PREFERENCES_REL, read_length
@@ -269,6 +269,15 @@ def undo(run_id: str, ruling_id: str) -> Tuple[Dict[str, Any], Dict[str, str]]:
 # Reading them back
 # ---------------------------------------------------------------------------
 
+def readable_plans() -> List[Plan]:
+    """The workspace's plans, without the ones the author keeps from the AI."""
+    return load_plans(storage.workspace_dir, _is_blocked)
+
+
+def read_plan(path: str) -> str:
+    return _read(path)
+
+
 def sections_of(text: str) -> Dict[str, str]:
     return {name.lower(): body for name, body in sections(text).items()}
 
@@ -312,7 +321,7 @@ def fit_rulings(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPri
     if not rulings:
         return "", 0
     if is_private is not None:
-        private = _private_text(target, is_private)
+        private = private_text_of(target, is_private)
         rulings = [r for r in rulings if private is not None and not is_private(r[1]) and not quotes_private(r[1], private)]
     lines = _fit(rulings, max_chars)
     return "\n".join(lines), len(rulings) - len(lines)
@@ -322,7 +331,7 @@ def ruling_lines(target: str, max_chars: int = BLOCK_MAX_CHARS, is_private: IsPr
     return fit_rulings(target, max_chars, is_private)[0]
 
 
-def _private_text(target: str, is_private: Any) -> Optional[List[str]]:
+def private_text_of(target: str, is_private: Any) -> Optional[List[str]]:
     try:
         return private_paragraphs(_read(target), is_private)
     except (OSError, ValueError):

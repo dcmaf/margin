@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from api.services import draft_versions, plan_draft, plan_threads
+from api.services import draft_versions, plan_draft, plan_threads, plans_ahead
 from api.services.agent_turn import PromptContext
 from api.services.assist_helpers import load_simple_prompt
 from api.services.harness_privacy import IsPrivate, fail_closed
@@ -69,9 +69,13 @@ def block(versions: List[Earlier], is_private: IsPrivate) -> str:
     return "\n\n".join([load_simple_prompt("plan-earlier-draft.md").strip(), *(describe(v, is_private) for v in versions)])
 
 
-def interview_instructions(mode: str, keep_updated: bool, versions: List[Earlier]) -> Callable[[PromptContext], str]:
-    """An interview turn's instructions, with questions about the earlier draft when there is one."""
+def interview_instructions(mode: str, keep_updated: bool, versions: List[Earlier],
+                           chapters: Sequence[str] = ()) -> Callable[[PromptContext], str]:
+    """An interview turn's instructions, with questions about the earlier draft when there is one, and what
+    the reviews of the chapters before the plan's `chapters` left open."""
     def instruct(ctx: PromptContext) -> str:
-        about = block(versions, fail_closed(harness_private_text(ctx.endpoint)))
-        return "\n\n".join(p for p in (plan_threads.interview_instructions(mode, keep_updated), about) if p)
+        is_private = fail_closed(harness_private_text(ctx.endpoint))
+        about = block(versions, is_private)
+        left_open = plans_ahead.left_open_note(chapters, is_private) if mode == "interview" else ""
+        return "\n\n".join(p for p in (plan_threads.interview_instructions(mode, keep_updated), about, left_open) if p)
     return instruct

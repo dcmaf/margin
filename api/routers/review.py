@@ -81,6 +81,7 @@ from api.services.review_pipeline import (
     read_session_issues,
     read_session_summary,
     review_limits,
+    ahead_note,
     rulings_note,
     run_meta,
     scope_note,
@@ -156,7 +157,7 @@ from api.services.review_service import (
     _TRIAGE_LINE,
 )
 from api.services.review_templates import file_blocked, reading_order, render_template
-from api.services import audits, plan_rulings, review_search, review_search_check
+from api.services import audits, plan_rulings, plans_ahead, review_search, review_search_check
 from api.services.writing_preferences import with_preferences
 from api.services.review_watchdog import CONTINUE_WALL_CLOCK_S, HarnessWatchdog, watchdog_limits
 
@@ -895,10 +896,16 @@ def _triage_bullets(st: _EndpointRun, lines: List[str], where: str) -> List[Dict
     return events
 
 
+def _endpoint_letter_sections(tpl, focus: List[str]):
+    """The letter's sections without Carried forward: this call reads the findings, not the chapter, so
+    it can't tell what the chapter leaves open."""
+    return [s for s in letter_sections(tpl, focus) if s.key != plans_ahead.CARRIED_KEY]
+
+
 async def _letter_stage(st: _EndpointRun, presented: List[Dict[str, Any]]):
     """Letter: one short call over the findings and facts; Margin fills its own sections (10.2)."""
     ctx = st.ctx
-    sections = letter_sections(ctx.tpl, ctx.focus_sections)
+    sections = _endpoint_letter_sections(ctx.tpl, ctx.focus_sections)
     writable = model_sections(sections)
     parsed: Dict[str, str] = {}
     if writable:
@@ -1362,6 +1369,7 @@ def _directive_context(ctx: RunContext, settings: Dict[str, Any], workspace: Pat
         "roles_summary": folder_roles_summary(roles),
         "scope_note": scope_note(ctx.tpl, ctx.focus_sections, ctx.out_of_scope),
         "rulings": rulings_note(ctx, is_private=is_private),
+        "ahead": ahead_note(ctx, is_private=is_private),
         "settled": settled_note(ctx, is_private=is_private),
     }
 

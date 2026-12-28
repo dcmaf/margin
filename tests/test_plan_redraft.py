@@ -233,3 +233,13 @@ def test_an_interview_keeps_unsaved_edits_and_hides_explicit_openings(env):
              content="# Two\n\nSECRET opening.\n", active_file=NEW)
     assert "SECRET" not in calls[0]["prompt"] and "1. 2 words" in calls[0]["prompt"]
     assert [read(env, c) for c in copies(env)] == ["# Two\n\nSECRET opening.\n"]
+
+
+def test_an_interview_hears_what_the_last_letter_left_open(env):
+    seed_review(target="chapters/01-watch.md",
+                letter="## Verdict\n\nGood.\n\n## Carried forward\n\n- Not planned yet: who has the key?\n")
+    calls = []
+    turn(env, calls=calls, mode="interview", message="")
+    assert "who has the key?" in calls[0]["prompt"]
+    turn(env, calls=calls, message="Go on.")
+    assert "who has the key?" not in calls[1]["prompt"]

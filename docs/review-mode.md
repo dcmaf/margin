@@ -138,6 +138,19 @@ Letter templates (*Developmental pass*, *Line & AI-pattern edit*, *Repetition & 
 
 Margin fills the word count and repetition tallies itself and gives them to the model as facts. The *Top revisions* list is the top of Margin's own ranking, so the model never invents counts or re-ranks its findings.
 
+#### Plans for later chapters
+
+A chapter doesn't have to settle everything it raises. The *Developmental pass* is given what you've [planned](./plans.md) for the chapters after it: the next plan's *Purpose* and *Outline*, the *Purpose* of up to five plans after that, and the story arc's *Threads to pay off*. It's told to treat these as intentions, not events. So it doesn't fault this chapter for something a later one picks up, but it can point out a line that gives a later moment away, or a later scene that needs something set up here. Dropped plans and blocked files are left out. When a harness works with an endpoint for explicit content, a line Margin recognises as explicit is shown to it only as *planned, but hidden*, so the review may ask you to check that plan.
+
+The letter ends with **Carried forward**, a short list of what the chapter leaves open and which plan picks it up:
+
+> - Who cut the rope: planned for chapter 3, beat 2.
+> - Not planned yet: does Ada find out that Tom kept the key?
+
+The *Not planned yet* lines are there to plan from. When you click [**Interview me**](./plans.md#be-interviewed) on a later chapter's plan, the AI is given these lists from the last three reviewed chapters before it, and can ask you about what's still open.
+
+Only a harness writes *Carried forward*. On an endpoint the letter is written from the findings alone, so the section is left out, though the review still takes the plans into account.
+
 If the letter asks for more than you want to fix by hand, click **Revise the plan** at the end of it. That takes the letter into the chapter's plan, so you can [draft a new version](./plans.md#revise-the-plan-from-a-review-letter) that keeps the best of this one.
 
 ### The triage queue
@@ -321,7 +334,7 @@ When the AI notices you've said something like that, its reply ends with a card 
 
 If the chapter has no plan yet, Margin makes one. **Undo** under the saved ruling takes the line out again. It leaves a plan that was made for it, and it won't remove a line you've changed since.
 
-Later drafts and draft checks read the ruling with the rest of the plan. Reviews, threads and suggestions get only the lines under *Must stay true* and *Ruled out*, from the chapter's plan and the story arc. The *Developmental pass* also gets *Decisions*, so it judges how well the chapter carries out a choice you've made, such as its ending, instead of arguing with it. Reviews never get *Background* or the rest of the plan this way, because a plan holds story that isn't written yet. A suggestion that touches a ruling is at least Medium risk. With the endpoint on for explicit content, rulings Margin recognises as explicit are left out of what a harness is given.
+Later drafts and draft checks read the ruling with the rest of the plan. Reviews, threads and suggestions get only the lines under *Must stay true* and *Ruled out*, from the chapter's plan and the story arc. The *Developmental pass* also gets *Decisions*, so it judges how well the chapter carries out a choice you've made, such as its ending, instead of arguing with it. Reviews never get *Background*. The *Developmental pass* also reads [what later chapters are planned to do](#plans-for-later-chapters). A suggestion that touches a ruling is at least Medium risk. With the endpoint on for explicit content, rulings Margin recognises as explicit are left out of what a harness is given.
 
 If a chapter has more rulings than fit in the prompt, each section gets an equal share of the room first. The review's notes then say how many were left out. Writing preferences have a limit too: Margin reads only the first 6,000 characters, so it won't save a ruling to a file that is already longer.
 
@@ -546,6 +559,7 @@ context:
   neighbors: { before: 1 }  # summary of the previous chapter
   earlier_scenes: 3         # endpoint runs: up to 3 earlier scenes from Margin's scene search (0-8, default 0)
   decisions: true           # the Decisions in the chapter's plan and the story arc, as settled choices (default false)
+  plans_ahead: true         # what later chapters are planned to do, so the review doesn't ask for it here (default false)
   scene_searches: 2         # harness runs: at least 2 different scene searches, or Margin asks for more (0-10, default 0)
 out_of_scope: [pacing, plot]  # topics to leave to other review types (optional)
 sections:

@@ -6,6 +6,7 @@ WHAT GOES INTO THE PLAN:
 - Take each point of the letter and ask what the plan would have had to say for the draft to come out right. Write that, where a drafter uses it: a changed, added, moved or dropped beat in the **Outline**, a motive in **Background**, something a character does or doesn't know in **Knowledge**, a limit or a reading to avoid in **Must stay true**.
 - Write instructions for the next version, not criticism of the last one. "Mara refuses twice before she hands over the letter", not "Mara gives way too easily".
 - The letter is one reader's opinion. Leave out a point that argues with the plan's **Decisions**, **Must stay true** or **Ruled out**, that the author dismissed, or that asks for something the story arc keeps for later. Say in your reply which points you left out and why.
+- The letter's Carried forward section, if it has one, lists what later chapters will settle. Don't settle it in this plan. If a line there says "Not planned yet", name it in your reply as something to plan.
 - Leave out points about single sentences and word choice, unless they show a habit the next version should avoid. Put such a habit under **Must stay true** as one line.
 - If the plan is still empty, write its sections from the chapter and the letter: what the next version should do, not a summary of the last one.
 - Change only what the letter, or the author's message, gives a reason to change. The plan's facts and decisions stay.

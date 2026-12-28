@@ -393,6 +393,11 @@ class ReviewTemplate:
         return self.context.get("decisions") is True
 
     @property
+    def reads_ahead(self) -> bool:
+        """Whether the review is told what later chapters are planned to do, so it doesn't ask for it here."""
+        return self.context.get("plans_ahead") is True
+
+    @property
     def requires(self) -> List[str]:
         return _str_list(self.front.get("requires"))
 

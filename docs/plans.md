@@ -120,7 +120,7 @@ When you settle something about the story in a review thread, you can save it to
 
 ### Be interviewed
 
-If you know what a chapter should do but the plan doesn't say it yet, click **Interview me** under the message box. The AI reads the plan, the characters' sheets and the chapters it builds on, then asks three to five questions about what's still missing: what each person wants or gets wrong at a turning point and what makes it hard for them, what the chapter before left unsettled, readings a draft should avoid, what's new to whom, and how the chapter ends. It looks up facts instead of asking you for them.
+If you know what a chapter should do but the plan doesn't say it yet, click **Interview me** under the message box. The AI reads the plan, the characters' sheets and the chapters it builds on, then asks three to five questions about what's still missing: what each person wants or gets wrong at a turning point and what makes it hard for them, what the chapter before left unsettled, readings a draft should avoid, what's new to whom, and how the chapter ends. It looks up facts instead of asking you for them. It also gets what the latest *Developmental pass* on each of the last three reviewed chapters listed as [carried forward](./review-mode.md#plans-for-later-chapters), so a thread nobody has planned for yet can become a question.
 
 - Pick an answer, write your own, or do both. Leave a question empty to skip it.
 - **Send answers** records them in the plan as a change card, and may bring one or two more rounds. **Send and finish** records them and stops there.

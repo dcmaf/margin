@@ -245,7 +245,8 @@ def _interview_turn(meta: Dict[str, Any], req: PlanTurnRequest):
         versions = plan_earlier.earlier_versions(meta["docs"], lambda chapter: _unsaved(req, chapter))
     except OSError:
         raise HTTPException(status_code=500, detail="The chapter's present version could not be read or copied.")
-    instruct = plan_earlier.interview_instructions(req.mode, meta["keep_updated"], versions)
+    chapters = [c for p in plan_threads.workspace_plans() if p.path in meta["docs"] and not p.is_arc for c in p.chapters]
+    instruct = plan_earlier.interview_instructions(req.mode, meta["keep_updated"], versions, chapters)
     return lambda stop, request: run_agent_turn(_agent_turn(meta, req, instruct=instruct), stop, request)
 
 

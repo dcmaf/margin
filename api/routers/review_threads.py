@@ -23,6 +23,7 @@ from sse_starlette.sse import EventSourceResponse
 from api.routers import assist
 from api.services import (
     plan_rulings,
+    plans_ahead,
     review_changesets as cs,
     review_recheck as recheck,
     review_runs,
@@ -204,6 +205,13 @@ def _target(run: Dict[str, Any]) -> str:
     return str((run.get("run") or {}).get("target") or "")
 
 
+def _plans_ahead(run: Dict[str, Any], is_private) -> str:
+    """The plans for later chapters, when the review this thread belongs to was given them."""
+    template_id = str((run.get("run") or {}).get("template_id") or "")
+    tpl = review_templates.get_template(template_id, review_templates.app_reviews_dir(), storage.workspace_dir) if template_id else None
+    return plans_ahead.ahead_note(_target(run), is_private=is_private) if tpl and tpl.reads_ahead else ""
+
+
 def _harness_prompt(run_id: str, run: Dict[str, Any], key: str, req: ReviewThreadRequest,
                     resume_id: Optional[str], turns: List[Dict[str, Any]], bridge: bool, endpoint: bool = True):
     briefing = ""
@@ -212,7 +220,7 @@ def _harness_prompt(run_id: str, run: Dict[str, Any], key: str, req: ReviewThrea
         rulings = plan_rulings.ruling_lines(_target(run), is_private=is_private)
         # Resumed without a turn of its own: it goes on from the conversation that wrote the suggestion
         briefing = (threads.resumed_update(run_id, run, key, rulings, is_private) if resume_id
-                    else threads.harness_briefing(run_id, run, key, rulings=rulings))
+                    else threads.harness_briefing(run_id, run, key, rulings=rulings, ahead=_plans_ahead(run, is_private)))
     since = turns[-1].get("at") if turns else (run.get("run") or {}).get("created_at")
     changed = threads.changed_since(since) if resume_id else []
     message = threads.turn_message(req.mode, req.message, req.selected_text, changed)
